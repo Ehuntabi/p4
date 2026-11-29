@@ -39,7 +39,12 @@
 extern "C" {
 #endif
 
-#define MINI_PROTO_VERSION   5
+#define MINI_PROTO_VERSION   6
+/* La v5 se sigue ACEPTANDO (H-26, 29-nov-2026): el struct NO cambio al subir a
+ * la 6 (los contadores del viaje ya viajaban en el relleno), asi que una P4 con
+ * firmware anterior sigue siendo legible. Lo unico que no se le puede creer es
+ * a sus contadores (van a cero): la cabina los trata como "sin dato". */
+#define MINI_PROTO_VERSION_MIN_ACEPTADA  5
 #define MINI_PROTO_UDP_PORT  4242
 #define MINI_NO_DATA_I16     INT16_MIN   /* -32768 = sin sensor / sin dato */
 #define MINI_NO_DATA_I32     INT32_MIN
@@ -76,17 +81,26 @@ extern "C" {
  * "esta cabina no recibe" y la reparacion del AP a los 15 s. El latido son 12
  * bytes que no cambian casi nunca, asi que tiene su propia version.
  *
- * HOY VALE LO MISMO QUE MINI_PROTO_VERSION (5) A PROPOSITO: lo que manda una
+ * HOY VALE LO MISMO QUE MINI_PROTO_VERSION (6) A PROPOSITO: lo que manda una
  * cabina grabada con la v1.46 (que pone MINI_PROTO_VERSION) sigue valiendo.
  * Solo hay que subirla si cambia mini_latido_t. */
-#define MINI_LATIDO_VERSION  5
+#define MINI_LATIDO_VERSION  6
+/* H-26 (29-nov-2026): el latido de una cabina ANTERIOR lleva la version 5 (la
+ * v1.46 ponia MINI_PROTO_VERSION ahi). Se sigue ACEPTANDO: de el sale
+ * _pad_lat[0], que es justo lo que le dice a la P4 que la cabina es vieja. */
+#define MINI_LATIDO_VERSION_MIN_ACEPTADA  5
 
 struct __attribute__((packed)) mini_latido {
     uint8_t  magic;              /* MINI_LATIDO_MAGIC */
     uint8_t  version;            /* MINI_LATIDO_VERSION */
     int16_t  seg_sin_datos;      /* segundos sin recibir telemetria valida; -1 = nunca */
     uint8_t  ip_fija;            /* 1 = la cabina se puso la IP a mano (DHCP mudo) */
-    uint8_t  _pad_lat[3];        /* relleno: alinea el CRC */
+    /* _pad_lat[0] YA NO ES RELLENO (H-6, auditoria del 25-nov-2026; documentado
+     * aqui el 29-nov-2026, A6-02): lleva la version de TELEMETRIA de quien lo
+     * manda (MINI_PROTO_VERSION), para que la P4 distinga "cabina vieja" de
+     * "no lo dice" y no reinicie el AP por una mezcla de firmwares. Solo
+     * _pad_lat[1] y [2] siguen libres. */
+    uint8_t  _pad_lat[3];        /* [0]=version de telemetria; [1..2] relleno */
     uint32_t crc32;              /* CRC32 sobre los bytes [0 .. crc32) */
 };
 typedef struct mini_latido mini_latido_t;
@@ -128,8 +142,16 @@ _Static_assert(offsetof(mini_latido_t, crc32) == 8, "mini_latido_t: crc32 en 8")
  * 38 hasta la v5 (alarmas).
  *
  * SIGUE EN 40 CON LOS CONTADORES DEL VIAJE (16-oct-2026): entraron en los bytes
- * de relleno que quedaban, sin tocar tamano ni version (ver el bloque de abajo,
- * que ademas explica por que eso importa). */
+ * de relleno que quedaban, sin tocar tamano NI VERSION ENTONCES (ver el bloque
+ * de abajo). El 29-nov-2026 (H-26, auditoria del 28-nov) la version SUBIO de 5
+ * a 6 PRECISAMENTE por esos contadores: una P4 grabada antes manda la v5 con
+ * los cuatro bytes del relleno a CERO, y una cabina nueva los pintaba como
+ * "0.0 km / 0h 00m" como si fueran verdad. Con la 6:
+ *   - la cabina nueva acepta tramas v5 y v6 (mismo layout: los offsets no
+ *     cambiaron), pero solo se fia de los contadores si la trama es v6; con
+ *     una P4 vieja (v5) la tarjeta enseña "--" (no inventa kilometros);
+ *   - una cabina vieja (v5) con una P4 nueva (v6) rechaza la telemetria entera,
+ *     y la P4 lo ve por el latido (H-6) y avisa "hay que regrabar". */
 /* ── CONTADORES DEL VIAJE (16-oct-2026): km y horas de conduccion ───────────
  *
  * La pantalla de 5" enseña, en una tarjeta entre la bateria y las aguas, los km

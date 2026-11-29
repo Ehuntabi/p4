@@ -354,17 +354,35 @@ static void tx_task(void *arg)
                  * entrar por aqui: la telemetria se quedaba muerta hasta el
                  * siguiente reinicio, con un unico warning cada 10 fallos. Se
                  * reintenta en bucle, como en el arranque (ver udp_tx_start). */
-                while (sock < 0) {
-                    sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-                    if (sock < 0) {
-                        ESP_LOGE(TAG, "no puedo recrear el socket (errno=%d): "
-                                      "reintento en 5 s", errno);
+                /* A6-03 (auditoria del 29-nov-2026): tras recrear el socket el
+                 * setsockopt(SO_BROADCAST) no se comprobaba ni se reintentaba
+                 * (en el arranque si, arriba). Si falla, el sendto siguiente
+                 * da EACCES, que NO esta en la lista de sin_ruta de arriba:
+                 * la telemetria moria sin recrear nunca. Se comprueba el
+                 * retorno y se reintenta en bucle, como en el arranque. */
+                int yes2 = 1;
+                for (;;) {
+                    while (sock < 0) {
+                        sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                        if (sock < 0) {
+                            ESP_LOGE(TAG, "no puedo recrear el socket (errno=%d): "
+                                          "reintento en 5 s", errno);
+                            watchdog_heartbeat(WD_TASK_UDP_TX);
+                            vTaskDelay(pdMS_TO_TICKS(5000));
+                        }
+                    }
+                    if (setsockopt(sock, SOL_SOCKET, SO_BROADCAST,
+                                   &yes2, sizeof(yes2)) < 0) {
+                        ESP_LOGE(TAG, "SO_BROADCAST fallo al recrear: errno=%d "
+                                      "(reintento en 5 s)", errno);
+                        close(sock);
+                        sock = -1;
                         watchdog_heartbeat(WD_TASK_UDP_TX);
                         vTaskDelay(pdMS_TO_TICKS(5000));
+                        continue;
                     }
+                    break;
                 }
-                int yes2 = 1;
-                setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &yes2, sizeof(yes2));
                 ESP_LOGW(TAG, "socket recreado");
             }
         }

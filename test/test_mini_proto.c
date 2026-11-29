@@ -26,8 +26,12 @@ int main(void)
     COMPROBAR(sizeof(mini_msg_t) == 40, "el mensaje mide 40 bytes");
     COMPROBAR(offsetof(mini_msg_t, crc32) == 36, "el crc32 va en el byte 36");
 
-    /* 2. Version exacta: si cambia, hay que actualizar las DOS placas a la vez. */
-    COMPROBAR(MINI_PROTO_VERSION == 5, "la version sigue siendo la 5");
+    /* 2. Version exacta: si cambia, hay que actualizar las DOS placas a la vez.
+     * H-26 (auditoria del 29-nov-2026): la 5 subio a 6 por los contadores del
+     * viaje (que habian entrado en el relleno sin bump). La 5 se sigue
+     * ACEPTANDO (mismo layout), pero sus contadores no son de fiar. */
+    COMPROBAR(MINI_PROTO_VERSION == 6, "la version es la 6 (contadores garantizados)");
+    COMPROBAR(MINI_PROTO_VERSION_MIN_ACEPTADA == 5, "y la minima aceptada es la 5");
 
     /* 3. Centinelas de "sin dato": si alguien los cambia, la cabina interpretaria
      *    un valor real donde no lo hay (o al reves). */

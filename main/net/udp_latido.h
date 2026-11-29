@@ -38,9 +38,12 @@ int udp_latido_fuentes_vivas(int vivo_s);
  * mano, y el log decia que todo iba bien. */
 bool udp_latido_alguna_callada(int callada_s);
 
-/* Version de telemetria distinta de la nuestra, declarada por alguna cabina viva
- * (0 = ninguna la declara). Ver H-6: sirve para no confundir "firmware distinto"
- * con "la bajada esta rota". */
+/* Version de telemetria distinta de la nuestra, declarada por alguna cabina
+ * viva (0 = ninguna la declara). Ver H-6 y la revision A5-04 (29-nov-2026):
+ * desde la revision SOLO cuentan las cabinas que AHORA MISMO estan mudas --
+ * con flota mixta, una cabina vieja callada no suprime la reparacion del AP de
+ * la sana cuya bajada si esta rota; si hay alguna muda con nuestra version (o
+ * que no la declara), la reparacion sigue adelante. */
 int udp_latido_version_distinta(uint8_t *vista);
 
 /* true si ALGUNA cabina que sigue latiendo dice llevar >= 15 s sin recibir

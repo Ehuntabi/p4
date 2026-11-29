@@ -56,6 +56,11 @@ static const char *TAG = "cfg_srv";
  * Asi el siguiente start vuelve a tener un netif fresco que añadir.
  */
 static volatile bool s_ap_started = false;
+/* true SOLO cuando el AP esta arriba Y comprobado WPA2 (el fail-closed de
+ * wifi_ap_init paso entero). Los despertadores del portal (probe request,
+ * asociacion, boton "Reactivar") no deben levantar el HTTP sobre un AP parado
+ * o abierto (A7-04, auditoria del 29-nov-2026). */
+static volatile bool s_ap_verificado = false;
 /* EventGroup para que wifi_ap_init pueda esperar a que el handler async
  * AP_START haya hecho el action_start (con netif añadido + DHCP server
  * activo). Antes dhcp_set_captiveportal_url se ejecutaba justo después de
@@ -187,7 +192,11 @@ static void cfg_lifecycle_task(void *arg)
 
         switch (job) {
         case CFG_JOB_START:
-            config_server_start();      /* idempotente */
+            /* SOLO SOBRE UN AP GARANTIZADO (A7-04, auditoria del 29-nov-2026):
+             * si wifi_ap_init fallo y corto el AP (abierto o sin poder
+             * comprobar), aqui se podia levantar el HTTP igual y servir el
+             * portal con las credenciales Basic en claro. */
+            if (s_ap_verificado) config_server_start();      /* idempotente */
             break;
 
         case CFG_JOB_STOP_HTTP: {
@@ -260,14 +269,17 @@ static void cfg_lifecycle_task(void *arg)
                 if (werr == ESP_OK) {
                     config_server_start();
                 } else {
-                    /* SI NO SE PUDO REINICIAR LA RADIO, EL PORTAL VUELVE A
-                     * ARRIBA igual: el AP puede seguir vivo con la config de
-                     * antes, y dejarlo sin HTTP ni DNS es peor (la web y la app
-                     * se quedan fuera hasta reiniciar). */
-                    ESP_LOGW(TAG, "wifi_ap_init fallo (%s): rearranco el portal como estaba",
+                    /* SE RESPETA EL ESP_FAIL DE wifi_ap_init (A7-04, auditoria
+                     * del 29-nov-2026): devolver ESP_FAIL es el fail-closed --
+                     * el AP quedo ABIERTO o sin poder comprobar y se intento
+                     * cortarlo --, y volver a levantar el HTTP+DNS encima era
+                     * justo el riesgo que el fail-closed existe para impedir:
+                     * portal servido sin cifrar con las credenciales Basic en
+                     * claro. El portal queda parado y se dice en el log; se
+                     * reaplica cuando la radio vuelva a funcionar. */
+                    ESP_LOGW(TAG, "wifi_ap_init fallo (%s): el portal queda PARADO "
+                                  "(no se sirve sobre un AP sin garantias)",
                              esp_err_to_name(werr));
-                    config_server_start();
-                    cfg_dns_start();
                 }
             }
             break;
@@ -610,8 +622,12 @@ static void dhcp_vigila_job(void)
     bool mini_mudo   = (asoc >= 1) && udp_latido_alguno_mudo(&mudo_seg);
 
     if (mini_mudo) {
-        /* ANTES DE TOCAR EL AP: ¿son dos firmwares distintos? (auditoria del
-         * 25-nov-2026, H-6). Una cabina grabada con otra version del protocolo
+        /* ANTES DE TOCAR EL AP: ¿la diferencia de version explica la muda?
+         * (auditoria del 25-nov-2026, H-6; puerta REHECHA en la del 29-nov-2026,
+         * A5-04). udp_latido_version_distinta() ahora mira SOLO a las cabinas
+         * que AHORA MISMO estan mudas (ver udp_latido.c): con flota mixta, una
+         * cabina vieja callada ya no suprime la reparacion de la sana cuya
+         * bajada esta rota. Una cabina grabada con otra version del protocolo
          * tira el 100 % de la telemetria y su latido sigue entrando, asi que
          * "llevo N s sin datos" parece una bajada rota. Reiniciar el AP no
          * arregla una version distinta: la arregla regrabar. Se avisa y no se
@@ -976,6 +992,26 @@ void config_server_ensure_ap_password(void)
     nvs_close(h);
 }
 
+/* Parar el AP SIN rendirse a la primera (A7-04, auditoria del 29-nov-2026). El
+ * fail-closed depende de este stop: si falla, el AP queda ABIERTO en el aire y
+ * con el portal servido detras (las credenciales Basic viajan en claro). Se
+ * insiste ~2,5 s y, si aun asi no cae, queda un ESP_LOGE -- un stop fallido no
+ * puede ser un fallo silencioso. */
+static void ap_stop_insistente(void)
+{
+    esp_err_t serr = ESP_FAIL;
+    for (int intentos = 0; intentos < 10 && serr != ESP_OK; intentos++) {
+        serr = esp_wifi_stop();
+        if (serr != ESP_OK) vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    if (serr != ESP_OK) {
+        ESP_LOGE(TAG, "NO he podido parar el AP (abierto o sin comprobar) tras 10 "
+                      "intentos: %s -- el portal NO se levantara encima (falta "
+                      "reiniciar la radio a mano)",
+                 esp_err_to_name(serr));
+    }
+}
+
 esp_err_t wifi_ap_init(void)
 {
     /* Cierto mientras la radio la hemos arrancado NOSOTROS y sigue encendida.
@@ -985,6 +1021,12 @@ esp_err_t wifi_ap_init(void)
     static bool subsystems_inited = false;
     static bool wifi_drv_inited  = false;   /* esp_wifi_init separado: reintentable si falla el C6 */
     esp_err_t err;
+
+    /* PESIMISTA HASTA PROBAR LO CONTRARIO (A7-04, auditoria del 29-nov-2026):
+     * solo el final feliz de esta funcion (AP arriba y releido WPA2) vuelve a
+     * ponerlo a true. Cada salida temprana lo deja en false y con el se quedan
+     * apagados los despertadores del portal (ver CFG_JOB_START). */
+    s_ap_verificado = false;
 
     /* Lo primero, y ANTES de cualquier salida temprana de esta funcion (AP
      * deshabilitado, C6 que no responde): sin la tarea de ciclo de vida el
@@ -1283,11 +1325,14 @@ esp_err_t wifi_ap_init(void)
              * WPA2 (firmware de fabrica, ver comentario de arriba), no vale
              * seguir como si nada -- el portal quedaria servido sin cifrar
              * a cualquiera en el aire. Se corta el AP en vez de avisar y
-             * continuar; wifi_ap_init() devuelve error y quien lo llama
-             * (linea ~229) ya sabe no arrancar el HTTP encima. */
+             * continuar; wifi_ap_init() devuelve ESP_FAIL y los DOS llamadores
+             * (main.c en el arranque y la cola WIFI_APPLY) lo respetan: no
+             * arrancan el HTTP+DNS encima (A7-04, auditoria del 29-nov-2026).
+             * El stop va CON INSISTENCIA (ap_stop_insistente): si se rinde, el
+             * aviso queda en el log y el portal no se levanta igualmente. */
             ESP_LOGE(TAG, "El AP esta ABIERTO (sin cifrar) pese a configurar WPA2: "
                           "la radio no aplica la clave. Parando el AP.");
-            esp_wifi_stop();
+            ap_stop_insistente();
             return ESP_FAIL;
         }
 
@@ -1302,7 +1347,7 @@ esp_err_t wifi_ap_init(void)
          * C6 se puede reconfigurar desde la pantalla de la P4. */
         ESP_LOGE(TAG, "no se pudo releer la config del AP: no puedo comprobar que "
                       "este cifrado, asi que NO lo dejo levantado");
-        esp_wifi_stop();
+        ap_stop_insistente();
         return ESP_FAIL;
     }
 
@@ -1318,6 +1363,9 @@ esp_err_t wifi_ap_init(void)
     dhcp_vigila_ensure();
     ap_off_timer_arm();
 
+    /* AP ARRIBA Y COMPROBADO WPA2: a partir de aqui el portal SI puede
+     * levantarse (A7-04, auditoria del 29-nov-2026). */
+    s_ap_verificado = true;
     ESP_LOGI(TAG, "Soft-AP started");
     return ESP_OK;
 }

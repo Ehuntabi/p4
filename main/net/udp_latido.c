@@ -151,25 +151,41 @@ int udp_latido_fuentes_vivas(int vivo_s)
     return n;
 }
 
-/* ¿Alguna cabina viva dice hablar una version de telemetria DISTINTA de la
- * nuestra? (auditoria del 25-nov-2026, H-6). Devuelve la version vista o 0 si
- * ninguna la dice. Sirve para NO interpretar "no me llega telemetria" como
- * "la bajada esta rota" cuando en realidad son dos firmwares distintos. */
+/* ¿La muda que el vigilante se dispone a reparar la explica una diferencia de
+ * version? (auditoria del 25-nov-2026, H-6; REHECHA en la del 29-nov-2026,
+ * A5-04).
+ *
+ * H-6 era una puerta GLOBAL: devolvia la version de la PRIMERA cabina viva con
+ * version distinta, sin saber si era ESA la que estaba muda. Con flota mixta,
+ * una cabina vieja -- que ademas se cree muda porque no entiende la telemetria
+ * nueva -- suprimia la reparacion del AP de la cabina SANA cuya bajada si
+ * estaba rota. Ahora solo cuenta la version distinta de las cabinas que AHORA
+ * MISMO estan mudas (mismo criterio que udp_latido_alguno_mudo), y si hay
+ * alguna muda con version nuestra (o que no la dice), la reparacion SIGUE
+ * adelante: a esa el reinicio del AP si puede ayudarla. Devuelve la version
+ * vista o 0 si la puerta no aplica. */
 int udp_latido_version_distinta(uint8_t *vista)
 {
     int hallada = 0;
+    bool hay_muda_sana = false;
     int64_t ahora = esp_timer_get_time();
     portENTER_CRITICAL(&s_mux_fuentes);
     for (int i = 0; i < LATIDO_MAX_FUENTES; i++) {
-        if (s_fuentes[i].ip == 0) continue;
-        if ((ahora - s_fuentes[i].ultimo_us) > 60LL * 1000000LL) continue;
-        if (s_fuentes[i].ver_telemetria != 0 &&
-            s_fuentes[i].ver_telemetria != MINI_PROTO_VERSION) {
-            hallada = s_fuentes[i].ver_telemetria;
-            break;
+        latido_fuente_t *f = &s_fuentes[i];
+        if (f->ip == 0) continue;
+        if ((ahora - f->ultimo_us) / 1000000 >= 15) continue;   /* no late: no es la muda que se iba a reparar */
+        int s = f->seg_sin_datos;
+        if (s == -1) continue;   /* recien arrancada: no es muda (ver udp_latido_alguno_mudo) */
+        if (s < 0 || s >= 15) {
+            if (f->ver_telemetria != 0 && f->ver_telemetria != MINI_PROTO_VERSION) {
+                if (!hallada) hallada = f->ver_telemetria;
+            } else {
+                hay_muda_sana = true;
+            }
         }
     }
     portEXIT_CRITICAL(&s_mux_fuentes);
+    if (hay_muda_sana) hallada = 0;
     if (vista) *vista = (uint8_t)(hallada > 0 ? hallada : 0);
     return hallada;
 }
@@ -285,9 +301,13 @@ static void latido_task(void *arg)
          * con MINI_PROTO_VERSION, la del struct grande de telemetria. Un bump de
          * ese struct (que pasa cada pocos meses) dejaba sordos a los latidos de
          * una cabina sin regrabar, y con ellos el aviso de "esta cabina no
-         * recibe" y la reparacion del AP a los 15 s. Vale 5, lo mismo que
-         * MINI_PROTO_VERSION, asi que una cabina de la v1.46 sigue encajando. */
-        if (l->version != MINI_LATIDO_VERSION) {
+         * recibe" y la reparacion del AP a los 15 s. Vale 6, lo mismo que
+         * MINI_PROTO_VERSION, asi que una cabina de la v1.46 sigue encajando.
+         * H-26 (29-nov-2026): se acepta TAMBIEN la 5 -- el latido de una cabina
+         * grabada antes de la 6 lleva la 5, y de su _pad_lat[0] sale justo el
+         * aviso de firmware mezclado. Otras versiones se descartan como antes. */
+        if (l->version < MINI_LATIDO_VERSION_MIN_ACEPTADA ||
+            l->version > MINI_LATIDO_VERSION) {
             ESP_LOGW(TAG, "latido con version %u (espero %u): la cabina lleva otro "
                           "firmware", l->version, MINI_LATIDO_VERSION);
             continue;
@@ -350,8 +370,12 @@ static void latido_task(void *arg)
         /* El campo es int16 en el protocolo: saturado a lo que quepa. */
         f->seg_sin_datos = (l->seg_sin_datos > 32000) ? 32000 : (int)l->seg_sin_datos;
         f->ip_fija = (l->ip_fija != 0);
-        /* H-6: la version de telemetria que dice esa cabina (0 = no lo dice). */
-        if (ver_tele != 0) f->ver_telemetria = ver_tele;
+        /* H-6: la version de telemetria que dice esa cabina. SE COPIA SIEMPRE,
+         * tambien el 0 (A5-09, auditoria del 29-nov-2026): al reciclar un hueco
+         * (fuente_de solo limpia la ip), una cabina vieja -- manda 0 en
+         * _pad_lat[0] -- heredaba la version del ocupante anterior y el aviso
+         * de "hay que regrabar" saltaba en falso. 0 = "no lo dice". */
+        f->ver_telemetria = ver_tele;
         portEXIT_CRITICAL(&s_mux_fuentes);
         if (reciclada) {
             ESP_LOGI(TAG, "hueco de latido reciclado (la cabina %08lx llevaba >60 s callada)",
