@@ -746,7 +746,9 @@ static esp_err_t auth_comprueba(httpd_req_t *req, const char *esperada_cab,
          *
          * OJO AL CODIGO: cuando el valor no cabe en el buffer, httpd devuelve
          * ESP_ERR_HTTPD_RESULT_TRUNC, NO ESP_ERR_HTTPD_INVALID_REQ (comprobado en
-         * el IDF 5.5.5 instalado: esp_http_server/src/httpd_parse.c:1119-1124;
+         * el IDF 5.5.6 instalado: esp_http_server/src/httpd_parse.c:1127; la
+         * regla es la misma que en la 5.5.5 -- E-10 de la auditoria del
+         * 29-nov-2026, que este comentario citaba la version vieja).
          * httpd_req_get_hdr_value_str solo devuelve INVALID_REQ si el puntero de
          * la peticion no vale). Mirando solo INVALID_REQ esta regla no se ejecutaba
          * nunca: una cabecera larga se tomaba por ausente. Se aceptan los dos
