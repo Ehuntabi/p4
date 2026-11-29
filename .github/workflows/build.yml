@@ -23,16 +23,17 @@ jobs:
         with:
           fetch-depth: 0   # sin los tags, la version embebida sale "v?"
 
-      # El IDF v5.5.5 es ANTERIOR al arreglo oficial del memcpy con NULL
-      # (entra en 5.5.6). release.sh ya lo parchea en local, pero el CI compilaba
-      # con el IDF pristino: o sea, un firmware distinto del que se publica.
-      # Aqui se aplica el MISMO parche (el script es el mismo que usa el build
-      # local) antes de compilar, y si no aplica el CI se pone en rojo en vez de
-      # publicar algo distinto. Auditoria del 23-sep-2026, punto pendiente.
+      # Desde el 29-nov-2026 (A12-01) el CI compila con v5.5.6, el MISMO IDF con
+      # el que release.sh publica los .bin: antes el CI certificaba un firmware
+      # 5.5.5 distinto del publicado (5.5.6). En 5.5.6 el arreglo oficial del
+      # memcpy con NULL ya esta dentro y el parche es no-op, pero se sigue
+      # aplicando IGUAL (el script es el mismo que usa el build local): si algun
+      # dia se vuelve a un IDF viejo, el CI se pondria en rojo en vez de
+      # publicar algo distinto. Auditorias del 23-sep-2026 y 29-nov-2026.
       - name: esp-idf build (con los parches de patches/ aplicados)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         with:
-          esp_idf_version: v5.5.5
+          esp_idf_version: v5.5.6
           target: esp32p4
           path: '.'
           command: |
@@ -55,7 +56,7 @@ jobs:
           # (components/json/cJSON -> DaveGamble/cJSON). Un clon disperso del IDF
           # deja ahi el enlace del submodulo, no el codigo, y `git sparse-checkout
           # set` aborta con "is not a directory" (exit 128, visto en el run
-          # 38957404979). Se clona su repositorio a la version que el IDF 5.5.5
+          # 38957404979). Se clona su repositorio a la version que el IDF 5.5.6
           # fija (1.7.19, ver .gitmodules del IDF) directamente donde el test lo
           # busca.
           mkdir -p /tmp/idf/components/json

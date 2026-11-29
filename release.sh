@@ -29,13 +29,18 @@ cd "$(dirname "$0")"
 
 REPO="Ehuntabi/p4"
 # OJO: esto apuntaba a esp-idf-5.4 y por ahi se colaron las publicaciones de la
-# v2.37 a la v2.43: el CI compilaba con 5.5.5 (correcto) pero los .bin que se
-# publicaban los hace ESTE script, y salian con IDF 5.4.4 y el esp_video viejo
-# (el arbol build/ arrastraba objetos de 5.4 y no se recompilaba el componente).
-# Detectado el 22-sep-2026 al ver que el About de la placa decia 5.4.4.
+# v2.37 a la v2.43: el CI compilaba con 5.5.5 (correcto entonces) pero los .bin
+# que se publicaban los hace ESTE script, y salian con IDF 5.4.4 y el esp_video
+# viejo (el arbol build/ arrastraba objetos de 5.4 y no se recompilaba el
+# componente). Detectado el 22-sep-2026 al ver que el About de la placa decia
+# 5.4.4.
+# A12-02 (auditoria del 29-nov-2026): el CI compila con 5.5.6, asi que ESTE
+# script tiene que usar el MISMO 5.5.6 de aqui abajo. El esp-idf-5.5 que sigue
+# instalado es un 5.5.5 real: con el default viejo, el proximo release sin
+# IDF_EXPORT bajaba de IDF en silencio.
 # Ademas de corregir la ruta, mas abajo se COMPRUEBA la version dentro del .bin
 # antes de publicar: si no coincide, aborta.
-IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5/export.sh}"
+IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
 APP_BIN="build/joint_spl_145_control.bin"
 # Directorio unico de releases (firmware P4 + app Flutter): solo la ULTIMA
 # version de cada uno, para no liarse entre varios .bin/.apk sueltos por el
@@ -100,11 +105,51 @@ fi
 # desapercibido y sdkconfig NO se restauraba, asi que cualquier churn del build
 # dejaba el arbol "sucio" y el script se negaba a grabar/publicar (auditoria del
 # 16-oct-2026). Dos ordenes separadas: cada una hace lo que puede.
+#
+# A12-05 (auditoria del 29-nov-2026): `git checkout` descartaba los cambios del
+# usuario EN SILENCIO, y tras el build NADIE restauraba el lock reescrito por
+# idf.py (con la ruta ABSOLUTA de esta maquina): el arbol quedaba sucio despues
+# de cada release y el tag no reproduce su .bin. Ahora se respaldan los dos
+# ficheros, se AVISA si habia cambios reales, y se restauran al salir pase lo que
+# pase (trap), como hace verificar_todo.sh con el lock.
+LOCK_RESPALDO="$(mktemp)"
+SDK_RESPALDO="$(mktemp)"
+cp dependencies.lock "$LOCK_RESPALDO" 2>/dev/null || true
+cp sdkconfig "$SDK_RESPALDO" 2>/dev/null || true
+restaurar_lock_sdk() {
+    cp "$LOCK_RESPALDO" dependencies.lock 2>/dev/null || true
+    cp "$SDK_RESPALDO" sdkconfig 2>/dev/null || true
+    rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO"
+}
+trap restaurar_lock_sdk EXIT INT TERM
+if ! git diff --quiet -- sdkconfig dependencies.lock 2>/dev/null; then
+    echo "WARN: sdkconfig/dependencies.lock tenian cambios SIN COMMITEAR: este"
+    echo "      release se compila y publica con lo COMMITEADO (tus cambios no"
+    echo "      entran en el .bin) y se restauran al terminar para que no se pierdan."
+fi
 git checkout -- sdkconfig 2>/dev/null || true
 git checkout -- dependencies.lock 2>/dev/null || true
 if [ -n "$(git status --porcelain | grep -v 'dependencies.lock' || true)" ]; then
   echo "ERROR: tienes cambios sin commitear. Haz commit antes de releasear:"
   git status --short
+  exit 1
+fi
+
+# ── 1b) la bateria rapida ANTES del tag (A12-09, auditoria del 29-nov-2026) ──
+# Ningun release corria tests antes de publicar: la regla "comprobarlo todo"
+# dependia de acordarse. Se corre la bateria --rapido (sin builds, segundos) y
+# se aborta si falla: abortar AQUI es gratis, con el tag ya creado quedaria un
+# tag huerfano. La ruta se puede cambiar con VERIFICAR= si joint vive en otro
+# sitio.
+VERIFICAR="${VERIFICAR:-$HOME/joint/scripts/verificar_todo.sh}"
+if [ ! -f "$VERIFICAR" ]; then
+  echo "ERROR: no encuentro la bateria de verificacion en $VERIFICAR"
+  echo "       (ajusta la variable VERIFICAR si tu arbol de joint esta en otro sitio)"
+  exit 1
+fi
+if ! bash "$VERIFICAR" --rapido; then
+  echo "ERROR: la bateria rapida ha fallado (ver arriba). Sin tests en verde no"
+  echo "       hay tag ni Release: arregla lo que falle y vuelve a lanzar release.sh."
   exit 1
 fi
 
@@ -310,27 +355,34 @@ if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Y ADEMÁS tiene que llevar su .bin: una Release sin asset no la puede descargar
-# nadie, y scripts/grabar.sh la rechazaría (auditoría del 15-oct-2026). GitHub
-# tarda un momento en procesar lo que acaba de subir `gh release create`, así que
-# se hacen 5 comprobaciones con 2 s de espera (unos 10 s en total) antes de darla
+# Y ADEMÁS tiene que llevar SUS DOS .bin, con los nombres exactos (A12-14,
+# auditoria del 29-nov-2026): antes valia con que hubiera ALGUN .bin, y una
+# Release con el asset de OTRA version (o con un .bin de otro proyecto subido a
+# mano) pasaba. cabina5 ya lo comprueba asi; aqui faltaba. GitHub tarda un
+# momento en procesar lo que acaba de subir `gh release create`, asi que se
+# hacen 5 comprobaciones con 2 s de espera (unos 10 s en total) antes de darla
 # por incompleta. En este punto el .bin sigue en build/ (a ~/joint-releases se
 # copia en el paso 6c, solo cuando la Release está bien).
 ASSETS=""
+FALTAN=""
 for _ in 1 2 3 4 5; do
   ASSETS="$(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-  if printf '%s\n' "$ASSETS" | grep -q '\.bin$'; then break; fi
+  FALTAN=""
+  for a in "$(basename "$APP_CON_TAG")" "$OUT"; do
+    printf '%s\n' "$ASSETS" | grep -qxF "$a" || FALTAN="${FALTAN:+$FALTAN }$a"
+  done
+  if [ -z "$FALTAN" ]; then break; fi
   sleep 2
 done
-if ! printf '%s\n' "$ASSETS" | grep -q '\.bin$'; then
+if [ -n "$FALTAN" ]; then
   echo
-  echo "ERROR: el tag $TAG quedó subido, pero la Release está INCOMPLETA: no tiene"
-  echo "       ningún asset .bin (visto: ${ASSETS:-ninguno}). El firmware sigue en"
+  echo "ERROR: el tag $TAG quedó subido, pero la Release está INCOMPLETA: le"
+  echo "       falta(n)$FALTAN (visto: ${ASSETS:-ninguno}). El firmware sigue en"
   echo "       build/; súbelo a mano y vuelve a mirar:"
   echo "  gh release upload $TAG -R $REPO \"build/$OUT\" \"$APP_CON_TAG\""
   exit 1
 fi
-echo "[ok] la Release $TAG lleva su .bin"
+echo "[ok] la Release $TAG lleva sus dos .bin"
 
 # ── 6c) ahora si: dejar en ~/joint-releases SOLO lo publicado ───────────────
 # Se llega aqui con el push y la Release ya hechos (o con la Release ya

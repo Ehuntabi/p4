@@ -79,7 +79,10 @@ set -euo pipefail
 AQUI="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$AQUI/.." && pwd)"
 REPO_GH="Ehuntabi/p4"
-IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5/export.sh}"
+# A12-02, auditoria del 29-nov-2026: 5.5.6 es el unico punto de verdad. El
+# default viejo (~/.espressif/esp-idf-5.5) es un 5.5.5 real: sin IDF_EXPORT se
+# grababa firmware compilado con un IDF distinto del publicado.
+IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
 APP_BIN="build/joint_spl_145_control.bin"
 # El chip que tiene que haber en el puerto (paso 7) y los nombres EXACTOS de los
 # assets publicados de esta version (paso 5; se completan con el tag mas abajo).
@@ -114,10 +117,11 @@ for a in "$@"; do
 done
 
 # Ficheros temporales (el asset publicado, la salida de esptool): se borran al
-# salir pase lo que pase.
+# salir pase lo que pase. El trap EXIT/INT/TERM se registra en el paso 1, junto
+# al respaldo de sdkconfig/dependencies.lock (A12-05, auditoria del 29-nov-2026),
+# y limpia tambien estos temporales.
 TMP=""
 LOG_CHIP=""
-trap 'rm -rf "${TMP:-}" "${LOG_CHIP:-}"' EXIT
 
 # La version que lleva DENTRO un .bin de ESP-IDF: es el campo `version` del
 # app_desc, en el offset 0x20+16 de la imagen. Es lo que ata un fichero al tag
@@ -193,6 +197,28 @@ cd "$REPO"
 # desapercibido y sdkconfig NO se restauraba, asi que cualquier churn del build
 # dejaba el arbol "sucio" y el script se negaba a grabar/publicar (auditoria del
 # 16-oct-2026). Dos ordenes separadas: cada una hace lo que puede.
+#
+# A12-05 (auditoria del 29-nov-2026): `git checkout` descartaba los cambios del
+# usuario EN SILENCIO, y tras el build NADIE restauraba el lock reescrito por
+# idf.py (con la ruta ABSOLUTA de esta maquina): el arbol quedaba sucio despues
+# de cada grabado y el tag no reproduce su .bin. Ahora se respaldan los dos
+# ficheros, se AVISA si habia cambios reales, y se restauran al salir pase lo que
+# pase (trap), como hace verificar_todo.sh con el lock.
+LOCK_RESPALDO="$(mktemp)"
+SDK_RESPALDO="$(mktemp)"
+cp dependencies.lock "$LOCK_RESPALDO" 2>/dev/null || true
+cp sdkconfig "$SDK_RESPALDO" 2>/dev/null || true
+restaurar_lock_sdk() {
+    cp "$LOCK_RESPALDO" dependencies.lock 2>/dev/null || true
+    cp "$SDK_RESPALDO" sdkconfig 2>/dev/null || true
+    rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO"
+}
+trap 'restaurar_lock_sdk; rm -rf "${TMP:-}" "${LOG_CHIP:-}"' EXIT INT TERM
+if ! git diff --quiet -- sdkconfig dependencies.lock 2>/dev/null; then
+    echo "WARN: sdkconfig/dependencies.lock tenian cambios SIN COMMITEAR: este"
+    echo "      grabado compila con lo COMMITEADO (tus cambios no entran) y se"
+    echo "      restauran al terminar para que no se pierdan."
+fi
 git checkout -- sdkconfig 2>/dev/null || true
 git checkout -- dependencies.lock 2>/dev/null || true
 SUCIO="$(git status --porcelain | grep -v 'dependencies.lock' || true)"
@@ -424,14 +450,14 @@ fi
 # ── 8b) con --rapido, el .bin tiene que ser MAS NUEVO que el fuente ─────────
 # Esta ruta se salta la compilacion a proposito (para grabar rapido lo que ya
 # esta hecho), pero no puede grabar un build/ viejo: si un fichero de main/, de
-# components/, el CMakeLists.txt, partitions.csv o el sdkconfig.defaults es mas
-# nuevo que el .bin, ese binario NO lleva ese cambio y se grabaria firmware
-# antiguo con la version nueva. (components/ y partitions.csv no se miraban:
-# auditoria del 16-oct-2026.)
+# components/, el CMakeLists.txt, partitions.csv, el sdkconfig.defaults o un
+# idf_component.yml es mas nuevo que el .bin, ese binario NO lleva ese cambio y
+# se grabaria firmware antiguo con la version nueva. (components/, partitions.csv
+# e idf_component.yml no se miraban: auditorias del 16-oct y 29-nov-2026.)
 # OJO: sdkconfig NO se mira a proposito -- este script lo acaba de restaurar con
 # `git checkout` y su fecha es de ahora mismo, asi que daria siempre positivo.
 if [ "$RAPIDO" = "1" ]; then
-    MAS_NUEVO="$(find main components CMakeLists.txt partitions.csv sdkconfig.defaults \
+    MAS_NUEVO="$(find main components CMakeLists.txt partitions.csv sdkconfig.defaults idf_component.yml \
                  -type f -newer "$APP_BIN" -print -quit 2>/dev/null || true)"
     if [ -n "$MAS_NUEVO" ]; then
         echo "NO GRABO (--rapido): $APP_BIN es MAS ANTIGUO que $MAS_NUEVO, asi que"
