@@ -49,6 +49,7 @@
 #include "esp_heap_caps.h"     /* heap_caps_free del BMP servido */
 #include <sys/time.h>
 #include <time.h>
+#include "lwip/sockets.h"       /* setsockopt: espera acotada del POST /settime (A7-03) */
 #include "datalogger.h"
 #include "battery_history.h"
 #include <sys/stat.h>
@@ -529,7 +530,18 @@ static esp_err_t post_viaje_borrar(httpd_req_t *req)
         }
         const int r = httpd_req_recv(req, body + got, total - got);
         if (r == HTTPD_SOCK_ERR_TIMEOUT && ++esperas <= 4) continue;
-        if (r <= 0) break;
+        if (r <= 0) {
+            /* A7-01 (auditoria del 29-nov-2026): aqui se salia del bucle y se
+             * seguia con el cuerpo TRUNCADO -- un "carpeta=2026112" a medias
+             * podia borrar OTRA carpeta con ese nombre. Mismo remedio que
+             * /save: cuerpo a medias = peticion rechazada entera, no se borra
+             * nada con un nombre a medio leer. */
+            ESP_LOGE(TAG, "viaje_borrar: conexion cortada o %d esperas seguidas "
+                          "sin datos (%d/%d bytes): no se borra nada",
+                     esperas, got, total);
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "cuerpo a medias");
+            return ESP_FAIL;
+        }
         esperas = 0;
         got += r;
     }
@@ -552,10 +564,35 @@ static esp_err_t post_viaje_borrar(httpd_req_t *req)
     int cod = nombre[0] ? viaje_borrar_carpeta(nombre, motivo, sizeof(motivo)) : 400;
 
     /* Siempre se vuelve a la lista, con el resultado en la URL: borrar no es
-     * una pantalla, es una accion. */
-    char destino[256];
-    snprintf(destino, sizeof(destino), "/data/viajes?%s=%s",
-             cod ? "error" : "borrado", cod ? "no" : "si");
+     * una pantalla, es una accion.
+     *
+     * A8-04 (auditoria del 29-nov-2026): el MOTIVO de verdad tambien viaja en
+     * la query, url-encoded y acotado: antes el listado siempre ensenaba "el
+     * viaje en curso no se puede: cierralo antes" aunque el motivo real fuera
+     * 404/503/500, porque el 302 no lo llevaba y el navegador no enseña el
+     * cuerpo del POST. El listado (config_server_viaje.c) lo pinta tal cual,
+     * con html_escape. */
+    char destino[384];
+    if (cod) {
+        char enc[192] = {0};
+        for (size_t i = 0, j = 0; motivo[i] && j + 3 < sizeof(enc); i++) {
+            const unsigned char c = (unsigned char)motivo[i];
+            const bool vale = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                              (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                              c == '.' || c == '~';
+            if (vale) {
+                enc[j++] = (char)c;
+            } else {
+                static const char hex[] = "0123456789ABCDEF";
+                enc[j++] = '%';
+                enc[j++] = hex[c >> 4];
+                enc[j++] = hex[c & 0x0F];
+            }
+        }
+        snprintf(destino, sizeof(destino), "/data/viajes?error=no&motivo=%s", enc);
+    } else {
+        snprintf(destino, sizeof(destino), "/data/viajes?borrado=si");
+    }
     httpd_resp_set_status(req, "302 Found");
     httpd_resp_set_hdr(req, "Location", destino);
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
@@ -897,7 +934,24 @@ static esp_err_t handle_settime(httpd_req_t *req)
             }
         }
     } else {
+        /* A7-03 (auditoria del 29-nov-2026): un POST con Content-Length y CERO
+         * bytes dejaba el recv de abajo esperando el recv_wait_timeout entero
+         * (30 s, ver config_server_start) -- y el httpd del puerto 80 tiene UNA
+         * sola tarea: el portal entero se quedaba mudo medio minuto. El cuerpo
+         * de /settime es un "timestamp=<cifras>" (~22 bytes), asi que: el
+         * cuerpo ausente o disparatado se rechaza sin recv (como el 413 de
+         * /api/viaje) y, para lo que queda, la espera del socket se acota a 2 s
+         * antes de leer (un plazo, como el bucle de /save). */
+        if (req->content_len == 0 || req->content_len > sizeof(buf) - 1) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No data");
+            return ESP_FAIL;
+        }
+        int fd = httpd_req_to_sockfd(req);
+        struct timeval corto = { .tv_sec = 2, .tv_usec = 0 };
+        struct timeval normal = { .tv_sec = 30, .tv_usec = 0 };   /* el recv_wait_timeout de config_server_start */
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &corto, sizeof(corto));
         int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &normal, sizeof(normal));
         if (ret <= 0) {
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No data");
             return ESP_FAIL;
@@ -932,8 +986,14 @@ static esp_err_t handle_settime(httpd_req_t *req)
        /* Backup de hora en NVS */
         nvs_handle_t nh;
         if (nvs_open("rtc_backup", NVS_READWRITE, &nh) == ESP_OK) {
-            nvs_set_i64(nh, "epoch", (int64_t)epoch);
-            esp_err_t err = nvs_commit(nh);
+            /* SE COMPRUEBA EL nvs_set_i64, NO SOLO EL nvs_commit (A7-02,
+             * auditoria del 29-nov-2026): en IDF 5.5 nvs_commit() con handle
+             * valido devuelve SIEMPRE ESP_OK (la escritura ocurre dentro de
+             * nvs_set_*), asi que con la NVS llena este respaldo se dejaba de
+             * actualizar en silencio. Mismo arreglo que H-13 en main.c
+             * (rtc_backup_timer_cb). */
+            esp_err_t err = nvs_set_i64(nh, "epoch", (int64_t)epoch);
+            if (err == ESP_OK) err = nvs_commit(nh);
             if (err != ESP_OK) ESP_LOGW(TAG, "backup de hora (movil) no persistio: %s", esp_err_to_name(err));
             nvs_close(nh);
         }

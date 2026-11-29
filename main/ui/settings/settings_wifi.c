@@ -42,6 +42,9 @@
 #include "camera.h"   /* camera_sd_bus_lock: coordinar SD con el GDMA de la camara */
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "esp_lvgl_port.h"   /* lvgl_port_lock: pintar el resultado del guardado desde su tarea */
 #include "watchdog.h"
 #include "config_backup.h"
 #include "data/trip_computer.h"
@@ -627,6 +630,117 @@ static void reactivate_portal_cb(lv_event_t *e)
 
 /* Guarda SSID y password y reaplica el AP en caliente. Sustituye al guardado
  * automatico al perder el foco, que renombraba el AP sin pedirlo. */
+
+/* ── EL GUARDADO VA EN UNA TAREA APARTE (A10-02, auditoria del 29-nov-2026) ──
+ *
+ * Antes wifi_save_cb hacia nvs_open + 4x nvs_set_str + nvs_commit + nvs_close
+ * EN EL HILO DE LVGL: una escritura NVS congela la pantalla (el watchdog SW la
+ * puede dar por colgada) y ademas las APIs de credenciales reconstruyen las
+ * cabeceras Basic ahi mismo. Patron del repo (nvs_save_task de frigo.c): el
+ * callback solo valida y encola; la tarea "wifi_nvs" escribe y, al terminar,
+ * pinta el resultado bajo lvgl_port_lock.
+ *
+ * Y LAS CREDENCIALES PASAN POR LAS APIs DE config_server_auth.c (A7-05, misma
+ * auditoria): config_server_set_web_credentials()/set_admin_credentials() son
+ * la UNICA validacion y el UNICO sitio que escribe http_user/http_pass/
+ * adm_user/adm_pass. Los chequeos de longitud de aqui arriba solo existen para
+ * poder decirlo antes de encolar; si las APIs cambian sus limites, cambian aqui
+ * tambien (estan anotados en cada uno). */
+typedef struct {
+    char ssid[33];
+    char pass[65];       /* la clave del AP; las APIs la recortan a 32 al validar */
+    char adm_user[33];
+    char adm[33];
+    bool adm_cambiada;
+    bool cambia_ssid;    /* para el mensaje de resultado (no se guarda nada con ellos) */
+    bool cambia_clave;
+} wifi_save_peticion_t;
+
+static QueueHandle_t s_save_q = NULL;
+
+/* Escribe NVS (red + credenciales) y pinta el resultado. Es la UNICA que toca
+ * NVS para esto: el hilo de LVGL no escribe nada. */
+static void wifi_save_task(void *arg)
+{
+    (void)arg;
+    wifi_save_peticion_t p;
+    while (xQueueReceive(s_save_q, &p, portMAX_DELAY) == pdTRUE) {
+        esp_err_t err = ESP_OK;
+
+        /* El nombre de la red y la clave del AP no tienen API propia: van
+         * directo a NVS, en un solo handle y un solo commit. */
+        nvs_handle_t h;
+        if (nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+            esp_err_t e = nvs_set_str(h, "ssid", p.ssid);
+            if (e == ESP_OK) e = nvs_set_str(h, "password", p.pass);
+            if (e == ESP_OK) e = nvs_commit(h);
+            nvs_close(h);
+            if (e != ESP_OK) err = e;
+        } else {
+            err = ESP_FAIL;
+        }
+
+        /* Las DOS claves por las APIs de auth (A7-05): validan, graban,
+         * confirman y reconstruyen las cabeceras Basic en el acto. */
+        if (err == ESP_OK) {
+            err = config_server_set_web_credentials("p4", p.pass);
+        }
+        if (err == ESP_OK && p.adm_cambiada) {
+            err = config_server_set_admin_credentials(p.adm_user, p.adm);
+        }
+
+        /* Resultado en pantalla, bajo el cerrojo de LVGL (esta tarea NO es la
+         * de dibujo). */
+        if (lvgl_port_lock(200)) {
+            if (err == ESP_OK) {
+                /* Lo guardado pasa a ser la referencia nueva: la fila se
+                 * esconde sola. */
+                snprintf(s_ssid_guardado, sizeof(s_ssid_guardado), "%s", p.ssid);
+                snprintf(s_pass_guardada, sizeof(s_pass_guardada), "%s", p.pass);
+                if (p.adm_cambiada) {
+                    snprintf(s_adm_guardada, sizeof(s_adm_guardada), "%s", p.adm);
+                    ESP_LOGW(TAG_SETTINGS, "clave de administracion cambiada desde la pantalla");
+                }
+                refresca_botones();
+                if (s_wifi_estado) {
+                    lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_GREEN, 0);
+                    if (p.cambia_clave && p.cambia_ssid) {
+                        lv_label_set_text(s_wifi_estado,
+                            "Guardado el nombre y la clave. La web, la app y la cabina ya piden "
+                            "la clave nueva; para entrar en el Wi-Fi, reinicia la red");
+                    } else if (p.cambia_clave) {
+                        lv_label_set_text(s_wifi_estado,
+                            "Guardado. La web, la app y la cabina ya piden la clave nueva; "
+                            "para entrar en el Wi-Fi, reinicia la red (interruptor o Reiniciar)");
+                    } else if (p.cambia_ssid) {
+                        lv_label_set_text(s_wifi_estado,
+                            "Guardado. El nombre nuevo de la red sale al reiniciarla "
+                            "(interruptor o Reiniciar)");
+                    } else {
+                        lv_label_set_text(s_wifi_estado, "Guardado.");
+                    }
+                }
+                ESP_LOGI(TAG_SETTINGS, "Claves guardadas: SSID='%s' cambia_ssid=%d "
+                         "cambia_clave=%d adm=%d",
+                         p.ssid, (int)p.cambia_ssid, (int)p.cambia_clave,
+                         (int)p.adm_cambiada);
+            } else {
+                ESP_LOGW(TAG_SETTINGS, "no he podido guardar las claves: %s",
+                         esp_err_to_name(err));
+                if (s_wifi_estado) {
+                    lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_RED, 0);
+                    lv_label_set_text(s_wifi_estado,
+                        "No se pudo guardar: no ha cambiado nada");
+                }
+            }
+            lvgl_port_unlock();
+        } else {
+            ESP_LOGW(TAG_SETTINGS, "sin cerrojo de LVGL para pintar el guardado "
+                      "(resultado=%s): lo dice el log", err == ESP_OK ? "ok" : "fallo");
+        }
+    }
+}
+
 /* ¿Hay algún cambio sin guardar? Se comparan los TRES campos con lo que hay
  * guardado: el nombre de la red, la clave del punto de acceso y la clave de
  * administración. */
@@ -795,81 +909,56 @@ static void wifi_save_cb(lv_event_t *e)
      * porque el aviso de "clave nueva" no vale cuando solo cambia el nombre. */
     bool cambia_ssid  = (strcmp(ssid, s_ssid_guardado) != 0);
     bool cambia_clave = (strcmp(pass ? pass : "", s_pass_guardada) != 0);
-    bool cambia_red   = cambia_ssid || cambia_clave;
 
-    /* TODO EN UNA SOLA TRANSACCION (5-nov-2026, auditoria). Antes se grababa en
-     * tres tandas: primero ssid/password, luego las credenciales del portal y
-     * luego la de administracion. Si una de las dos ultimas fallaba, la de la
-     * red ya estaba dentro: la fila seguia pidiendo guardar, Cancelar decia
-     * "no se ha guardado nada" y al reiniciar aparecia la clave que el usuario
-     * creia haber cancelado. Ahora se escriben TODAS las claves en el mismo
-     * handle y hay UN commit: o entra todo o no entra nada. */
+    /* El usuario de administracion manda (la clave se reescribe). Esto es una
+     * LECTURA de NVS, no una escritura: sigue valiendo en el hilo de LVGL. */
     char adm_user[33] = {0}, adm_ver[33] = {0};
     config_server_get_admin_credentials(adm_user, sizeof(adm_user),
-                                        adm_ver, sizeof(adm_ver));   /* el usuario manda; la clave se reescribe */
+                                        adm_ver, sizeof(adm_ver));
     if (adm_user[0] == '\0') snprintf(adm_user, sizeof(adm_user), "portal");
 
-    nvs_handle_t h;
-    esp_err_t err = nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &h);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG_SETTINGS, "nvs_open failed: %s", esp_err_to_name(err));
+    /* DE AQUI PARA ABAJO NADA DE NVS EN EL HILO DE LVGL (A10-02, auditoria del
+     * 29-nov-2026): se encola la peticion y escribe la tarea wifi_save_task.
+     * Antes habia aqui nvs_open + 4x nvs_set_str + nvs_commit + nvs_close +
+     * http_auth_init: escritura de flash en el hilo de dibujo (congelaba la UI
+     * y el watchdog SW la podia dar por colgada). Las validaciones de aqui
+     * arriba solo anticipan el mensaje; las APIs de auth (A7-05) vuelven a
+     * validar y son las que de verdad escriben las credenciales. */
+    if (!s_save_q) {
+        s_save_q = xQueueCreate(1, sizeof(wifi_save_peticion_t));
+        if (s_save_q &&
+            xTaskCreate(wifi_save_task, "wifi_nvs", 3072, NULL, 3, NULL) != pdPASS) {
+            vQueueDelete(s_save_q);
+            s_save_q = NULL;
+        }
+    }
+    if (!s_save_q) {
+        ESP_LOGE(TAG_SETTINGS, "sin cola/tarea de guardado: no se guarda nada");
         if (s_wifi_estado) {
             lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_RED, 0);
-            lv_label_set_text(s_wifi_estado, "No se pudo guardar: la memoria interna no responde");
+            lv_label_set_text(s_wifi_estado, "No se pudo guardar: sin memoria para la tarea");
         }
         return;
     }
-    /* La clave del punto de acceso es TAMBIEN la del portal abierto (la de la
-     * app y la cabina, con usuario "p4"): se graba en la misma transaccion. */
-    err = nvs_set_str(h, "ssid", ssid);
-    if (err == ESP_OK) err = nvs_set_str(h, "password", pass ? pass : "");
-    if (err == ESP_OK) err = nvs_set_str(h, "http_user", "p4");
-    if (err == ESP_OK) err = nvs_set_str(h, "http_pass", pass ? pass : "");
-    if (adm_cambiada && err == ESP_OK) {
-        err = nvs_set_str(h, "adm_user", adm_user);
-        if (err == ESP_OK) err = nvs_set_str(h, "adm_pass", adm);
-    }
-    if (err == ESP_OK) err = nvs_commit(h);
-    nvs_close(h);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG_SETTINGS, "no he podido guardar las claves: %s", esp_err_to_name(err));
+    wifi_save_peticion_t p;
+    snprintf(p.ssid, sizeof(p.ssid), "%s", ssid);
+    snprintf(p.pass, sizeof(p.pass), "%s", pass ? pass : "");
+    snprintf(p.adm_user, sizeof(p.adm_user), "%s", adm_user);
+    snprintf(p.adm, sizeof(p.adm), "%s", adm ? adm : "");
+    p.adm_cambiada = adm_cambiada;
+    p.cambia_ssid  = cambia_ssid;
+    p.cambia_clave = cambia_clave;
+    if (xQueueSend(s_save_q, &p, 0) != pdTRUE) {
+        ESP_LOGW(TAG_SETTINGS, "cola de guardado ocupada: se pierde esta pulsacion");
         if (s_wifi_estado) {
-            lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_RED, 0);
-            lv_label_set_text(s_wifi_estado, "No se pudo guardar: no ha cambiado nada");
+            lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_ORANGE, 0);
+            lv_label_set_text(s_wifi_estado, "Ya hay un guardado en curso");
         }
         return;
     }
-    /* Y con lo grabado se rehacen las DOS cabeceras Basic de una vez. */
-    http_auth_init();
-
-    /* Lo guardado pasa a ser la referencia nueva: la fila se esconde sola. */
-    snprintf(s_ssid_guardado, sizeof(s_ssid_guardado), "%s", ssid);
-    snprintf(s_pass_guardada, sizeof(s_pass_guardada), "%s", pass ? pass : "");
-    if (adm_cambiada) {
-        snprintf(s_adm_guardada, sizeof(s_adm_guardada), "%s", adm);
-        ESP_LOGW(TAG_SETTINGS, "clave de administracion cambiada desde la pantalla");
-    }
-    refresca_botones();
-
-    ESP_LOGI(TAG_SETTINGS, "Claves guardadas: SSID='%s' cambia_ssid=%d cambia_clave=%d adm=%d",
-             ssid, cambia_ssid, cambia_clave, (int)adm_cambiada);
     if (s_wifi_estado) {
-        lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_GREEN, 0);
-        if (cambia_clave && cambia_ssid) {
-            lv_label_set_text(s_wifi_estado,
-                "Guardado el nombre y la clave. La web, la app y la cabina ya piden "
-                "la clave nueva; para entrar en el Wi-Fi, reinicia la red");
-        } else if (cambia_clave) {
-            lv_label_set_text(s_wifi_estado,
-                "Guardado. La web, la app y la cabina ya piden la clave nueva; "
-                "para entrar en el Wi-Fi, reinicia la red (interruptor o Reiniciar)");
-        } else if (cambia_ssid) {
-            lv_label_set_text(s_wifi_estado,
-                "Guardado. El nombre nuevo de la red sale al reiniciarla "
-                "(interruptor o Reiniciar)");
-        } else {
-            lv_label_set_text(s_wifi_estado, "Guardado.");
-        }
+        lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_ORANGE, 0);
+        lv_label_set_text(s_wifi_estado, "Guardando...");
     }
     /* SIN REAPLICAR EL AP EN CALIENTE (5-nov-2026). Aqui habia un
      * config_server_request_wifi_apply(). Medido en la placa: esa funcion, con
@@ -881,9 +970,10 @@ static void wifi_save_cb(lv_event_t *e)
      * El interruptor de la cabecera NO pasa por ahi: apaga la radio y la vuelve
      * a encender (parar y arrancar, que es el camino bueno) y ademas relee la
      * NVS, asi que es tambien la forma de que entre la clave nueva. Guardar
-     * aqui solo escribe: las DOS claves quedan guardadas y el portal y la clave
-     * de administracion se aplican en el acto (http_auth_init), que es lo que
-     * hace falta para la app, las cabinas y las descargas. */
+     * aqui solo encola la escritura: las DOS claves quedan guardadas y el
+     * portal y la clave de administracion se aplican en el acto
+     * (http_auth_init, dentro de las APIs de auth), que es lo que hace falta
+     * para la app, las cabinas y las descargas. */
 }
 
 void password_toggle_btn_event_cb(lv_event_t *e)

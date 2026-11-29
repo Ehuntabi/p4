@@ -370,7 +370,13 @@ void config_server_get_admin_credentials(char *user, size_t ulen,
     nvs_close(h);
 }
 
-/* Cambia SOLO las credenciales de administracion (/ota, /keys, /save). */
+/* Cambia SOLO las credenciales de administracion (/ota, /keys, /save).
+ *
+ * A7-05 (auditoria del 29-nov-2026): estas dos APIs se quedaron sin llamadores
+ * cuando Ajustes -> Wi-Fi empezo a escribir las claves por su cuenta, con una
+ * validacion paralela a la de aqui. Ahora settings_wifi.c vuelve a pasar POR
+ * AQUI (la escritura va en su tarea de NVS): esta es la UNICA validacion y el
+ * UNICO sitio que escribe las credenciales. */
 esp_err_t config_server_set_admin_credentials(const char *user, const char *pass)
 {
     if (!user || !pass || !user[0] || !pass[0]) return ESP_ERR_INVALID_ARG;
@@ -688,7 +694,12 @@ static esp_err_t auth_comprueba(httpd_req_t *req, const char *esperada_cab,
      * Se exige que Origin (o, si no viene, Referer), CUANDO VIENE, sea de la
      * propia P4. Los clientes que no son navegadores (la app, el satelite,
      * curl) no mandan ninguno de los dos y siguen pasando igual: esto no
-     * cambia el protocolo, solo cierra la puerta del navegador ajeno. */
+     * cambia el protocolo, solo cierra la puerta del navegador ajeno.
+     *
+     * Residual aceptado (29-nov-2026): sin Origin/Referer/Sec-Fetch-Site la
+     * peticion pasa (necesario para app/cabinas/curl); un navegador ANTIGUO sin
+     * Sec-Fetch-Site podria disparar GETs con efecto con las credenciales
+     * cacheadas. Navegadores actuales estan cubiertos. */
     {
         char org[192] = {0}, ref[192] = {0}, host[64] = {0};
         esp_err_t eo = httpd_req_get_hdr_value_str(req, "Origin", org, sizeof(org));
