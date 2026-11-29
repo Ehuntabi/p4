@@ -2342,7 +2342,32 @@ esp_err_t camera_init(i2c_master_bus_handle_t i2c)
  * vacia. Un reintento lo recupera sin reiniciar la pantalla.
  *
  * Se llama desde donde se usa la camara (snapshot, modo vigilancia), no desde un
- * bucle: solo cuesta cuando hace falta, y como mucho cada 3 s. */
+ * bucle: solo cuesta cuando hace falta, y como mucho cada 3 s.
+ *
+ * A11-03 (auditoria del 29-nov-2026): el reintento ya NO corre aqui: antes
+ * camera_init() se ejecutaba EN EL HILO DEL LLAMANTE, y el switch de Modo
+ * ausente (settings_sound.c -> ausente_mode.c) llama desde la tarea LVGL --
+ * con el sensor muerto esp_video_init tarda ~1,2 s y la UI entera se quedaba
+ * congelada durante el rechazo. Ahora solo se LANZA una tarea aparte y se
+ * devuelve el estado actual; si la camara se recupera, el siguiente intento de
+ * armar el modo entra por camera_ready(). */
+static TaskHandle_t s_retry_task = NULL;
+
+static void cam_reintento_task(void *arg)
+{
+    (void)arg;
+    if (s_i2c_init) {
+        esp_err_t r = camera_init(s_i2c_init);
+        if (r == ESP_OK) {
+            ESP_LOGW(TAG, "camara RECUPERADA en el reintento (tarea aparte)");
+        } else {
+            ESP_LOGW(TAG, "reintento de camara fallido: %s", esp_err_to_name(r));
+        }
+    }
+    s_retry_task = NULL;
+    vTaskDelete(NULL);
+}
+
 bool camera_reintentar(void)
 {
     if (s_ready) return true;
@@ -2352,10 +2377,16 @@ bool camera_reintentar(void)
         return false;                                 /* hace nada que lo intente */
     }
     s_ultimo_intento_ms = ahora;
-    ESP_LOGW(TAG, "la camara no arranco; REINTENTO de init (sensor marginal al encender?)");
-    if (camera_init(s_i2c_init) == ESP_OK) {
-        ESP_LOGW(TAG, "camara RECUPERADA en el reintento");
-        return true;
+    /* A11-03: lanzar el init en tarea aparte y NO bloquear al llamante (ver el
+     * comentario de arriba). El mutex s_init_mtx de camera_init() serializa
+     * contra otro reintento en curso. */
+    if (!s_retry_task) {
+        ESP_LOGW(TAG, "la camara no arranco; REINTENTO de init en tarea aparte "
+                      "(sensor marginal al encender?)");
+        if (xTaskCreate(cam_reintento_task, "cam_retry", 8192, NULL, 2, &s_retry_task) != pdPASS) {
+            s_retry_task = NULL;
+            ESP_LOGE(TAG, "no se pudo crear la tarea de reintento de camara");
+        }
     }
     return false;
 }

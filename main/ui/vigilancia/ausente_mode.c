@@ -203,13 +203,23 @@ bool ausente_request_ex(bool on, bool via_http)
         /* La SD guarda las fotos, pero si la camara no llego a arrancar
          * (camera_init fallo y main.c lo aisla en silencio) el modo ausente
          * prometeria una vigilancia que no existe. Rechazarlo con aviso
-         * claro, igual que sin SD. */
-        if (!camera_ready() && !camera_reintentar()) {
+         * claro, igual que sin SD.
+         *
+         * A11-03 (auditoria del 29-nov-2026): aqui se llamaba a
+         * camera_reintentar(), que corria un camera_init completo (~1,2 s)
+         * EN LA TAREA LVGL cuando la camara esta muerta -> la UI entera
+         * congelada mientras se decidia el rechazo. camera_reintentar() ahora
+         * solo LANZA el reintento en una tarea aparte; el rechazo es inmediato
+         * y el dialogo ya no depende del init. Si el reintento recupera la
+         * camara, el siguiente intento de armar entra por camera_ready(). */
+        if (!camera_ready()) {
+            (void)camera_reintentar();   /* lanza el reintento en segundo plano, no bloquea */
             ESP_LOGW(TAG, "modo ausente RECHAZADO: la camara no responde "
-                          "(camera_init fallo), no vigilaria nada");
-            s_rechazo = "la camara no responde\n(fallo al arrancar): el modo "
-                        "ausente no vigilaria nada.\nReinicia la pantalla y "
-                        "reintenta.";
+                          "(camera_init fallo); reintento de arranque lanzado en segundo plano");
+            s_rechazo = "la camara no responde\n(fallo al arrancar), y sin ella "
+                        "el modo ausente no vigilaria nada.\nSe ha lanzado un "
+                        "reintento de arranque: espera unos segundos y vuelve a "
+                        "intentarlo.\nSi sigue sin responder, reinicia la pantalla.";
             return false;
         }
         s_rechazo = NULL;

@@ -146,14 +146,17 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
          * detras quedaba desalineado -> paquete corrupto con aspecto de bueno. */
         struct stat st;
         if (!camera_sd_bus_lock(3000)) { ok = false; break; }
+        /* A13-N1 (auditoria del 29-nov-2026): el lector se registraba DESPUES
+         * de soltar el cerrojo, con el FILE* ya abierto: "Soltar tarjeta" en
+         * ese hueco desmontaba con el fichero abierto y el .tar salia truncado.
+         * Se registra DENTRO del cerrojo, antes del fopen (patron que fijo
+         * camera.c: vig_write_jpeg_sd), y se cierra el contador si el fopen
+         * falla. */
+        sd_reader_abrir();
         int sr = stat(full_path, &st);
         FILE *f = (sr == 0 && st.st_size > 0) ? fopen(full_path, "rb") : NULL;
         camera_sd_bus_unlock();
-        if (!f) continue;
-        /* Fichero abierto mientras se suelta el cerrojo entre trozos: se avisa
-         * para que "Soltar tarjeta" no desmonte por debajo y el .tar salga
-         * truncado (ver sd_reader_abrir en camera.h). */
-        sd_reader_abrir();
+        if (!f) { sd_reader_cerrar(); continue; }
 
         tar_build_header(hdr, entry, st.st_size, st.st_mtime);
         if (httpd_resp_send_chunk(req, (const char*)hdr, TAR_BLOCK) != ESP_OK) ok = false;
@@ -639,9 +642,13 @@ static esp_err_t handle_tar_capturas(httpd_req_t *req)
         struct stat st;
         int sr = stat(ruta, &st);
         FILE *f = (sr == 0 && st.st_size > 0) ? fopen(ruta, "rb") : NULL;
+        /* EL LECTOR SE REGISTRA DENTRO DEL CERROJO, ANTES DEL FOPEN (A13-N1,
+         * auditoria del 29-nov-2026; mismo patrón que tar_stream_dir, que este
+         * camino no habia aplicado): "Soltar tarjeta" en el hueco desmontaba
+         * con el fichero abierto y el .tar salia truncado. */
+        if (f) sd_reader_abrir();
         camera_sd_bus_unlock();
         if (!f) continue;
-        sd_reader_abrir();
 
         tar_build_header(hdr, caps[i].nombre, st.st_size, st.st_mtime);
         if (httpd_resp_send_chunk(req, (const char *)hdr, TAR_BLOCK) != ESP_OK) ok = false;

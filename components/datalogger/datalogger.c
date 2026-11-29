@@ -80,6 +80,9 @@ static SemaphoreHandle_t  s_mutex = NULL;
 static int                s_pending_first = 0;
 /* Numero de entries pendientes (escritas al buffer pero no a SD aun) */
 static int                s_pending_count = 0;
+/* Muestras descartadas por el anillo de pendientes lleno (A9-10, auditoria
+ * del 29-nov-2026): antes se tiraba la mas antigua sin log ni contador. */
+static uint32_t           s_descartadas = 0;
 
 static sdmmc_card_t *s_card = NULL;
 static esp_ldo_channel_handle_t s_sd_ldo = NULL;
@@ -569,16 +572,26 @@ static bool flush_pending_to_sd_impl(void)
     if (vaciado_ok && fflush(f) != 0) vaciado_ok = false;
     if (!vaciado_ok) io_error = true;
 
-    /* Solo avanzamos el cursor si la escritura (y el vaciado) fueron limpios. */
+    /* A9-03 (auditoria del 29-nov-2026): H-14 quedo a medias. El anillo se
+     * consumia tras el fflush limpio pero ANTES de mirar el fclose, y el fclose
+     * es lo ULTIMO que puede fallar (ahi salen el sync de la FAT y la entrada de
+     * directorio). Si fallaba, las filas ya estaban consumidas y el log prometia
+     * "reintento proximo flush" de filas que ya no existian; y con fallo parcial
+     * se podia duplicar el prefijo. Ahora el fclose tambien se comprueba ANTES
+     * de consumir (el s_mutex se mantiene hasta aqui: es parte de "toda la
+     * escritura" del comentario de arriba). Si el fclose falla tras un fflush
+     * limpio las filas se quedan en el anillo, pero parte (o todo) puede estar
+     * ya en la SD: eso se dice sin prometer reintento (ver el log de abajo). */
+    if (fclose(f) != 0) {
+        io_error = true;
+    }
+
+    /* Solo avanzamos el cursor si TODO (escritura, vaciado y cierre) fue limpio. */
     if (!io_error) {
         s_pending_first = (s_pending_first + written) % DATALOGGER_MAX_ENTRIES;
         s_pending_count -= written;
     }
     xSemaphoreGive(s_mutex);
-    /* El fclose TAMBIEN se mira (2-oct-2026). */
-    if (fclose(f) != 0) {
-        io_error = true;
-    }
     /* Cuanto ha costado el volcado completo (fopen..fclose) para /api/perf:
      * es la medida que dice si la SD va lenta o si la camara le quita el bus. */
     s_volcados++;
@@ -591,8 +604,17 @@ static bool flush_pending_to_sd_impl(void)
     camera_sd_bus_unlock();
 
     if (io_error) {
-        ESP_LOGW(TAG, "I/O error en %s tras %d/%d entradas; reintento proximo flush",
-                 path, written, snapshot_count);
+        if (vaciado_ok) {
+            /* A9-03: fclose fallo tras fflush limpio. Las filas siguen en el
+             * anillo (no se consumieron), pero parte (o todo) puede estar ya en
+             * la SD: un reintento podria DUPLICAR, asi que no se promete. */
+            ESP_LOGW(TAG, "fclose fallo en %s tras fflush limpio (%d/%d entradas): "
+                          "estado del fichero incierto, sin reintento garantizado",
+                     path, written, snapshot_count);
+        } else {
+            ESP_LOGW(TAG, "I/O error en %s tras %d/%d entradas; reintento proximo flush",
+                     path, written, snapshot_count);
+        }
         s_fallos_seguidos++;
         if (s_fallos_seguidos == DL_SD_FALLOS_UMBRAL) {
             ESP_LOGE(TAG, "SD: %d fallos de escritura seguidos (tarjeta llena, "
@@ -698,12 +720,21 @@ static void start_flush_timer(void)
     }
     const esp_timer_create_args_t args = { .callback = flush_timer_cb, .name = "dl_flush" };
     if (esp_timer_create(&args, &s_flush_timer) == ESP_OK) {
-        esp_timer_start_periodic(s_flush_timer, (uint64_t)FLUSH_INTERVAL_MS * 1000ULL);
-        ESP_LOGI(TAG, "Flush timer iniciado (%d ms)", FLUSH_INTERVAL_MS);
-        /* Primer aviso YA (arbitraje 13-nov): asi el espacio libre de la SD sale
-         * en el arranque y no hasta 60 s despues ("SD: calculando..." eterno si
-         * la tarea no llegara a despertar). */
-        xTaskNotifyGive(s_flush_task_handle);
+        if (esp_timer_start_periodic(s_flush_timer, (uint64_t)FLUSH_INTERVAL_MS * 1000ULL) != ESP_OK) {
+            /* A9-08 (auditoria del 29-nov-2026): el fallo del start se tragaba
+             * en silencio y el volcado periodico moria sin dejar rastro. */
+            ESP_LOGE(TAG, "No se pudo arrancar el timer de flush: sin volcado periodico a SD");
+            esp_timer_delete(s_flush_timer);
+            s_flush_timer = NULL;
+        } else {
+            ESP_LOGI(TAG, "Flush timer iniciado (%d ms)", FLUSH_INTERVAL_MS);
+            /* Primer aviso YA (arbitraje 13-nov): asi el espacio libre de la SD sale
+             * en el arranque y no hasta 60 s despues ("SD: calculando..." eterno si
+             * la tarea no llegara a despertar). */
+            xTaskNotifyGive(s_flush_task_handle);
+        }
+    } else {
+        ESP_LOGE(TAG, "No se pudo crear el timer de flush: sin volcado periodico a SD");
     }
 }
 
@@ -772,6 +803,15 @@ esp_err_t datalogger_log(const frigo_state_t *frigo)
     } else {
         /* buffer pendientes lleno: descartar mas antiguo */
         s_pending_first = (s_pending_first + 1) % DATALOGGER_MAX_ENTRIES;
+        /* A9-10 (auditoria del 29-nov-2026): este descarte era SILENCIOSO: ni
+         * log ni contador. Se cuenta y se avisa la primera vez y luego cada 64
+         * (un volcado cada minuto lo mantiene vivo sin inundar el log). */
+        s_descartadas++;
+        if (s_descartadas == 1 || (s_descartadas % 64) == 0) {
+            ESP_LOGW(TAG, "anillo de pendientes lleno: %u muestras descartadas "
+                          "(SD sin volcar: %d fallos seguidos)",
+                     (unsigned)s_descartadas, s_fallos_seguidos);
+        }
     }
     xSemaphoreGive(s_mutex);
 

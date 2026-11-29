@@ -509,24 +509,50 @@ static void frigo_solar_tick(void)
                          (now - s_sol_last_save_ms) >= SOL_GUARDAR_MS));
     uint32_t sol_dia_a_guardar = (uint32_t)s_sol_dia;
     uint32_t sol_ms_a_guardar  = s_sol_ms_hoy;
-    if (guardar_sol) {
-        s_sol_ms_guardado  = s_sol_ms_hoy;
-        s_sol_last_save_ms = now;
-    }
+    /* A10-03 (auditoria del 29-nov-2026): el log de abajo leia
+     * s_sol_soc_deci/s_sol_pv_w DESPUES de soltar el mutex: otro tick podia
+     * escribirlos a medias (par torn). Se copian aqui, bajo el cerrojo, igual
+     * que ya se hacia con sol_dia/sol_ms. */
+    uint16_t soc_deci_log = s_sol_soc_deci;
+    uint16_t pv_w_log     = s_sol_pv_w;
+    /* A10-01 (auditoria del 29-nov-2026): el marcador de "guardado" se ponia
+     * AQUI, antes de escribir en NVS y sin mirar retornos: con NVS llena o
+     * corrupta los minutos de sol del dia se perdian en silencio al reiniciar.
+     * El marcador ahora solo avanza si el set+commit entran limpios (ver el
+     * bloque de abajo), asi que un fallo se reintenta en el siguiente tick. */
     xSemaphoreGive(s_mutex);
 
     gpio_set_level(FRIGO_SOLAR_RELAY_GPIO, relay ? 1 : 0);
     if (relay != prev)
         ESP_LOGI(TAG, "Excedente solar: frigo 12V %s (SoC=%.1f%% PV=%dW)",
-                 relay ? "ON" : "OFF", s_sol_soc_deci / 10.0f, s_sol_pv_w);
+                 relay ? "ON" : "OFF", soc_deci_log / 10.0f, (int)pv_w_log);
 
-    /* Fuera del mutex: NVS puede tardar ~15 ms y aqui no estorba a nadie. */
+    /* Fuera del mutex: NVS puede tardar ~15 ms y aqui no estorba a nadie.
+     * A10-01: retornos comprobados y commit explicito; si algo falla se avisa
+     * (acotado a una vez por minuto para no inundar el log) y el marcador no
+     * avanza, asi que el proximo tick lo vuelve a intentar. */
     if (guardar_sol) {
         nvs_handle_t h;
-        if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_u32(h, NVS_KEY_SOL_DIA, sol_dia_a_guardar);
-            nvs_set_u32(h, NVS_KEY_SOL_MS,  sol_ms_a_guardar);
+        esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            err = nvs_set_u32(h, NVS_KEY_SOL_DIA, sol_dia_a_guardar);
+            if (err == ESP_OK) err = nvs_set_u32(h, NVS_KEY_SOL_MS, sol_ms_a_guardar);
+            if (err == ESP_OK) err = nvs_commit(h);
             nvs_close(h);
+        }
+        if (err == ESP_OK) {
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            s_sol_ms_guardado  = sol_ms_a_guardar;
+            s_sol_last_save_ms = now;
+            xSemaphoreGive(s_mutex);
+        } else {
+            static int64_t s_sol_nvs_aviso_us = 0;
+            const int64_t t = esp_timer_get_time();
+            if (t - s_sol_nvs_aviso_us > 60000000LL) {
+                s_sol_nvs_aviso_us = t;
+                ESP_LOGW(TAG, "acumulado solar del dia no persistio (%s): se reintentara "
+                              "en el proximo tick", esp_err_to_name(err));
+            }
         }
     }
 }

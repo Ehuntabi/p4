@@ -104,9 +104,10 @@ static time_t parse_csv_date(const char *fname)
     return mktime(&tm);
 }
 
-/* Procesa un directorio. Si dry_run, solo cuenta los que serian borrados/avisados.
-   threshold_delete: borrar si fecha < (now - max_days * 86400)
-   threshold_warn: avisar si fecha < (now - (max_days - 1) * 86400) y >= threshold_delete */
+/* Procesa un directorio. Si dry_run, solo cuenta los que serian borrados.
+   threshold_delete: borrar si fecha < (now - max_days * 86400).
+   count_warn: cuenta lo MISMO que se borraria (para el aviso del primer
+   barrido; A9-07, auditoria del 29-nov-2026). */
 static int process_dir(const char *dir, int max_days, bool dry_run, bool count_warn)
 {
     time_t now = time(NULL);
@@ -118,7 +119,6 @@ static int process_dir(const char *dir, int max_days, bool dry_run, bool count_w
      * para evitar carreras con datalogger_flush / bh_flush en curso. */
     int effective_max = (max_days < 2) ? 2 : max_days;
     time_t cutoff_delete = now - (time_t)effective_max * 86400;
-    time_t cutoff_warn   = now - (time_t)(effective_max - 1) * 86400;
 
     /* Timeout corto para no acaparar el bus: daily_cleanup_cb/initial_cleanup_cb
      * ya no llaman aqui directamente (solo notifican a cleanup_task, su propia
@@ -170,12 +170,13 @@ static int process_dir(const char *dir, int max_days, bool dry_run, bool count_w
             snprintf(full_path, sizeof full_path, "%s/%s", dir, de->d_name);
         }
         if (!es_dir && ftime != 0) {
-            if (count_warn) {
-                /* Avisar: mas antigua que cutoff_warn pero NO tanto como para
-                 * cutoff_delete (por si hay solapamiento). */
-                if (ftime < cutoff_warn && ftime >= cutoff_delete) hits++;
-            } else if (ftime < cutoff_delete) {
-                if (!dry_run) {
+            /* A9-07 (auditoria del 29-nov-2026): el modo aviso contaba la banda
+             * equivocada (los que estan a punto de cumplir la retencion, o sea
+             * los que se borrarian MANANA, no hoy), y el mensaje "se borraran N
+             * en el primer barrido" prometia un N que no era el de hoy. Ahora
+             * aviso y borrado cuentan la misma banda: ftime < cutoff_delete. */
+            if (ftime < cutoff_delete) {
+                if (!count_warn && !dry_run) {
                     if (remove(full_path) == 0) {
                         ESP_LOGI(TAG, "Borrado %s (antiguedad > %d dias)", full_path, max_days);
                         hits++;
@@ -534,7 +535,14 @@ void log_cleanup_init(int max_days_keep)
         .name = "logclean_init"
     };
     if (esp_timer_create(&a1, &init_t) == ESP_OK) {
-        esp_timer_start_once(init_t, 5 * 1000000ULL);
+        if (esp_timer_start_once(init_t, 5 * 1000000ULL) != ESP_OK) {
+            /* A9-08 (auditoria del 29-nov-2026): el fallo del start se tragaba
+             * en silencio y el primer barrido moria sin dejar rastro. */
+            ESP_LOGE(TAG, "No se pudo arrancar el timer del barrido inicial");
+            esp_timer_delete(init_t);
+        }
+    } else {
+        ESP_LOGE(TAG, "No se pudo crear el timer del barrido inicial");
     }
     /* Tarea diaria */
     esp_timer_create_args_t a2 = {
@@ -543,7 +551,13 @@ void log_cleanup_init(int max_days_keep)
     };
     if (esp_timer_create(&a2, &s_daily_timer) == ESP_OK) {
         /* Cada 24h = 86400 * 1000000 us */
-        esp_timer_start_periodic(s_daily_timer, 86400ULL * 1000000ULL);
+        if (esp_timer_start_periodic(s_daily_timer, 86400ULL * 1000000ULL) != ESP_OK) {
+            ESP_LOGE(TAG, "No se pudo arrancar el timer diario: sin limpieza periodica");
+            esp_timer_delete(s_daily_timer);
+            s_daily_timer = NULL;
+        }
+    } else {
+        ESP_LOGE(TAG, "No se pudo crear el timer diario: sin limpieza periodica");
     }
     ESP_LOGI(TAG, "log_cleanup inicializado (max_days=%d)", max_days_keep);
 }

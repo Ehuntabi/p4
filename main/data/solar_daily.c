@@ -27,8 +27,16 @@ static const char *TAG = "solar_daily";
 static solar_day_t s_dias[SOLAR_DAILY_MAX_DAYS];   /* anillo de dias cerrados */
 static int         s_n_dias = 0;                   /* cuantos hay (0..MAX) */
 static solar_day_t s_hoy;
-static solar_day_t s_pend;                         /* dia cerrado que aun no cabe en el CSV */
-static bool        s_pend_valid = false;
+/* A9-05 (auditoria del 29-nov-2026): antes esto era UN hueco (s_pend +
+ * s_pend_valid): un segundo dia sin SD pisaba al primero y ese dia se perdia
+ * para siempre, y solar_daily_flush() no lo volcaba, asi que "Soltar tarjeta"
+ * decia "Todo guardado" con el dia aun sin escribir y tras reiniciar
+ * desaparecia. Ahora es una cola pequena persistida en NVS: init la relee al
+ * arrancar, on_pv/flush la reintentan contra el CSV y cada cambio se
+ * reescribe en NVS. */
+#define SOLAR_PEND_MAX 16
+static solar_day_t s_pend[SOLAR_PEND_MAX];
+static int         s_pend_n = 0;
 static int64_t     s_last_us = 0;                  /* ultima muestra de panel integrada */
 static int64_t     s_last_bat_us = 0;              /* ultima muestra de shunt integrada */
 static int64_t     s_last_save_us = 0;
@@ -37,6 +45,8 @@ static bool        s_sd_ok = false;
 
 #define LOCK()   do { if (s_mtx) xSemaphoreTake(s_mtx, portMAX_DELAY); } while (0)
 #define UNLOCK() do { if (s_mtx) xSemaphoreGive(s_mtx); } while (0)
+
+static bool anadir_csv(const solar_day_t *d);   /* definido mas abajo; lo usa reintentar_pend_locked */
 
 static int32_t hoy_id(void)
 {
@@ -57,6 +67,41 @@ static void guardar_hoy_nvs(void)
     err = nvs_commit(h);
     if (err != ESP_OK) ESP_LOGW(TAG, "solar diario (commit) no persistio: %s", esp_err_to_name(err));
     nvs_close(h);
+}
+
+/* Blob NVS de la cola de pendientes (A9-05): n entradas validas + el vector. */
+typedef struct {
+    int32_t     n;
+    solar_day_t v[SOLAR_PEND_MAX];
+} solar_pend_nvs_t;
+
+static void guardar_pend_nvs(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    solar_pend_nvs_t blob;
+    blob.n = s_pend_n;
+    for (int i = 0; i < s_pend_n; i++) blob.v[i] = s_pend[i];
+    esp_err_t err = nvs_set_blob(h, "pend", &blob, sizeof(blob));
+    if (err != ESP_OK) ESP_LOGW(TAG, "pendientes solar (set) no persistio: %s", esp_err_to_name(err));
+    err = nvs_commit(h);
+    if (err != ESP_OK) ESP_LOGW(TAG, "pendientes solar (commit) no persistio: %s", esp_err_to_name(err));
+    nvs_close(h);
+}
+
+/* Reintenta escribir la cola de pendientes al CSV, en orden. Llamar con s_mtx
+ * tomado (anadir_csv toma el cerrojo del bus). Devuelve true si quedo vacia. */
+static bool reintentar_pend_locked(void)
+{
+    bool cambio = false;
+    while (s_pend_n > 0) {
+        if (!anadir_csv(&s_pend[0])) break;   /* la SD sigue sin querer: mas tarde */
+        memmove(&s_pend[0], &s_pend[1], sizeof(s_pend[0]) * (size_t)(s_pend_n - 1));
+        s_pend_n--;
+        cambio = true;
+    }
+    if (cambio) guardar_pend_nvs();   /* lo que ya salio deja de ser pendiente */
+    return s_pend_n == 0;
 }
 
 /* Anade el dia cerrado al CSV. Una linea por dia, se abre y cierra en el acto
@@ -109,9 +154,22 @@ static void cerrar_dia(const solar_day_t *d)
         s_dias[SOLAR_DAILY_MAX_DAYS - 1] = *d;
     }
     if (!anadir_csv(d)) {
-        s_pend = *d;
-        s_pend_valid = true;
-        ESP_LOGW(TAG, "tarjeta ocupada: el dia queda pendiente de escribir");
+        /* A9-05 (auditoria del 29-nov-2026): cola en vez de hueco -- un segundo
+         * dia sin SD ya no pisa al primero -- y persistida en NVS para que un
+         * reinicio no la pierda (init la relee y la reintenta). */
+        if (s_pend_n < SOLAR_PEND_MAX) {
+            s_pend[s_pend_n++] = *d;
+            ESP_LOGW(TAG, "tarjeta ocupada: el dia queda pendiente de escribir (%d en cola)",
+                     s_pend_n);
+        } else {
+            /* Cola llena = %d dias seguidos sin SD. Se tira el mas antiguo y se
+             * dice bien alto: mejor perder el mas viejo que el de hoy. */
+            ESP_LOGW(TAG, "cola de pendientes llena: descartado el dia %ld (el mas antiguo)",
+                     (long)s_pend[0].day_id);
+            memmove(&s_pend[0], &s_pend[1], sizeof(s_pend[0]) * (SOLAR_PEND_MAX - 1));
+            s_pend[SOLAR_PEND_MAX - 1] = *d;
+        }
+        guardar_pend_nvs();
     }
     ESP_LOGI(TAG, "dia cerrado: %.2f kWh producidos en %.1f h (pico %ld W), "
              "%.2f kWh consumidos",
@@ -176,8 +234,20 @@ void solar_daily_init(void)
     nvs_handle_t h;
     bool cerrado_pre_init = false;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        /* A9-05: releer la cola de pendientes persistida (dias que no llegaron
+         * al CSV). Va ANTES de manejar "hoy": si el cierre del dia guardado
+         * (mas abajo) encola un dia nuevo, se anade a la cola ya cargada. Se
+         * reintenta contra la SD al final, ya sin el cerrojo del bus. */
+        solar_pend_nvs_t pend;
+        size_t len = sizeof(pend);
+        if (nvs_get_blob(h, "pend", &pend, &len) == ESP_OK && len == sizeof(pend) &&
+            pend.n >= 0 && pend.n <= SOLAR_PEND_MAX) {
+            s_pend_n = (int)pend.n;
+            for (int i = 0; i < s_pend_n; i++) s_pend[i] = pend.v[i];
+            ESP_LOGW(TAG, "cola de pendientes recuperada de NVS: %d dias", s_pend_n);
+        }
         solar_day_t guardado;
-        size_t len = sizeof(guardado);
+        len = sizeof(guardado);
         if (nvs_get_blob(h, "hoy", &guardado, &len) == ESP_OK && len == sizeof(guardado)) {
             if (guardado.day_id == s_hoy.day_id) {
                 s_hoy = guardado;
@@ -206,6 +276,9 @@ void solar_daily_init(void)
          * porque guardar_hoy_nvs() necesita abrir en READWRITE. */
         guardar_hoy_nvs();
     }
+    /* A9-05: reintentar contra el CSV los dias pendientes de arranques
+     * anteriores. Fuera del cerrojo del bus (ya se solto arriba). */
+    if (s_pend_n > 0) reintentar_pend_locked();
     UNLOCK();
 }
 
@@ -229,6 +302,11 @@ static void check_day_rollover_locked(void)
     s_hoy.day_id = id;
     s_last_us = 0;
     s_last_bat_us = 0;
+    /* A9-06 (auditoria del 29-nov-2026): el "hoy" nuevo se guarda en NVS YA, no
+     * en el siguiente guardado periodico (hasta 5 min). Un reinicio en esa
+     * ventana releia el dia VIEJO de NVS y lo volvia a cerrar -> segunda fila
+     * del mismo dia en produccion.csv con valores distintos. */
+    guardar_hoy_nvs();
 }
 
 void solar_daily_on_pv(int32_t watts)
@@ -237,10 +315,10 @@ void solar_daily_on_pv(int32_t watts)
     const int64_t ahora = esp_timer_get_time();
 
     LOCK();
-    /* Dia cerrado que no se pudo escribir en su momento (bus SD ocupado): el MPPT
-     * sigue emitiendo tambien de noche, asi que el reintento entra a los pocos
-     * segundos. */
-    if (s_pend_valid && anadir_csv(&s_pend)) s_pend_valid = false;
+    /* Dias cerrados que no se pudieron escribir en su momento (bus SD ocupado):
+     * el MPPT sigue emitiendo tambien de noche, asi que el reintento entra a los
+     * pocos segundos. A9-05: ahora es la cola entera, en orden. */
+    if (s_pend_n > 0) reintentar_pend_locked();
 
     check_day_rollover_locked();
 
@@ -328,5 +406,10 @@ void solar_daily_flush(void)
     if (!s_mtx) return;
     LOCK();
     guardar_hoy_nvs();
+    /* A9-05 (auditoria del 29-nov-2026): antes este flush solo guardaba NVS,
+     * asi que "Soltar tarjeta" (trip_manager.c) decia "Todo guardado" con dias
+     * cerrados aun sin escribir en el CSV. Ahora tambien se intenta vaciar la
+     * cola de pendientes contra la SD. */
+    if (s_pend_n > 0) reintentar_pend_locked();
     UNLOCK();
 }

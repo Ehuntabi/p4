@@ -266,12 +266,20 @@ static void log_save_task(void *arg)
         camera_sd_bus_unlock();
         if (!escritura_ok) {
             /* Borrar el fichero a medias, bajo el bus como todo lo que toca
-             * metadatos. */
+             * metadatos. A8-03 (auditoria del 29-nov-2026): el log decia
+             * "%s borrado" aunque el cerrojo fallara y el unlink no corriera.
+             * El "borrado" se dice SOLO si de verdad corrio. */
+            bool borrado = false;
             if (camera_sd_bus_lock(2000)) {
-                unlink(req.path);
+                borrado = (unlink(req.path) == 0);
                 camera_sd_bus_unlock();
             }
-            ESP_LOGE(SAVE_TAG, "save INCOMPLETO: %s borrado (tarjeta o I/O)", req.path);
+            if (borrado) {
+                ESP_LOGE(SAVE_TAG, "save INCOMPLETO: %s borrado (tarjeta o I/O)", req.path);
+            } else {
+                ESP_LOGE(SAVE_TAG, "save INCOMPLETO: %s queda a medias (no se pudo borrar)",
+                         req.path);
+            }
         } else {
             ESP_LOGI(SAVE_TAG, "save completo -> %s", req.path);
         }

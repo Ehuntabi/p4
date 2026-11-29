@@ -86,6 +86,12 @@ static char *read_file_to_buf(const char *path, size_t *out_len)
 
     if (!camera_sd_bus_lock(3000)) return NULL;
     FILE *f = fopen(path, "rb");
+    /* A9-02 (auditoria del 29-nov-2026): este lector troceado soltaba el cerrojo
+     * entre trozos SIN contarse como lector: "Soltar tarjeta" cabia en el hueco
+     * y desmontaba con el FILE* abierto -> el SVG se servia truncado. Se
+     * registra justo tras el fopen, DENTRO del cerrojo (patron de log_browser.c),
+     * y se cierra el contador en TODOS los caminos que cierran el fichero. */
+    if (f) sd_reader_abrir();
     camera_sd_bus_unlock();
     if (!f) return NULL;
 
@@ -103,6 +109,7 @@ static char *read_file_to_buf(const char *path, size_t *out_len)
         if (!got_lock) ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera");
         fclose(f);
         if (got_lock) camera_sd_bus_unlock();
+        sd_reader_cerrar();   /* A9-02: el contador se cierra con el fichero */
         return NULL;
     }
 
@@ -127,6 +134,7 @@ static char *read_file_to_buf(const char *path, size_t *out_len)
     if (!got_lock) ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera");
     fclose(f);
     if (got_lock) camera_sd_bus_unlock();
+    sd_reader_cerrar();   /* A9-02: mismo criterio que los caminos de arriba */
 
     buf[n] = 0;
     if (out_len) *out_len = n;

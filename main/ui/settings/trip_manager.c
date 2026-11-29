@@ -62,6 +62,23 @@ static void trip_reset_btn_cb(lv_event_t *e)
  * guardan los contadores (flush) por si se corta la corriente. */
 static void do_soltar_tarjeta_action(void)
 {
+    /* A9-09 (auditoria del 29-nov-2026): con la SD no montada o ya soltada, los
+     * flush de abajo devuelven false y el dialogo decia "la tarjeta estaba
+     * ocupada o ha fallado. NO se ha soltado..." (falso: no hay nada que
+     * soltar). Se consulta el estado ANTES de los flush y se dice la verdad. */
+    const datalogger_sd_estado_t sd_est = datalogger_sd_estado();
+    if (sd_est == DL_SD_NO_MONTADA) {
+        ui_show_info_dialog(LV_SYMBOL_SD_CARD "  Tarjeta SD",
+            "No hay tarjeta montada:\nno monto al arrancar.\n\n"
+            "Apaga, pon la tarjeta y\nreinicia la pantalla.");
+        return;
+    }
+    if (sd_est == DL_SD_SOLTADA) {
+        ui_show_info_dialog(LV_SYMBOL_SD_CARD "  Tarjeta SD",
+            "La tarjeta ya esta soltada.\n\n"
+            "Puedes sacarla; para volver a usarla\nreinicia la pantalla.");
+        return;
+    }
     ESP_LOGI(TAG_SETTINGS, "Soltar tarjeta: volcando todo");
     /* SE MIRA SI LOS VOLCADOS ENTRARON (auditoria 13-nov): antes se llamaba a
      * todos, se desmontaba igual y se decia "Todo guardado" aunque alguno se

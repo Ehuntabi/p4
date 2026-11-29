@@ -294,6 +294,21 @@ static void bh_get_day_filename(time_t t, char *buf, size_t len)
  * al usuario (soltar la tarjeta) no puede decir "Todo guardado" sin saberlo. */
 bool battery_history_flush(void)
 {
+    /* A9-04 (auditoria del 29-nov-2026): si hay un cierre de dia pendiente,
+     * "Soltar tarjeta"/apagar tienen que volcar el resto de ayer a SU fichero
+     * (fechado), no mezclarlo en el CSV de hoy con el flush normal. Si el
+     * volcado fechado no entra, se devuelve false: quien desmonta la tarjeta
+     * no puede creer que esta todo. */
+    BH_LOCK();
+    time_t yest = s_pending_rollover_yest;
+    BH_UNLOCK();
+    if (yest != 0) {
+        if (!bh_flush_to_sd_dated(yest)) return false;
+        bh_reset_for_new_day();
+        BH_LOCK();
+        s_pending_rollover_yest = 0;
+        BH_UNLOCK();
+    }
     return bh_flush_to_sd_impl();
 }
 
@@ -507,13 +522,26 @@ static void bh_flush_task(void *arg)
 
         BH_LOCK();
         time_t yest = s_pending_rollover_yest;
-        s_pending_rollover_yest = 0;
         BH_UNLOCK();
         if (yest != 0) {
-            /* Solo reiniciar el ring si el volcado de ayer tuvo exito; si
-             * fallo, NO borrar: los datos quedan en el ring y el flush
-             * normal de abajo los reintegra. */
-            if (bh_flush_to_sd_dated(yest)) bh_reset_for_new_day();
+            /* A9-04 (auditoria del 29-nov-2026): la notificacion se consumia
+             * ANTES de intentar el volcado fechado y este tenia UN intento: si
+             * fallaba (o se topaba con el snapshot: backlog >128), el resto de
+             * ayer caia al flush normal de abajo, que escribe en el CSV de HOY,
+             * y la notificacion no se reintentaba. Ahora se consume SOLO tras
+             * un volcado fechado COMPLETO: si falla, queda puesta y el proximo
+             * tick lo reintenta (s_last_flushed_ts ya avanzo por los puntos que
+             * si salieron, asi que cada intento coge el bloque siguiente).
+             * Mientras quede rollover pendiente se salta el flush normal para
+             * no mezclar los dias en el fichero de hoy. */
+            if (bh_flush_to_sd_dated(yest)) {
+                bh_reset_for_new_day();
+                BH_LOCK();
+                s_pending_rollover_yest = 0;
+                BH_UNLOCK();
+            } else {
+                continue;   /* reintento en el proximo tick, con la notificacion puesta */
+            }
         }
 
         bh_flush_to_sd_impl();
@@ -582,8 +610,17 @@ esp_err_t battery_history_init(void)
         .name = "bh_flush",
     };
     if (esp_timer_create(&flush_args, &s_bh_flush_timer) == ESP_OK) {
-        esp_timer_start_periodic(s_bh_flush_timer, (uint64_t)BH_FLUSH_INTERVAL_MS * 1000ULL);
-        ESP_LOGI(TAG, "BH flush timer iniciado (%d ms)", BH_FLUSH_INTERVAL_MS);
+        if (esp_timer_start_periodic(s_bh_flush_timer, (uint64_t)BH_FLUSH_INTERVAL_MS * 1000ULL) != ESP_OK) {
+            /* A9-08 (auditoria del 29-nov-2026): el fallo del start se tragaba
+             * en silencio y el volcado periodico moria sin dejar rastro. */
+            ESP_LOGE(TAG, "No se pudo arrancar el timer de flush: sin volcado periodico a SD");
+            esp_timer_delete(s_bh_flush_timer);
+            s_bh_flush_timer = NULL;
+        } else {
+            ESP_LOGI(TAG, "BH flush timer iniciado (%d ms)", BH_FLUSH_INTERVAL_MS);
+        }
+    } else {
+        ESP_LOGE(TAG, "No se pudo crear el timer de flush: sin volcado periodico a SD");
     }
 
     ESP_LOGI(TAG, "battery_history initialised (sample %dms, %d points)",

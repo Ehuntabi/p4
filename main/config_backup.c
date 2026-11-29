@@ -157,10 +157,12 @@ esp_err_t config_backup_export(const char *path)
     if (cierre != 0 || wrote != len) {
         ESP_LOGE(TAG, "NO se ha exportado: %s (%u de %u bytes, fclose=%d)",
                  path, (unsigned)wrote, (unsigned)len, cierre);
-        if (camera_sd_bus_lock(2000)) {
-            unlink(path);          /* que no quede un respaldo a medias */
-            camera_sd_bus_unlock();
-        }
+        /* A8-01 (auditoria del 29-nov-2026): este unlink era CODIGO MUERTO. El
+         * cerrojo del bus YA esta tomado desde arriba y camera_sd_bus_lock() se
+         * niega a si mismo (el mutex no es recursivo), asi que el re-lock de
+         * aqui fallaba SIEMPRE y el respaldo a medias se quedaba en la tarjeta.
+         * Se borra directo: seguimos bajo el cerrojo. */
+        unlink(path);          /* que no quede un respaldo a medias */
         camera_sd_bus_unlock();
         free(json);
         return ESP_FAIL;
@@ -228,8 +230,28 @@ esp_err_t config_backup_import(const char *path)
             save_brightness((uint8_t)campo_rango(disp, "brightness", 5, 100, 80));
         if ((v = cJSON_GetObjectItem(disp, "view_mode")) && cJSON_IsNumber(v))
             save_ui_view_mode((uint8_t)campo_rango(disp, "view_mode", 0, 1, 0));
-        if ((v = cJSON_GetObjectItem(disp, "timezone")) && cJSON_IsString(v))
-            save_timezone(v->valuestring);
+        if ((v = cJSON_GetObjectItem(disp, "timezone")) && cJSON_IsString(v)) {
+            /* A8-05 (auditoria del 29-nov-2026): sin limite de longitud, un TZ
+             * de >=48 chars se guardaba "bien" y a partir de ahi
+             * load_timezone() ya no lo podia releer (nvs_get_str de 48 se
+             * queda corto -> fallback "Madrid" para siempre, con el aviso en
+             * cada arranque), y uno de >4000 fallaba en nvs_set_str con el
+             * retorno ignorado mientras el panel decia "Importado". Se valida
+             * AQUI la longitud (<=47, que es lo que cabe en el buffer de
+             * lectura; save_timezone de config_storage.c no valida: queda
+             * anotado como retoque pendiente alli) y se mira el retorno antes
+             * de dar la importacion por buena. */
+            if (strlen(v->valuestring) > 47) {
+                ESP_LOGW(TAG, "timezone del backup demasiado largo (%u chars): no se importa",
+                         (unsigned)strlen(v->valuestring));
+            } else {
+                esp_err_t te = save_timezone(v->valuestring);
+                if (te != ESP_OK) {
+                    ESP_LOGW(TAG, "no se pudo guardar el timezone importado: %s",
+                             esp_err_to_name(te));
+                }
+            }
+        }
 
         cJSON *nm = cJSON_GetObjectItem(disp, "night_mode");
         if (nm) {
@@ -277,6 +299,39 @@ esp_err_t config_backup_import(const char *path)
             if (p < 0) p = 0;
             if (p > 100) p = 100;
             alerts_set_soc_warning(p);
+        }
+    }
+
+    /* Wi-Fi (A8-06, auditoria del 29-nov-2026): el export escribe ssid/enabled
+     * (sin password) pero el import NO los restauraba ni lo decia. Se restauran
+     * los DOS campos que el backup si lleva, con la misma validacion que la
+     * pantalla de Ajustes (SSID no vacio y <=32, tope 802.11). La clave NO se
+     * toca: no viene en el backup y pisarla romperia la WPA2 del AP (mismo
+     * criterio que el export: la clave no sale del aparato). Igual que al
+     * guardar el SSID desde Ajustes, el AP no se reaplica en caliente: el
+     * nombre nuevo entra cuando se reinicia la radio. */
+    cJSON *wf = cJSON_GetObjectItem(root, "wifi");
+    if (cJSON_IsObject(wf)) {
+        const cJSON *jssid = cJSON_GetObjectItem(wf, "ssid");
+        const cJSON *jen   = cJSON_GetObjectItem(wf, "enabled");
+        const char *ssid = cJSON_IsString(jssid) ? jssid->valuestring : NULL;
+        if (ssid && ssid[0] && strlen(ssid) <= 32 && cJSON_IsBool(jen)) {
+            esp_err_t we = ESP_FAIL;
+            nvs_handle_t h;
+            if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+                we = nvs_set_str(h, "ssid", ssid);
+                if (we == ESP_OK) we = nvs_set_u8(h, "enabled", cJSON_IsTrue(jen) ? 1 : 0);
+                if (we == ESP_OK) we = nvs_commit(h);
+                nvs_close(h);
+            }
+            if (we != ESP_OK) {
+                ESP_LOGW(TAG, "wifi del backup no restaurado: %s", esp_err_to_name(we));
+            } else {
+                ESP_LOGI(TAG, "wifi restaurado: ssid=%s, enabled=%d",
+                         ssid, (int)(cJSON_IsTrue(jen) ? 1 : 0));
+            }
+        } else if (jssid) {
+            ESP_LOGW(TAG, "wifi del backup invalido (ssid vacio/>32 o enabled sin valor): no se restaura");
         }
     }
 
