@@ -1163,6 +1163,17 @@ void app_main(void)
      * watchdog_anota_arranque() lo ignora a proposito. */
     watchdog_anota_arranque();
 
+    /* REGRESION DE A1-01, arreglada el 29-nov-2026: app_main esta suscrita al
+     * Task WDT desde el principio para que un cuelgue del ARRANQUE reinicie la
+     * placa. Pero al volver de app_main la suscripcion se quedaba viva sin que
+     * nadie la alimentara (la tarea main no se borra del todo al volver, visto
+     * en el serial: "Task watchdog got triggered ... - main (CPU 0)" cada ~10 s
+     * con la placa YA arrancada -- bucle de reinicios). El arranque ya esta
+     * protegido (resets entre fases); a partir de aqui vigilan el monitor SW y
+     * la tarea de stream de la camara, que se suscribe ella misma: se
+     * DESUSCRIBE la tarea main y se acaban los falsos disparos. */
+    esp_task_wdt_delete(NULL);
+
 logSection("Setup complete");
     mark_boot_successful();
 }
