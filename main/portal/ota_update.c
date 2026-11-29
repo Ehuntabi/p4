@@ -184,6 +184,46 @@ static void ota_ui_descongelar(void)
 static int  s_brillo_previo = -1;
 static bool s_pantalla_apagada = false;
 
+/* A4-08, auditoria del 29-nov-2026: /ota_aviso sube el brillo y guarda el
+ * previo; si la subida nunca llega (el navegador se cierra), el brillo se
+ * quedaba alto y el previo caducaba. Un temporizador de un disparo devuelve el
+ * brillo si el POST /ota no llega en OTA_AVISO_BRILLO_MS, con el mismo estilo
+ * del seguro de 30 s del overlay (ui.c). Se cancela en cuanto la subida empieza
+ * de verdad y tambien al restaurar el brillo por cualquier camino. */
+#define OTA_AVISO_BRILLO_MS (2 * 60 * 1000)
+static esp_timer_handle_t s_aviso_brillo_timer = NULL;
+
+static void ota_pantalla_restaurar(void);   /* la llama el temporizador */
+
+static void ota_aviso_brillo_cb(void *arg)
+{
+    (void)arg;
+    ESP_LOGW(TAG, "el aviso de OTA llevaba 2 min sin subida: devuelvo el brillo");
+    ota_pantalla_restaurar();
+}
+
+static void ota_aviso_brillo_armar(void)
+{
+    if (!s_aviso_brillo_timer) {
+        const esp_timer_create_args_t a = {
+            .callback = ota_aviso_brillo_cb,
+            .name     = "ota_aviso_brillo",
+        };
+        if (esp_timer_create(&a, &s_aviso_brillo_timer) != ESP_OK)
+            s_aviso_brillo_timer = NULL;
+    }
+    if (s_aviso_brillo_timer) {
+        esp_timer_stop(s_aviso_brillo_timer);
+        esp_timer_start_once(s_aviso_brillo_timer,
+                             (uint64_t)OTA_AVISO_BRILLO_MS * 1000);
+    }
+}
+
+static void ota_aviso_brillo_cancelar(void)
+{
+    if (s_aviso_brillo_timer) esp_timer_stop(s_aviso_brillo_timer);
+}
+
 /* Apaga SIEMPRE (no se salta si ya hay brillo guardado: si no, el segundo
  * apagado -- el de la grabacion -- no hacia nada y la OTA se grababa con la
  * pantalla encendida. Visto en el log del 6-oct-2026: "Backlight 0%" y 250 ms
@@ -198,6 +238,9 @@ static void ota_pantalla_oscura(void)
 
 static void ota_pantalla_restaurar(void)
 {
+    /* A4-08: si el brillo se devuelve por cualquier camino (tambien el del
+     * propio temporizador), el seguro ya no tiene nada que hacer. */
+    ota_aviso_brillo_cancelar();
     if (s_brillo_previo < 0) return;
     bsp_display_brightness_set(s_brillo_previo);
     ESP_LOGW(TAG, "brillo restaurado al %d%% (apagada=%d)", s_brillo_previo,
@@ -244,6 +287,10 @@ esp_err_t ota_aviso_post(httpd_req_t *req)
      * el mismo camino y la misma puerta. */
     REQUIRE_AUTH_STRICT(req);
     ota_pantalla_aviso();
+    /* A4-08, auditoria del 29-nov-2026: si la subida no llega (navegador
+     * cerrado), el brillo se devuelve solo a los OTA_AVISO_BRILLO_MS. El POST
+     * /ota lo cancela al empezar de verdad. */
+    ota_aviso_brillo_armar();
     ui_notify_user_activity();   /* por si el salvapantallas lo tenia atenuado */
     /* Si hay un viaje abierto se dice EN LA PANTALLA, no solo en el log
      * (auditoria del 13-oct-2026: una OTA a mitad de viaje reiniciaba la placa
@@ -303,6 +350,11 @@ esp_err_t ota_update_receive(httpd_req_t *req)
     }
     ESP_LOGI(TAG, "recibiendo %d bytes -> particion '%s'",
              req->content_len, destino->label);
+    /* A4-08, auditoria del 29-nov-2026: la subida llego de verdad; el seguro
+     * del brillo del /ota_aviso ya no tiene que saltar (y si saltara a mitad
+     * de la grabacion, encenderia la pantalla justo cuando tiene que estar a
+     * oscuras para no parpadear). */
+    ota_aviso_brillo_cancelar();
 
     /* esp_ota_begin borra de golpe el hueco de destino (varios segundos): sin
      * esto el watchdog de UI congelada (watchdog.c) puede saltar y reiniciar

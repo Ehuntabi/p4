@@ -43,6 +43,13 @@ void victron_ble_reload_device_config(void);
 // cabina: el C6 lleva a la vez el Wi-Fi y el BLE, y escaneando sin parar el TCP
 // de la OTA se cae a unos cientos de bytes por segundo (27-nov-2026). Es
 // asincrono: se pide y lo aplica la tarea de NimBLE.
+//
+// A5-08 (auditoria del 29-nov-2026): las peticiones se CUENTAN, no se pisan.
+// Cada escanear(false) suma una pausa (una descarga en curso) y cada
+// escanear(true) resta una; el escaneo solo se reanuda de verdad cuando el
+// contador vuelve a 0. Con dos OTAs simultaneas, la primera que acabe ya no
+// enciende el escaneo debajo de la segunda. Los false/true van por pares
+// (una OTA = una pausa); un true de mas sin pausa pendiente es inocuo.
 void victron_ble_escanear(bool activar);
 
 #ifdef __cplusplus

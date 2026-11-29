@@ -4,6 +4,7 @@
 #include "victron_products.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdatomic.h>   /* A5-07, auditoria del 29-nov-2026: flags del escaneo */
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
@@ -47,6 +48,9 @@ static bool toca_resumen(TickType_t *ultimo_tick)
     return true;
 }
 static TickType_t s_log_solar_tick, s_log_bmv_tick, s_log_dcdc_tick;
+/* A5-06 (auditoria del 29-nov-2026): tick de resumen por tipo tambien para
+ * Inverter, SmartLithium y Orion XS, que logueaban 2 lineas INFO por trama. */
+static TickType_t s_log_inv_tick, s_log_lit_tick, s_log_orion_tick;
 
 #define NA_U16_SIGNED   0x7FFF
 #define NA_U16_UNSIGNED 0xFFFF
@@ -257,28 +261,51 @@ static void ble_host_task(void *param)
  * y al terminar se vuelve a encender.
  *
  * El cambio se hace EN LA TAREA DE NIMBLE: ble_gap_disc() no es seguro desde
- * otra tarea, asi que se pide con un evento en su cola. */
-static bool             s_scan_activo;
-static bool             s_scan_querido = true;
-static bool             s_scan_evento_en_cola;
+ * otra tarea, asi que se pide con un evento en su cola.
+ *
+ * A5-07 (auditoria del 29-nov-2026): estos flags los leen y escriben la tarea
+ * NimBLE y las tareas httpd de la OTA a la vez; son _Atomic (data race C11). */
+static _Atomic bool        s_scan_activo;
+static _Atomic bool        s_scan_querido = true;
+static _Atomic bool        s_scan_evento_en_cola;
+/* A5-02 (auditoria del 29-nov-2026): la cola de NimBLE EXISTE desde
+ * nimble_port_init(), pero s_ev_scan solo queda inicializado en
+ * ble_app_on_sync() (ble_npl_event_init). Encolar un evento a cero antes del
+ * sync hace deref de NULL en npl_freertos_eventq_put -> PANIC de la P4 en
+ * mitad de una OTA (visto con "AP ok, BLE muerto" de main.c: C6 sin
+ * actualizar). Hasta que el sync pase solo se guarda el deseo y
+ * ble_app_on_sync() lo aplica al arrancar. */
+static _Atomic bool        s_sync_hecho;
+/* A5-08 (auditoria del 29-nov-2026): pausas de descarga en curso. Cada
+ * victron_ble_escanear(false) suma una y cada escanear(true) resta una; el
+ * escaneo solo se reanuda cuando el contador vuelve a 0. Asi dos OTAs a la
+ * vez no se pisan: la primera que acabe ya no enciende el escaneo debajo de
+ * la segunda. */
+static _Atomic int         s_scan_pausas;
+/* A4-03 (auditoria del 29-nov-2026): reintentos de ble_gap_disc(). Solo lo
+ * toca scan_aplicar() (tarea NimBLE), no hace falta atomico. */
+static int                 s_scan_reintentos;
 static struct ble_npl_event s_ev_scan;
+static struct ble_npl_callout s_scan_callout;
 
 static void scan_aplicar(struct ble_npl_event *ev);
 
 static void scan_pedir(void)
 {
-    if (s_scan_evento_en_cola) return;
-    /* Antes de que NimBLE haga 'sync' no hay cola: solo se guarda el deseo, y
-     * ble_app_on_sync() lo aplica. */
-    if (nimble_port_get_dflt_eventq() == NULL) return;
-    s_scan_evento_en_cola = true;
+    if (atomic_load(&s_scan_evento_en_cola)) return;
+    /* A5-02: no es que antes del sync "no haya cola" (el comentario anterior
+     * era falso: nimble_port_init ya la crea); es que s_ev_scan no esta
+     * inicializado. Sin sync no se encola nada: el deseo queda apuntado y
+     * ble_app_on_sync() lo aplica al arrancar. */
+    if (!atomic_load(&s_sync_hecho)) return;
+    atomic_store(&s_scan_evento_en_cola, true);
     ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_ev_scan);
 }
 
 static void scan_aplicar(struct ble_npl_event *ev)
 {
-    s_scan_evento_en_cola = false;
-    if (s_scan_querido && !s_scan_activo) {
+    atomic_store(&s_scan_evento_en_cola, false);
+    if (atomic_load(&s_scan_querido) && !atomic_load(&s_scan_activo)) {
         struct ble_gap_disc_params disc_params = {
             .itvl = 0x0060, .window = 0x0030,
             .passive = 1, .filter_policy = 0, .limited = 0
@@ -286,22 +313,59 @@ static void scan_aplicar(struct ble_npl_event *ev)
         int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, BLE_HS_FOREVER,
                               &disc_params, ble_gap_event_handler, NULL);
         if (rc) {
+            /* A4-03: fallar aqui (tipico al REANUDAR tras una OTA) dejaba
+             * s_scan_activo false y sin evento en cola: el escaneo Victron
+             * se apagaba para siempre. Se reintenta hasta 3 veces con 1 s
+             * de espera (callout en la propia cola de NimBLE) y si se rinde
+             * se avisa. El estado queda coherente: el flag de evento en
+             * cola se pone al armar el callout y scan_aplicar lo limpia al
+             * entrar, venga del evento o del callout. */
             ESP_LOGE(TAG, "Error starting discovery; rc=%d", rc);
+            if (s_scan_reintentos < 3) {
+                s_scan_reintentos++;
+                atomic_store(&s_scan_evento_en_cola, true);
+                ble_npl_callout_reset(&s_scan_callout,
+                                      ble_npl_time_ms_to_ticks32(1000));
+            } else {
+                s_scan_reintentos = 0;
+                ESP_LOGW(TAG, "escaneo BLE: ble_gap_disc() falla tambien al "
+                              "reintentar; me rindo (se volvera a pedir con la "
+                              "proxima peticion de escaneo)");
+            }
         } else {
-            s_scan_activo = true;
+            s_scan_reintentos = 0;
+            atomic_store(&s_scan_activo, true);
             ESP_LOGI(TAG, "Started Victron BLE scan");
         }
-    } else if (!s_scan_querido && s_scan_activo) {
+    } else if (!atomic_load(&s_scan_querido) && atomic_load(&s_scan_activo)) {
         ble_gap_disc_cancel();
-        s_scan_activo = false;
+        atomic_store(&s_scan_activo, false);
+        /* A4-03: la pausa corta cualquier tanda de reintentos; el proximo
+         * reanude vuelve a tener su presupuesto completo. */
+        s_scan_reintentos = 0;
         ESP_LOGW(TAG, "escaneo BLE PARADO (OTA de una pantalla en curso)");
     }
 }
 
 void victron_ble_escanear(bool activar)
 {
-    if (s_scan_querido == activar && !s_scan_evento_en_cola) return;
-    s_scan_querido = activar;
+    if (activar) {
+        /* A5-08: soltar la pausa de ESTA descarga. Si quedan otras en curso
+         * (contador > 0) no se toca el deseo; solo al llegar a 0 se vuelve a
+         * pedir el escaneo. Un "encender" sin pausa previa no deja el
+         * contador negativo. */
+        int prev = atomic_fetch_sub(&s_scan_pausas, 1);
+        if (prev <= 0) {
+            atomic_store(&s_scan_pausas, 0);
+            prev = 0;
+        }
+        if (prev > 1) return;
+    } else {
+        atomic_fetch_add(&s_scan_pausas, 1);
+    }
+    if (atomic_load(&s_scan_querido) == activar &&
+        !atomic_load(&s_scan_evento_en_cola)) return;
+    atomic_store(&s_scan_querido, activar);
     if (activar) {
         ESP_LOGI(TAG, "escaneo BLE: se vuelve a encender");
     }
@@ -313,9 +377,15 @@ static void ble_app_on_sync(void)
     /* El escaneo lo enciende scan_aplicar(), por el mismo camino que la pausa:
      * asi hay un solo sitio que manda sobre ble_gap_disc(). */
     ble_npl_event_init(&s_ev_scan, scan_aplicar, NULL);
-    s_scan_querido = true;
-    s_scan_activo  = false;
-    s_scan_evento_en_cola = false;
+    /* El callout de reintento se cuelga de la misma cola (A4-03). */
+    ble_npl_callout_init(&s_scan_callout, nimble_port_get_dflt_eventq(),
+                         scan_aplicar, NULL);
+    atomic_store(&s_sync_hecho, true);
+    /* A5-07: NO se resetea s_scan_querido=true: un re-sync con una OTA en
+     * curso (querido pedido false antes del sync) reencenderia el escaneo
+     * debajo de la descarga. El deseo queda como lo pidio la ultima OTA. */
+    atomic_store(&s_scan_activo, false);
+    atomic_store(&s_scan_evento_en_cola, false);
     scan_pedir();
 }
 
@@ -655,8 +725,16 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
              * si la tension es absurda, el registro es basura y se tira entero
              * (no solo la corriente). 60 V de tope cubre 12, 24 y 48 V con
              * margen: por encima de eso no hay instalacion de autocaravana.
-             * Y el SoC, si viene, no puede pasar del 100 %. */
-            if (voltage_raw > 6000) {
+             * Y el SoC, si viene, no puede pasar del 100 %.
+             *
+             * A5-05 (auditoria del 29-nov-2026): el centinela de tension "no
+             * disponible" (0x7FFF = 32767) pasaba el tope de 6000 y tiraba el
+             * registro entero con un "registro INCOHERENTE" falso, dejando
+             * inalcanzable la rama NA->"--" de mas abajo. El centinela se
+             * comprueba ANTES del tope: la tension NA no es incoherente, es
+             * "sin dato", y su corriente/SoC/consumido SI valen. */
+            const bool vbat_sin_dato = (voltage_raw == NA_U16_SIGNED);
+            if (!vbat_sin_dato && voltage_raw > 6000) {
                 ESP_LOGW(TAG, "registro INCOHERENTE: Vbat=%.2fV -- descartado "
                               "(posible anuncio corrupto; Ibat=%.3fA SOC=%u)",
                          voltage_raw / 100.0f, current_A, (unsigned)soc_bits);
@@ -680,12 +758,20 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
             VDBG("Aux=%u (%.2fV), Alarm=0x%04X",
                  aux_input, aux_raw / 100.0f, alarm_raw);
             if (toca_resumen(&s_log_bmv_tick)) {
-                if (soc_sin_dato)
-                    ESP_LOGI(TAG, "bmv: Vbat=%.2fV Ibat=%.3fA SOC=-- Alarm=0x%04X",
-                             voltage_raw / 100.0f, current_A, alarm_raw);
+                /* A5-05: con la tension NA el resumen no debe ensenar un
+                 * "327.67 V" falso; "--", como hace la UI con el 0. */
+                char vbat_txt[12];
+                if (vbat_sin_dato)
+                    snprintf(vbat_txt, sizeof(vbat_txt), "--");
                 else
-                    ESP_LOGI(TAG, "bmv: Vbat=%.2fV Ibat=%.3fA SOC=%.1f%% Alarm=0x%04X",
-                             voltage_raw / 100.0f, current_A, soc_bits / 10.0f, alarm_raw);
+                    snprintf(vbat_txt, sizeof(vbat_txt), "%.2fV",
+                             voltage_raw / 100.0f);
+                if (soc_sin_dato)
+                    ESP_LOGI(TAG, "bmv: Vbat=%s Ibat=%.3fA SOC=-- Alarm=0x%04X",
+                             vbat_txt, current_A, alarm_raw);
+                else
+                    ESP_LOGI(TAG, "bmv: Vbat=%s Ibat=%.3fA SOC=%.1f%% Alarm=0x%04X",
+                             vbat_txt, current_A, soc_bits / 10.0f, alarm_raw);
             }
 
             if (data_cb) {
@@ -736,12 +822,21 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
             uint16_t ac_voltage_centi = (uint16_t)(tail & 0x7FFFu);
             uint16_t ac_current_deci = (uint16_t)((tail >> 15) & 0x7FFu);
 
-            ESP_LOGI(TAG, "=== Inverter ===");
-            ESP_LOGI(TAG, "Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
-                     battery_voltage_centi / 100.0f,
-                     ac_voltage_centi / 100.0f,
-                     ac_current_deci / 10.0f,
-                     (unsigned)ac_apparent_power_va);
+            /* A5-06 (auditoria del 29-nov-2026): eran 2 lineas INFO por CADA
+             * trama; ahora VDBG + resumen 1/min, como los demas tipos. */
+            VDBG("=== Inverter ===");
+            VDBG("Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
+                 battery_voltage_centi / 100.0f,
+                 ac_voltage_centi / 100.0f,
+                 ac_current_deci / 10.0f,
+                 (unsigned)ac_apparent_power_va);
+            if (toca_resumen(&s_log_inv_tick)) {
+                ESP_LOGI(TAG, "inverter: Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
+                         battery_voltage_centi / 100.0f,
+                         ac_voltage_centi / 100.0f,
+                         ac_current_deci / 10.0f,
+                         (unsigned)ac_apparent_power_va);
+            }
 
             if (data_cb) {
                 victron_data_t parsed = {
@@ -829,12 +924,21 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
             uint8_t temperature_raw = (encr_size > 16) ? b[16] : 0;
             int temperature_c = (int)temperature_raw - 40;
 
-            ESP_LOGI(TAG, "=== Smart Lithium ===");
-            ESP_LOGI(TAG, "Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
-                     (unsigned long)bms_flags,
-                     (unsigned)error_flags,
-                     battery_voltage_centi / 100.0f,
-                     temperature_c);
+            /* A5-06 (auditoria del 29-nov-2026): INFO por trama -> VDBG +
+             * resumen 1/min. */
+            VDBG("=== Smart Lithium ===");
+            VDBG("Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
+                 (unsigned long)bms_flags,
+                 (unsigned)error_flags,
+                 battery_voltage_centi / 100.0f,
+                 temperature_c);
+            if (toca_resumen(&s_log_lit_tick)) {
+                ESP_LOGI(TAG, "lithium: Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
+                         (unsigned long)bms_flags,
+                         (unsigned)error_flags,
+                         battery_voltage_centi / 100.0f,
+                         temperature_c);
+            }
 
             if (data_cb) {
                 victron_data_t parsed = {
@@ -880,11 +984,21 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
                                 | ((uint32_t)b[12] << 16)
                                 | ((uint32_t)b[13] << 24);
 
-            ESP_LOGI(TAG, "=== Orion XS DC/DC ===");
-            ESP_LOGI(TAG, "State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA Vout=%.2fV Iout=%.1fA",
-                     (unsigned)device_state, (unsigned)charger_error,
-                     input_voltage_centi / 100.0f, input_current_deci / 10.0f,
-                     output_voltage_centi / 100.0f, output_current_deci / 10.0f);
+            /* A5-06 (auditoria del 29-nov-2026): con un Orion XS (~1 Hz) las
+             * 2 lineas INFO por trama inundaban el anillo de log; ahora VDBG
+             * + resumen 1/min. */
+            VDBG("=== Orion XS DC/DC ===");
+            VDBG("State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA Vout=%.2fV Iout=%.1fA",
+                 (unsigned)device_state, (unsigned)charger_error,
+                 input_voltage_centi / 100.0f, input_current_deci / 10.0f,
+                 output_voltage_centi / 100.0f, output_current_deci / 10.0f);
+            if (toca_resumen(&s_log_orion_tick)) {
+                ESP_LOGI(TAG, "orion: State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA "
+                              "Vout=%.2fV Iout=%.1fA",
+                         (unsigned)device_state, (unsigned)charger_error,
+                         input_voltage_centi / 100.0f, input_current_deci / 10.0f,
+                         output_voltage_centi / 100.0f, output_current_deci / 10.0f);
+            }
 
             if (data_cb) {
                 victron_data_t parsed = {

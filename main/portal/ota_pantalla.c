@@ -86,6 +86,13 @@ static const pantalla_modelo_t s_modelos[] = {
  * sin dejar la tarea del httpd colgada para siempre con un cliente que gotea. */
 #define PANTALLA_PLAZO_US (10LL * 60LL * 1000000LL)
 
+/* A4-04, auditoria del 29-nov-2026: plazo TOTAL del serve del .bin. La espera
+ * por trozo son 90 s de send_wait_timeout por 4 reintentos; sin un tope total,
+ * un cliente que no lee dejaba el BLE parado, el mutex de RAM tomado y el 8081
+ * mudo durante minutos. 5 min desde el primer byte cubren la descarga mas
+ * lenta que se ha medido y cortan al que no lee ("cliente no lee" en el log). */
+#define PANTALLA_SERVE_PLAZO_US (5LL * 60LL * 1000000LL)
+
 /* ── Regla PURA de validacion del .bin ──────────────────────────────────────
  *
  * Esta funcion no toca HTTP, ni la SD, ni la NVS: solo mira bytes. El test de
@@ -140,8 +147,8 @@ static bool pantalla_fw_valido(const uint8_t *cab, size_t cab_n, size_t bytes,
         return false;
 
     /* version: se copia lo que quepa y se valida que sea texto imprimible.
-     * El contrato solo exige que empiece por 'v'; lo de imprimible evita que
-     * un fichero corrupto meta bytes de control en el JSON de respuesta. */
+     * Lo de imprimible evita que un fichero corrupto meta bytes de control en
+     * el JSON de respuesta. */
     size_t ver_len = 0;
     while (ver_len < VER_MAX && cab[OFF_VER + ver_len] != '\0') {
         const unsigned char c = cab[OFF_VER + ver_len];
@@ -152,6 +159,33 @@ static bool pantalla_fw_valido(const uint8_t *cab, size_t cab_n, size_t bytes,
     if (ver_len >= ver_n) ver_len = ver_n - 1;
     memcpy(ver, cab + OFF_VER, ver_len);
     ver[ver_len] = '\0';
+
+    /* A4-06, auditoria del 29-nov-2026: la version tiene que ser una que la
+     * cabina ACEPTE. Su parser (version_partir en cabina5/main/net/ota_rx.c)
+     * lee la version a tramos y tira los absurdos; aqui se aplica EL MISMO
+     * criterio, para no publicar un "v1.1234567" que esta mitad lee 1.123456.7
+     * y la cabina rechaza como rara (con la pagina prometiendo instalarlo).
+     * Como en version_partir: antes de anadir cada digito, el tramo no puede
+     * pasar de 100000, maximo tres tramos y sin puntos colgando. */
+    {
+        const char *p = ver + 1;   /* la 'v' ya esta comprobada arriba */
+        unsigned tramo[3] = {0, 0, 0};
+        int campo = 0;
+        bool hay_digito = false;
+        for (; *p; p++) {
+            if (*p >= '0' && *p <= '9') {
+                if (tramo[campo] > 100000u) return false;
+                tramo[campo] = tramo[campo] * 10u + (unsigned)(*p - '0');
+                hay_digito = true;
+            } else if (*p == '.' && campo < 2 && hay_digito) {
+                campo++;
+                hay_digito = false;
+            } else {
+                return false;
+            }
+        }
+        if (!hay_digito) return false;
+    }
     return true;
 }
 
@@ -396,6 +430,19 @@ typedef struct {
 } pantalla_cache_t;
 
 static pantalla_cache_t s_cache[PANTALLA_NUM_MODELOS];
+
+/* A4-01, auditoria del 29-nov-2026: la ultima version que la cabina dijo
+ * llevar, apuntada al preguntar /api/pantalla/info (?ver=). El navegador de
+ * /pantallas NO la manda al subir, asi que es la unica noticia de lo que hay
+ * instalado: con ella el 409 del empate puede comparar contra lo instalado y
+ * la pagina sabe si puede prometer la instalacion. Va con s_cache_mux, que ya
+ * serializa lo que leen y escriben las dos tareas httpd. */
+typedef struct {
+    bool hay;
+    char ver[PANTALLA_VER_N];
+} pantalla_cabina_ver_t;
+
+static pantalla_cabina_ver_t s_cabina_ver[PANTALLA_NUM_MODELOS];
 
 /* CERROJO DE LA CACHE (auditoria del 27-oct-2026, B4): la leen y la escriben las
  * DOS tareas httpd (el 80 atiende /api/pantalla/info y el 8081 sirve el .bin) y
@@ -710,6 +757,20 @@ esp_err_t ota_pantalla_info(httpd_req_t *req)
         char ver_pantalla[PANTALLA_VER_N] = {0};
         const bool pide_ver = pantalla_query_ver(req, ver_pantalla, sizeof ver_pantalla);
 
+        /* A4-01, auditoria del 29-nov-2026: se apunta lo que dice llevar, para
+         * que la subida de /pantallas tenga una referencia de lo instalado (el
+         * navegador no manda ?ver=). Con un solo modelo en la tabla, la version
+         * que pregunta la cabina vale para todas las entradas. */
+        if (pide_ver) {
+            portENTER_CRITICAL(&s_cache_mux);
+            for (size_t i = 0; i < PANTALLA_NUM_MODELOS; i++) {
+                s_cabina_ver[i].hay = true;
+                snprintf(s_cabina_ver[i].ver, sizeof s_cabina_ver[i].ver,
+                         "%s", ver_pantalla);
+            }
+            portEXIT_CRITICAL(&s_cache_mux);
+        }
+
         for (size_t i = 0; i < PANTALLA_NUM_MODELOS; i++) {
             pantalla_fw_info_t info;
             if (!pantalla_leer_info(&s_modelos[i], &info)) {
@@ -837,8 +898,13 @@ static const char PANTALLA_PAGINA_PIE[] =
     " var j=null;"
     " try{j=JSON.parse(texto);}catch(e){}"
     " if(j&&j.ok===true&&j.ver){"
-    "  return 'Subido '+j.ver+' ('+tam(j.bytes)+'). La pantalla lo instalara "
+    "  if(j.mas_nueva===true){"
+    "   return 'Subido '+j.ver+' ('+tam(j.bytes)+'). La pantalla lo instalara "
     "en el proximo minuto.';"
+    "  }"
+    "  /* A4-01: sin noticia de lo instalado, no se promete la instalacion. */"
+    "  return 'Subido '+j.ver+' ('+tam(j.bytes)+'). Comprueba que es mas nueva "
+    "que la instalada.';"
     " }"
     " var motivo=(texto||'').trim();"
     " if(!motivo)motivo='el servidor no ha contestado';"
@@ -962,22 +1028,30 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
         return pantalla_error(req, "404 Not Found",
                               "no hay firmware: la tarjeta no esta montada", false);
 
+    /* EL BLE SE PARA MIENTRAS SE SIRVE (27-nov-2026): el C6 lleva Wi-Fi y BLE a
+     * la vez y el escaneo de Victron tumbaba el TCP de la OTA. A1-04/A4-02,
+     * auditoria del 29-nov-2026: antes esto cubria SOLO el camino RAM; el
+     * fallback desde la tarjeta servia con el escaneo activo y la OTA se
+     * estrangulaba. Ahora se para ANTES de abrir el fichero y se reanuda en
+     * TODAS las salidas de abajo (exito, errores y cliente que corta). */
+    victron_ble_escanear(false);
+
     struct stat st;
     FILE *f = NULL;
-    if (!camera_sd_bus_lock(3000))
+    if (!camera_sd_bus_lock(3000)) {
+        victron_ble_escanear(true);
         return pantalla_error(req, "503 Service Unavailable",
                               "tarjeta ocupada, reintenta", false);
+    }
     const bool existe = (stat(m->ruta, &st) == 0 && S_ISREG(st.st_mode) &&
                          st.st_size > 0);
-    /* EL LECTOR SE REGISTRA ANTES DE ABRIR (auditoria del 25-nov-2026, H-4): asi
-     * "Soltar tarjeta" sabe que hay un fichero abierto y no desmonta debajo (el
-     * fclose caeria sobre un VFS ya liberado y puede colgar la placa). */
-    if (existe) sd_reader_abrir();
     if (existe) f = fopen(m->ruta, "rb");
     camera_sd_bus_unlock();
-    if (!f)
+    if (!f) {
+        victron_ble_escanear(true);
         return pantalla_error(req, "404 Not Found",
                               "no hay firmware para ese modelo", false);
+    }
 
     /* CAMINO RAPIDO: si el .bin esta (o se puede tener) en PSRAM, se manda de
      * ahi y no se toca la tarjeta. Ver pantalla_ram_tomar(). */
@@ -985,9 +1059,15 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
         size_t ram_n = 0;
         const uint8_t *ram = pantalla_ram_tomar(m, f, &st, &ram_n);
         if (ram) {
-            /* EL BLE SE PARA MIENTRAS SE SIRVE (27-nov-2026): el C6 lleva Wi-Fi y
-             * BLE a la vez y el escaneo de Victron tumbaba el TCP de la OTA. */
-            victron_ble_escanear(false);
+            /* A4-05, auditoria del 29-nov-2026: este camino NO registra lector
+             * de SD (el contador de "Soltar tarjeta" es solo del camino de la
+             * tarjeta), asi que su FILE* se cierra ANTES de servir: a partir
+             * de aqui solo se manda la copia de PSRAM y la tarjeta queda
+             * libre para la camara. */
+            const bool got = camera_sd_bus_lock_wait(5000);
+            fclose(f);
+            if (got) camera_sd_bus_unlock();
+
             const int64_t t0 = esp_timer_get_time();
             char cab[160];
             const int hlen = snprintf(cab, sizeof cab,
@@ -1000,6 +1080,18 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
                       pantalla_enviar(req, cab, (size_t)hlen);
             size_t enviado = 0, desde_yield = 0;
             while (ok && enviado < ram_n) {
+                /* A4-04, auditoria del 29-nov-2026: PLAZO TOTAL del serve. Cada
+                 * trozo reintenta solo 4 veces, pero con send_wait_timeout de
+                 * 90 s un cliente que no lee aguantaba minutos POR TROZO con el
+                 * BLE parado, el mutex de RAM tomado y el 8081 mudo. A los
+                 * PANTALLA_SERVE_PLAZO_US se corta y se dice; el BLE se
+                 * reanuda en la salida de abajo. */
+                if (esp_timer_get_time() - t0 > PANTALLA_SERVE_PLAZO_US) {
+                    ESP_LOGW(TAG, "bin %s: cliente no lee; corto el envio "
+                                  "(plazo agotado)", m->nombre);
+                    ok = false;
+                    break;
+                }
                 size_t n = ram_n - enviado;
                 if (n > PANTALLA_CHUNK) n = PANTALLA_CHUNK;
                 if (!pantalla_enviar(req, (const char *)ram + enviado, n)) {
@@ -1013,11 +1105,6 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
             pantalla_ram_soltar();
             victron_ble_escanear(true);   /* y se vuelve a encender */
 
-            /* Y el FILE* que se abrio solo para comprobar que existe, cerrado. */
-            const bool got = camera_sd_bus_lock_wait(5000);
-            fclose(f);
-            if (got) camera_sd_bus_unlock();
-
             const int64_t ms = (esp_timer_get_time() - t0) / 1000;
             const unsigned kbs = (unsigned)(ms > 0
                 ? (((uint64_t)enviado * 1000) / 1024) / (uint64_t)ms : 0);
@@ -1030,6 +1117,10 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
 
     uint8_t *buf = malloc(PANTALLA_CHUNK);
     if (!buf) {
+        /* A4-05, auditoria del 29-nov-2026: todavia no hay lector registrado
+         * (el alta va justo despues, solo en el camino de la tarjeta), asi que
+         * esta salida no tiene contador que cerrar; el FILE* si. */
+        victron_ble_escanear(true);
         const bool got_lock = camera_sd_bus_lock_wait(5000);
         if (!got_lock) ESP_LOGW(TAG, "bin %s: fclose sin cerrojo SD tras 5 s", m->nombre);
         fclose(f);
@@ -1038,6 +1129,16 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
                               "sin memoria para servir el firmware", false);
     }
 
+    /* EL LECTOR SE REGISTRA AQUI, EN EL CAMINO DE LA TARJETA (A4-05, auditoria
+     * del 29-nov-2026). Antes se registraba nada mas ver el fichero, camino RAM
+     * incluido, y ese camino se iba sin cerrarlo: el contador de "Soltar
+     * tarjeta" se fugaba en cada serve (y las salidas tempranas tambien lo
+     * saltaban). Ahora el camino RAM no toca el contador (y cierra su FILE*
+     * antes de servir) y el alta se hace SOLO aqui, con el fichero YA abierto
+     * (auditoria del 25-nov-2026, H-4): "Soltar tarjeta" sabe que hay un
+     * fichero abierto y no desmonta debajo (el fclose caeria sobre un VFS ya
+     * liberado y puede colgar la placa). El cierre es el sd_reader_cerrar() del
+     * final, que cubre todas las salidas del bucle. */
     sd_reader_abrir();
 
     char cabecera[160];
@@ -1064,6 +1165,15 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
     uint64_t enviado = 0;
     size_t desde_yield = 0;
     while (ok && enviado < (uint64_t)st.st_size) {
+        /* A4-04, auditoria del 29-nov-2026: PLAZO TOTAL tambien en el camino de
+         * la tarjeta (mismo chequeo que en el camino RAM): un cliente que no
+         * lee no puede tener el BLE parado ni el 8081 ocupado minutos. */
+        if (esp_timer_get_time() - t_envio_us > PANTALLA_SERVE_PLAZO_US) {
+            ESP_LOGW(TAG, "bin %s: cliente no lee; corto el envio "
+                          "(plazo agotado)", m->nombre);
+            ok = false;
+            break;
+        }
         bool error = false;
         size_t n = 0;
         /* REINTENTAR, NO CORTAR A LA PRIMERA (auditoria del 25-nov-2026, H-2):
@@ -1115,6 +1225,7 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
     if (got_lock) camera_sd_bus_unlock();
     sd_reader_cerrar();
     free(buf);
+    victron_ble_escanear(true);   /* A1-04/A4-02: reanudar en TODAS las salidas */
 
     /* Si se corto el envio no se puede arreglar: devolver ESP_FAIL cierra la
      * conexion, que es lo unico honesto cuando el cliente ya tiene una parte. */
@@ -1355,13 +1466,32 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
      * la pantalla: la pagina decia "Subido vX. La pantalla lo instalara en el
      * proximo minuto" y la pantalla no hacia nada, mientras el .bin bueno se
      * sustituia por el nuevo. Las dos mitades tienen que contar lo mismo: para
-     * publicar hay que SUBIR LA VERSION (que es lo que hace release.sh). */
+     * publicar hay que SUBIR LA VERSION (que es lo que hace release.sh).
+     *
+     * A4-01, auditoria del 29-nov-2026: el navegador sube SIN ?ver= (la pagina
+     * manda solo ?modelo=), asi que la referencia de lo instalado es la que la
+     * cabina dejo al preguntar /api/pantalla/info (s_cabina_ver). Si no hay
+     * NINGUNA referencia de lo instalado, no se puede prometer que la cabina lo
+     * instale: la pagina dira "comprueba que es mas nueva". */
+    bool mas_nueva = false;
     {
         pantalla_fw_info_t prev;
         char ver_instalada[PANTALLA_VER_N] = {0};
         const bool hay_prev = pantalla_leer_info(m, &prev) && prev.ver[0];
         const bool sabe_instalada =
             pantalla_query_ver(req, ver_instalada, sizeof ver_instalada);
+        /* A4-01: la que la cabina dijo llevar al preguntar /api/pantalla/info. */
+        char ver_cabina[PANTALLA_VER_N] = {0};
+        bool sabe_cabina = false;
+        {
+            const size_t k = (size_t)(m - s_modelos);
+            if (k < PANTALLA_NUM_MODELOS) {
+                portENTER_CRITICAL(&s_cache_mux);
+                sabe_cabina = s_cabina_ver[k].hay;
+                snprintf(ver_cabina, sizeof ver_cabina, "%s", s_cabina_ver[k].ver);
+                portEXIT_CRITICAL(&s_cache_mux);
+            }
+        }
         const char *ref_vieja = NULL;
         /* Empate con lo que ya hay = se rechaza (ver el comentario de arriba):
          * la cabina no lo instalaria y el mensaje de la pagina mentiria. */
@@ -1369,6 +1499,8 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
             ref_vieja = prev.ver;
         else if (sabe_instalada && pantalla_ver_cmp(ver, ver_instalada) <= 0)
             ref_vieja = ver_instalada;
+        else if (sabe_cabina && pantalla_ver_cmp(ver, ver_cabina) <= 0)
+            ref_vieja = ver_cabina;
         if (ref_vieja) {
             pantalla_borrar(ruta_tmp);
             char msg[192];
@@ -1383,6 +1515,13 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
             ESP_LOGW(TAG, "subida %s rechazada: %s <= %s", m->nombre, ver, ref_vieja);
             return pantalla_error(req, "409 Conflict", msg, false);
         }
+        /* A4-01: solo se puede PROMETER la instalacion si se SABE que la subida
+         * es mas nueva que lo instalado (lo dijo el navegador con ?ver= o lo
+         * dejo la cabina en /api/pantalla/info). El 409 de arriba ya garantiza
+         * que, si hay referencia, ver le gana. */
+        mas_nueva =
+            (sabe_instalada && pantalla_ver_cmp(ver, ver_instalada) > 0) ||
+            (sabe_cabina && pantalla_ver_cmp(ver, ver_cabina) > 0);
     }
 
     /* Respuesta preparada ANTES de publicar: si falta memoria, mejor enterarse
@@ -1392,6 +1531,7 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
     char *txt = NULL;
     if (resp && cJSON_AddBoolToObject(resp, "ok", true) &&
         cJSON_AddStringToObject(resp, "ver", ver) &&
+        cJSON_AddBoolToObject(resp, "mas_nueva", mas_nueva) &&
         cJSON_AddNumberToObject(resp, "bytes", (double)len))
         txt = cJSON_PrintUnformatted(resp);
     if (resp) cJSON_Delete(resp);

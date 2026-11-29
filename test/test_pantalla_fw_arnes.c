@@ -158,12 +158,23 @@ int main(void)
     cab[0x31] = 0x01;
     caso("version con un byte de control", false, "cabina5",
          2214608, sizeof(cab), "");
-    /* 17 caracteres: el NUL cae FUERA de los 16 que lee el contrato. La
-     * validacion acepta y devuelve los 16 primeros (el cliente vera una
-     * version distinta y decidira; no es un fichero corrupto). */
+    /* 17 caracteres: el NUL cae FUERA de los 16 que lee el contrato, y ademas
+     * el tramo de 15 digitos es absurdo para la cabina (A4-06, auditoria del
+     * 29-nov-2026): se rechaza con el criterio de version_partir. */
     monta("cabina5", "v1234567890123456");
-    caso("version de 16 bytes sin NUL dentro", true, "cabina5",
-         2214608, sizeof(cab), "v123456789012345");
+    caso("version de 16 bytes sin NUL dentro", false, "cabina5",
+         2214608, sizeof(cab), "");
+    /* A4-06, auditoria del 29-nov-2026: los tramos de version absurdos se
+     * rechazan con el MISMO criterio que la cabina (version_partir de
+     * ota_rx.c): la P4 leia "v1.1234567" como 1.123456.7 y la cabina la
+     * tiraba por rara, con la pagina prometiendo instalarla. */
+    monta("cabina5", "v1.1234567");
+    caso("version con tramo absurdo (v1.1234567)", false, "cabina5",
+         2214608, sizeof(cab), "");
+    /* Los tramos de 5 cifras caben y pasan: es el borde bueno del criterio. */
+    monta("cabina5", "v99999.99999");
+    caso("tramos al tope (v99999.99999)", true, "cabina5",
+         2214608, sizeof(cab), "v99999.99999");
 
     /* ── argumentos nulos: no deben petar (es una tarea del httpd) ──────── */
     char ver[32] = {0};
