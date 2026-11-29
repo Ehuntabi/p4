@@ -1053,6 +1053,15 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
                               "no hay firmware para ese modelo", false);
     }
 
+    /* EL LECTOR SE REGISTRA CON EL FICHERO YA ABIERTO, Y VALE PARA TODOS LOS
+     * CAMINOS (R-04 de la verificacion del 29-nov-2026). H-4 pedia que "Soltar
+     * tarjeta" no desmonte debajo de un fichero abierto; A4-05 movio el alta al
+     * camino de la tarjeta y dejo una ventana (fopen -> alta) con el fichero
+     * abierto y sin contar. Ahora el alta va aqui y el cierre en cada camino que
+     * cierra el FILE*: RAM, "sin memoria" y tarjeta. pantalla_ram_tomar() hace
+     * su propio par anidado alrededor de la lectura: el contador los admite. */
+    sd_reader_abrir();
+
     /* CAMINO RAPIDO: si el .bin esta (o se puede tener) en PSRAM, se manda de
      * ahi y no se toca la tarjeta. Ver pantalla_ram_tomar(). */
     {
@@ -1067,6 +1076,7 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
             const bool got = camera_sd_bus_lock_wait(5000);
             fclose(f);
             if (got) camera_sd_bus_unlock();
+            sd_reader_cerrar();   /* R-04: el alta de arriba, cerrada aqui */
 
             const int64_t t0 = esp_timer_get_time();
             char cab[160];
@@ -1117,29 +1127,20 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
 
     uint8_t *buf = malloc(PANTALLA_CHUNK);
     if (!buf) {
-        /* A4-05, auditoria del 29-nov-2026: todavia no hay lector registrado
-         * (el alta va justo despues, solo en el camino de la tarjeta), asi que
-         * esta salida no tiene contador que cerrar; el FILE* si. */
+        /* R-04: el lector YA esta registrado (alta al abrir el fichero). */
         victron_ble_escanear(true);
         const bool got_lock = camera_sd_bus_lock_wait(5000);
         if (!got_lock) ESP_LOGW(TAG, "bin %s: fclose sin cerrojo SD tras 5 s", m->nombre);
         fclose(f);
         if (got_lock) camera_sd_bus_unlock();
+        sd_reader_cerrar();
         return pantalla_error(req, "500 Internal Server Error",
                               "sin memoria para servir el firmware", false);
     }
 
-    /* EL LECTOR SE REGISTRA AQUI, EN EL CAMINO DE LA TARJETA (A4-05, auditoria
-     * del 29-nov-2026). Antes se registraba nada mas ver el fichero, camino RAM
-     * incluido, y ese camino se iba sin cerrarlo: el contador de "Soltar
-     * tarjeta" se fugaba en cada serve (y las salidas tempranas tambien lo
-     * saltaban). Ahora el camino RAM no toca el contador (y cierra su FILE*
-     * antes de servir) y el alta se hace SOLO aqui, con el fichero YA abierto
-     * (auditoria del 25-nov-2026, H-4): "Soltar tarjeta" sabe que hay un
-     * fichero abierto y no desmonta debajo (el fclose caeria sobre un VFS ya
-     * liberado y puede colgar la placa). El cierre es el sd_reader_cerrar() del
-     * final, que cubre todas las salidas del bucle. */
-    sd_reader_abrir();
+    /* EL LECTOR YA ESTA REGISTRADO DESDE ANTES DEL CAMINO DE LA RAM (R-04): si
+     * se llega aqui es que la copia en PSRAM no se pudo tomar y se sirve desde
+     * la tarjeta. El cierre es el sd_reader_cerrar() del final comun. */
 
     char cabecera[160];
     const int hlen = snprintf(cabecera, sizeof(cabecera),

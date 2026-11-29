@@ -376,19 +376,60 @@ void config_server_get_admin_credentials(char *user, size_t ulen,
  * cuando Ajustes -> Wi-Fi empezo a escribir las claves por su cuenta, con una
  * validacion paralela a la de aqui. Ahora settings_wifi.c vuelve a pasar POR
  * AQUI (la escritura va en su tarea de NVS): esta es la UNICA validacion y el
- * UNICO sitio que escribe las credenciales. */
-esp_err_t config_server_set_admin_credentials(const char *user, const char *pass)
+ * UNICO sitio que escribe las credenciales.
+ *
+ * R-02 de la verificacion del 29-nov-2026: la pantalla escribia las seis claves
+ * en TRES commits (ssid/password, http_user/http_pass, adm_user/adm_pass). Con
+ * la NVS llena, un fallo en el segundo o el tercero dejaba el AP con la clave
+ * nueva y el portal con la vieja (401 para la app y la cabina) y la pantalla
+ * decia "no ha cambiado nada". La validacion se saca a un solo sitio y la
+ * escritura de las cuatro claves del portal/admin se hace en UN handle, que es
+ * el que abre settings_wifi.c (config_server_escribir_credenciales). */
+static esp_err_t valida_credenciales(const char *user, const char *pass)
 {
     if (!user || !pass || !user[0] || !pass[0]) return ESP_ERR_INVALID_ARG;
     if (strlen(user) > 32 || strlen(pass) > 32)  return ESP_ERR_INVALID_ARG;
-    if (strlen(pass) < 8) return ESP_ERR_INVALID_ARG;
+    if (strlen(pass) < 8) return ESP_ERR_INVALID_ARG;   /* menos, no es una clave */
+    /* Dos puntos en el usuario rompen el esquema Basic ("usuario:clave"), y un
+     * salto de linea en cualquiera de los dos romperia la cabecera HTTP. */
     if (strchr(user, ':') || strpbrk(user, "\r\n") || strpbrk(pass, "\r\n"))
         return ESP_ERR_INVALID_ARG;
+    return ESP_OK;
+}
 
+/* Escribe las credenciales sobre un handle YA abierto, sin commit ni close: la
+ * transaccion entera la cierra quien llama. Cada pareja es opcional (NULL = no
+ * se toca): las dos APIs publicas escriben una, y settings_wifi.c escribe las
+ * cuatro junto con ssid/password en UN paso (R-02). Valida igual en todos los
+ * casos (valida_credenciales), asi que no hay dos validaciones que divergir. */
+esp_err_t config_server_escribir_credenciales(nvs_handle_t h,
+                                               const char *web_user, const char *web_pass,
+                                               const char *adm_user, const char *adm_pass)
+{
+    if (!h) return ESP_ERR_INVALID_ARG;
+    if (!web_user && !adm_user) return ESP_ERR_INVALID_ARG;
+    if ((web_user == NULL) != (web_pass == NULL)) return ESP_ERR_INVALID_ARG;
+    if ((adm_user == NULL) != (adm_pass == NULL)) return ESP_ERR_INVALID_ARG;
+
+    esp_err_t e = ESP_OK;
+    if (web_user) {
+        e = valida_credenciales(web_user, web_pass);
+        if (e == ESP_OK) e = nvs_set_str(h, "http_user", web_user);
+        if (e == ESP_OK) e = nvs_set_str(h, "http_pass", web_pass);
+    }
+    if (e == ESP_OK && adm_user) {
+        e = valida_credenciales(adm_user, adm_pass);
+        if (e == ESP_OK) e = nvs_set_str(h, "adm_user", adm_user);
+        if (e == ESP_OK) e = nvs_set_str(h, "adm_pass", adm_pass);
+    }
+    return e;
+}
+
+esp_err_t config_server_set_admin_credentials(const char *user, const char *pass)
+{
     nvs_handle_t h;
     if (nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return ESP_FAIL;
-    esp_err_t e = nvs_set_str(h, "adm_user", user);
-    if (e == ESP_OK) e = nvs_set_str(h, "adm_pass", pass);
+    esp_err_t e = config_server_escribir_credenciales(h, NULL, NULL, user, pass);
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     if (e != ESP_OK) {
@@ -418,18 +459,9 @@ esp_err_t config_server_set_admin_credentials(const char *user, const char *pass
  * quedaria fuera con la clave nueva en la mano). */
 esp_err_t config_server_set_web_credentials(const char *user, const char *pass)
 {
-    if (!user || !pass || !user[0] || !pass[0]) return ESP_ERR_INVALID_ARG;
-    if (strlen(user) > 32 || strlen(pass) > 32)  return ESP_ERR_INVALID_ARG;
-    if (strlen(pass) < 8) return ESP_ERR_INVALID_ARG;   /* menos, no es una clave */
-    /* Dos puntos en el usuario rompen el esquema Basic ("usuario:clave"), y un
-     * salto de linea en cualquiera de los dos romperia la cabecera HTTP. */
-    if (strchr(user, ':') || strpbrk(user, "\r\n") || strpbrk(pass, "\r\n"))
-        return ESP_ERR_INVALID_ARG;
-
     nvs_handle_t h;
     if (nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return ESP_FAIL;
-    esp_err_t e = nvs_set_str(h, "http_user", user);
-    if (e == ESP_OK) e = nvs_set_str(h, "http_pass", pass);
+    esp_err_t e = config_server_escribir_credenciales(h, user, pass, NULL, NULL);
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     if (e != ESP_OK) {

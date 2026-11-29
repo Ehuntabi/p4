@@ -163,16 +163,12 @@ void cfg_dns_stop(void)
     s_dns = NULL;
 }
 
-/* Y para arrancarlo otra vez (05-nov-2026). Lo usa el ciclo de vida del AP
- * cuando el reaplicado en caliente falla: si se cerro el DNS para reconfigurar
- * la radio y la radio no se pudo levantar, el portal se queda arriba pero sin
- * DNS de portal cautivo, y el movil no abre la pagina solo. */
-void cfg_dns_start(void)
-{
-    if (s_dns) return;   /* ya esta: esto es idempotente */
-    dns_server_config_t dns_cfg = DNS_SERVER_CONFIG_SINGLE("*", "WIFI_AP_DEF");
-    s_dns = start_dns_server(&dns_cfg);
-}
+/* Y para arrancarlo otra vez (05-nov-2026). Lo usaba el ciclo de vida del AP
+ * cuando el reaplicado en caliente fallaba; desde A7-04 (auditoria del
+ * 29-nov-2026) ese camino ya NO vuelve a levantar el portal sobre un AP sin
+ * garantias, y se quedo sin llamadores: R-06 de la verificacion del 29-nov la
+ * borra (el DNS se arranca de verdad en config_server_start(), mas abajo, y
+ * tambien se rehace por ahi cuando el portal se rearma). */
 
 /* Envoltorios de la actualizacion por Wi-Fi: exigen contrasena y delegan en
  * ota_update.c. Nivel ESTRICTO: escribe el firmware entero. */

@@ -45,6 +45,7 @@
 #include "data/bombonas.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
+#include "ui/settings/settings_common.h"   /* ui_show_info_dialog: aviso de NVS borrada (A1-06) */
 #include "ne185/ne185.h"
 #include "ne185_vlog.h"
 #include "net/udp_tx.h"
@@ -576,6 +577,32 @@ static void init_nvs_wifi_pass_watchdog(void)
 
     /* --- Watchdog: registra causa del ultimo reset y arranca task monitor LVGL --- */
     watchdog_init();
+}
+
+/* A1-06 (verificacion del 29-nov-2026): si la NVS se borro al arrancar, el
+ * dueño tiene que enterarse EN LA PANTALLA, no solo en el log de serie. La marca
+ * la deja init_nvs_wifi_pass_watchdog() (arriba); aqui se lee, se borra (para
+ * que el aviso salga una vez) y se enseña cuando la UI ya esta arriba, con el
+ * splash cerrado. */
+static void avisar_nvs_borrada(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("sys", NVS_READWRITE, &h) != ESP_OK) return;
+    uint8_t v = 0;
+    const bool borrada = (nvs_get_u8(h, "nvs_borrada", &v) == ESP_OK && v != 0);
+    if (borrada) {
+        nvs_erase_key(h, "nvs_borrada");
+        nvs_commit(h);
+    }
+    nvs_close(h);
+    if (!borrada) return;
+    if (lvgl_port_lock(2000)) {
+        ui_show_info_dialog("Memoria interna reiniciada",
+            "La configuracion interna no se pudo leer\ny se ha borrado al arrancar:\n\n"
+            "Wi-Fi, claves de los Victron y ajustes\nvuelven a los de fabrica.");
+        lvgl_port_unlock();
+    }
+    ESP_LOGW(TAG, "NVS borrada: aviso ensenado en pantalla (A1-06)");
 }
 
 /* Display + UI + splash (se muestra aqui, se oculta en finish_boot_splash)
@@ -1155,6 +1182,7 @@ void app_main(void)
     init_periodic_timers();
     finish_boot_splash();
     esp_task_wdt_reset();   /* A1-01: timers + cierre del splash */
+    avisar_nvs_borrada();   /* A1-06: la UI ya esta arriba; aviso si se borro la NVS */
     init_camera_and_solar_feed();
     esp_task_wdt_reset();   /* A1-01: camara (init + deteccion del sensor) */
 

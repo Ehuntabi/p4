@@ -5939,6 +5939,13 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
                     !mv[0])
                     snprintf(mv, sizeof(mv),
                              "el viaje en curso no se puede: cierralo antes");
+                /* R-01 de la verificacion del 29-nov-2026: httpd_query_key_value
+                 * NO decodifica el valor (copia el %XX tal cual, ver
+                 * httpd_parse.c:889-940 del IDF 5.5.6), asi que sin esto la
+                 * pagina enseñaba "no%20se%20pudo%20borrar%20todo%20(%20...
+                 * La funcion ya existe en este fichero (url_decode de mas
+                 * arriba): se decodifica EN SITIO y luego se escapa. */
+                url_decode(mv);
                 html_escape(mv, mh, sizeof(mh));
                 httpd_resp_sendstr_chunk(req,
                     "<p style='color:#FFA726'>No se ha podido borrar: ");

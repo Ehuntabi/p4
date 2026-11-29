@@ -887,6 +887,28 @@ elif [ "$REV_AUTH" != "__error__" ]; then
     mal "contrato de claves ROTO -> $REV_AUTH"
 fi
 
+echo "=== 13. El lector de la SD no se fuga (A4-05 / R-04) ==="
+# Cada sd_reader_abrir() de un fichero tiene que tener su sd_reader_cerrar() en
+# el MISMO fichero. No se exige igualdad porque un abrir puede tener varios
+# cierres (una por salida: exito, error, sin memoria) y solo se ejecuta uno; lo
+# que NO puede pasar es que haya mas abiertos que cierres -- que es exactamente
+# la fuga que se colo en ota_pantalla.c (2 abrir / 1 cerrar). Que cada CAMINO
+# cierre el suyo no se puede ver aqui: eso pide arnes o placa.
+desbalance=""
+for f in $(grep -rl 'sd_reader_abrir()' main components --include="*.c" 2>/dev/null \
+           | grep -v 'components/camera/camera.c'); do
+    a=$(grep -E 'sd_reader_abrir\(\)' "$f" | grep -vcE '^[[:space:]]*(\*|/\*|//)')
+    c=$(grep -E 'sd_reader_cerrar\(\)' "$f" | grep -vcE '^[[:space:]]*(\*|/\*|//)')
+    if [ "$a" -gt "$c" ]; then
+        desbalance="$desbalance $f (abrir=$a cerrar=$c)"
+    fi
+done
+if [ -z "$desbalance" ]; then
+    ok "cada abrir del lector de SD tiene al menos un cerrar en su fichero"
+else
+    mal "lector de SD DESBALANCEADO (mas abrir que cerrar):$desbalance"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

@@ -667,26 +667,58 @@ static void wifi_save_task(void *arg)
     while (xQueueReceive(s_save_q, &p, portMAX_DELAY) == pdTRUE) {
         esp_err_t err = ESP_OK;
 
-        /* El nombre de la red y la clave del AP no tienen API propia: van
-         * directo a NVS, en un solo handle y un solo commit. */
+        /* LAS SEIS CLAVES EN UN SOLO HANDLE (R-02 de la verificacion del
+         * 29-nov-2026). Antes eran tres commits (ssid/password, http_pass y
+         * adm_pass): con la NVS llena, un fallo en el segundo o el tercero
+         * dejaba el AP con la clave nueva y el portal (y la app, y la cabina)
+         * con la vieja -> 401, y la pantalla decia "no ha cambiado nada".
+         * Ahora escribe este unico sitio, con la validacion de auth.c
+         * (config_server_escribir_credenciales) y un solo commit. Como
+         * nvs_set escribe en el acto (en IDF 5.5 el commit es casi un no-op), si
+         * algo falla a mitad se intenta DEJAR LO ANTERIOR y se dice lo que ha
+         * pasado, sin prometer que no ha cambiado nada. */
         nvs_handle_t h;
-        if (nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
-            esp_err_t e = nvs_set_str(h, "ssid", p.ssid);
+        esp_err_t e = nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &h);
+        if (e == ESP_OK) {
+            e = nvs_set_str(h, "ssid", p.ssid);
             if (e == ESP_OK) e = nvs_set_str(h, "password", p.pass);
+            if (e == ESP_OK) {
+                e = config_server_escribir_credenciales(
+                        h, "p4", p.pass,
+                        p.adm_cambiada ? p.adm_user : NULL,
+                        p.adm_cambiada ? p.adm : NULL);
+            }
             if (e == ESP_OK) e = nvs_commit(h);
             nvs_close(h);
-            if (e != ESP_OK) err = e;
-        } else {
-            err = ESP_FAIL;
         }
+        err = e;
 
-        /* Las DOS claves por las APIs de auth (A7-05): validan, graban,
-         * confirman y reconstruyen las cabeceras Basic en el acto. */
-        if (err == ESP_OK) {
-            err = config_server_set_web_credentials("p4", p.pass);
-        }
-        if (err == ESP_OK && p.adm_cambiada) {
-            err = config_server_set_admin_credentials(p.adm_user, p.adm);
+        /* ROLLBACK: si algo fallo despues de escribir ssid/password, se
+         * devuelven las seis a lo que habia guardado (los "guardado" son de
+         * esta tarea: el unico sitio que los escribe es el bloque de exito). */
+        bool rollback_ok = false;
+        if (err != ESP_OK) {
+            nvs_handle_t hr;
+            esp_err_t r = nvs_open(WIFI_NAMESPACE, NVS_READWRITE, &hr);
+            if (r == ESP_OK) {
+                r = nvs_set_str(hr, "ssid", s_ssid_guardado);
+                if (r == ESP_OK) r = nvs_set_str(hr, "password", s_pass_guardada);
+                if (r == ESP_OK) r = nvs_set_str(hr, "http_user", "p4");
+                if (r == ESP_OK) r = nvs_set_str(hr, "http_pass", s_pass_guardada);
+                if (r == ESP_OK && p.adm_cambiada) {
+                    r = nvs_set_str(hr, "adm_user", p.adm_user);
+                    if (r == ESP_OK) r = nvs_set_str(hr, "adm_pass", s_adm_guardada);
+                }
+                if (r == ESP_OK) r = nvs_commit(hr);
+                nvs_close(hr);
+            }
+            ESP_LOGW(TAG_SETTINGS, "guardado de claves fallo (%s); rollback %s",
+                     esp_err_to_name(err), r == ESP_OK ? "OK" : "TAMBIEN fallo");
+            rollback_ok = (r == ESP_OK);
+        } else {
+            /* Con la clave nueva dentro, las cabeceras Basic se rehacen en el
+             * acto (si no, el usuario se queda fuera con la clave en la mano). */
+            http_auth_init();
         }
 
         /* Resultado en pantalla, bajo el cerrojo de LVGL (esta tarea NO es la
@@ -729,8 +761,12 @@ static void wifi_save_task(void *arg)
                          esp_err_to_name(err));
                 if (s_wifi_estado) {
                     lv_obj_set_style_text_color(s_wifi_estado, UI_COLOR_RED, 0);
+                    /* R-02: no prometer "no ha cambiado nada" si el rollback
+                     * tampoco entro; ahi lo honesto es pedir que se repita. */
                     lv_label_set_text(s_wifi_estado,
-                        "No se pudo guardar: no ha cambiado nada");
+                        rollback_ok
+                        ? "No se pudo guardar: sigue la clave de antes"
+                        : "No se pudo guardar del todo: vuelve a pulsar Guardar");
                 }
             }
             lvgl_port_unlock();

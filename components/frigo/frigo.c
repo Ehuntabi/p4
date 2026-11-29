@@ -546,12 +546,20 @@ static void frigo_solar_tick(void)
             s_sol_last_save_ms = now;
             xSemaphoreGive(s_mutex);
         } else {
+            /* R-03 de la verificacion del 29-nov-2026: antes, al fallar, el
+             * marcador no avanzaba y este tick corre a ~1 Hz (frigo_task), asi
+             * que la NVS se reintentaba CADA SEGUNDO para siempre. Se avanza el
+             * marcador tambien al fallar: el reintento va al ritmo normal de
+             * SOL_GUARDAR_MS (5 min) y el aviso sigue acotado a uno por minuto. */
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            s_sol_last_save_ms = now;
+            xSemaphoreGive(s_mutex);
             static int64_t s_sol_nvs_aviso_us = 0;
             const int64_t t = esp_timer_get_time();
             if (t - s_sol_nvs_aviso_us > 60000000LL) {
                 s_sol_nvs_aviso_us = t;
                 ESP_LOGW(TAG, "acumulado solar del dia no persistio (%s): se reintentara "
-                              "en el proximo tick", esp_err_to_name(err));
+                              "en el proximo guardado (5 min)", esp_err_to_name(err));
             }
         }
     }

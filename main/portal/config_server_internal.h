@@ -39,7 +39,9 @@ void ap_off_timer_kick(void);
  * estaticos directamente. */
 void cfg_http_stop(void);
 void cfg_dns_stop(void);
-void cfg_dns_start(void);   /* idempotente: arranca el DNS del portal si no esta */
+/* cfg_dns_start() se borro el 29-nov-2026 (R-06): su unico llamador era el
+ * camino de fallo que A7-04 quito. El DNS del portal se arranca en
+ * config_server_start(), que es por donde vuelve cuando el portal se rearma. */
 
 /* Segunda instancia httpd, SOLO para lo que puede tardar segundos y dejar
  * el server principal mudo mientras dura (.tar completos, OTA, galeria de
