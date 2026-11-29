@@ -33,6 +33,7 @@
 #include "ui/vigilancia/ausente_mode.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "esp_task_wdt.h"
 #include "esp_ota_ops.h"
 #include "version_build.h"   /* el sello: commit y fecha DEL COMMIT (22-nov-2026) */
@@ -550,8 +551,21 @@ static void init_nvs_wifi_pass_watchdog(void)
     /* --- NVS --- */
     esp_err_t nvs_err = nvs_flash_init();
     if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        /* A1-06 (auditoria del 29-nov-2026): esto era un borrado ENTERO en
+         * silencio -- ajustes, claves de los Victron, respaldo de hora. La
+         * cabina avisa con un modal (main_app.c); aqui al menos queda el log
+         * claro y una marca en NVS para que la UI pueda avisar en cuanto
+         * alguien la lea (mostrarla pediria un fichero de UI fuera de este
+         * pase; ver el informe). */
+        ESP_LOGW(TAG, "NVS borrada: ajustes perdidos (%s)", esp_err_to_name(nvs_err));
         ESP_ERROR_CHECK(nvs_flash_erase());
         nvs_err = nvs_flash_init();
+        nvs_handle_t h;
+        if (nvs_open("sys", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_u8(h, "nvs_borrada", 1);
+            nvs_commit(h);
+            nvs_close(h);
+        }
     }
     ESP_ERROR_CHECK(nvs_err);
 
@@ -593,14 +607,29 @@ static void init_display_ui(void)
      * camino es mas profundo. El sintoma de quedarse corto es un reinicio
      * ("Guru Meditation Error: Stack protection fault") al abrir un historico. */
     cfg.lvgl_port_cfg.task_stack = 20480;
+    /* EL BUS I2C SE INICIALIZA AQUI, JUNTO AL DISPLAY (auditoria del 29-nov-2026,
+     * H-47 resto): estaba dentro de bsp_touch_new() (esp_bsp.c), o sea que el
+     * bus dependia del camino del tactil -- si el display o el tactil fallaban,
+     * se perdia de paso el bus y con el el RTC, el audio y la camara. Sale del
+     * tactil y se vigila su retorno con el mismo esp_restart que el display:
+     * sin bus no hay reloj, ni beep, ni camara, y quedarse mudo no arregla
+     * nada. */
+    if (bsp_i2c_init() != ESP_OK) {
+        ESP_LOGE(TAG, "NO arranca el bus I2C: reinicio (sin el no hay RTC, audio "
+                      "ni camara)");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
+    }
     /* Y EL RETORNO SE MIRA (auditoria del 25-nov-2026, H-47): si el display no
-     * arranca, s_disp queda NULL y todo lo que dependa de el se salta en silencio
-     * (incluido el bus I2C, que se crea dentro de bsp_touch_new()), llegandose al
-     * final del arranque para marcar la version como buena. Con esto, al menos,
-     * queda dicho en el log y la OTA que traiga una pantalla muerta no se valida. */
+     * arranca, s_disp queda NULL y todo lo que dependa de el se salta en silencio,
+     * llegandose al final del arranque para marcar la version como buena. Con
+     * esto, al menos, queda dicho en el log y la OTA que traiga una pantalla
+     * muerta no se valida. (El bus I2C ya no va por aqui: se inicializa justo
+     * arriba, fuera del camino del tactil.) */
     if (!bsp_display_start_with_config(&cfg)) {
         ESP_LOGE(TAG, "NO arranca la pantalla: la imagen no se dara por buena y se "
                       "reiniciara (si venia de una OTA, el bootloader revierte)");
+        esp_task_wdt_reset();   /* A1-01: cuerda antes de la espera del reinicio */
         vTaskDelay(pdMS_TO_TICKS(1000));
         esp_restart();
     }
@@ -671,26 +700,19 @@ static void init_sd_rtc_frigo(void)
      * datalogger_sd_montada(). */
     if (sd_err == ESP_OK) viaje_reparar_al_arrancar();
 
-    /* EL AUTO-SAVE DE LOGS SE CREA AQUI, CON EL RELOJ YA PUESTO (H-30 de la
-     * auditoria del 25-nov-2026). Antes se creaba antes de fijar la hora y su
-     * prioridad (3) adelanta a la tarea principal de IDF (1), asi que exportaba el
-     * coredump con time()==0: carpeta 19700101 y nombre crash_*_1970..., y el mtime
-     * de FatFs (1980) hacia que la rotacion FIFO lo borrara el primero. Justo el
-     * arranque en el que el coredump importa. */
-    if (xTaskCreate(log_autosave_task, "logsave", 12288, NULL, 3, NULL) != pdPASS)
-        ESP_LOGE(TAG, "no he podido crear la tarea de auto-save de logs");
+    /* A1-01 (auditoria del 29-nov-2026): el montaje de la SD (con sus reintentos
+     * y cortes de corriente) y la reparacion de viajes son de lo mas largo del
+     * arranque: cuerda al TWDT antes de seguir. */
+    esp_task_wdt_reset();
 
-    /* Auto-save de logs a SD 30 s tras boot (con rotacion FIFO 20 archivos).
-     * Stack 12 KB: fprintf bucle + opendir/readdir + bubble sort + unlink.
-     *
-     * NO SE CREA AQUI (auditoria del 25-nov-2026, H-30): va con prioridad 3 y la
-     * tarea principal de IDF a prioridad 1, asi que adelanta al arranque y
-     * exportaba el coredump ANTES de que exista el reloj (settimeofday esta unas
-     * lineas mas abajo). El fichero salia como crash_*_19700101 y con mtime de
-     * 1980 (FatFs clampa), o sea el mas viejo: la rotacion FIFO lo borraba el
-     * primero. Se crea al final de init_sd_rtc_frigo(), con la hora ya puesta. */
-    /* (La tarea de auto-save de logs se crea al final de init_sd_rtc_frigo(),
-     * con el reloj ya puesto: ver H-30 de la auditoria del 25-nov-2026.) */
+    /* EL AUTO-SAVE DE LOGS NO SE CREA AQUI (auditoria del 25-nov-2026, H-30;
+     * recolocado en la del 29-nov-2026, A1-05). La tarea va con prioridad 3 y
+     * la tarea principal de IDF a 1, asi que adelanta al arranque: creada aqui
+     * exportaba el coredump ANTES de que existiera el reloj (settimeofday esta
+     * unas lineas mas abajo) -- carpeta 19700101 y mtime 1980 (FatFs clampa),
+     * o sea el mas viejo: la rotacion FIFO lo borraba el primero, justo en el
+     * arranque en el que el coredump importa. Se crea al final de
+     * init_sd_rtc_frigo(), con la hora ya puesta. */
 
     /* Para capturar pantallas: carrusel a demanda (Settings) o los endpoints
      * HTTP /capturas y /captura?n=<i> sobre el AP del P4. El antiguo auto-tour
@@ -755,6 +777,7 @@ static void init_sd_rtc_frigo(void)
 
     /* Refresco inmediato del label de la hora — sin esperar al timer de 30s */
     ui_refresh_clock();
+    esp_task_wdt_reset();   /* A1-01: RTC (I2C) + restauracion de hora, hechos */
 
     /* GPS: despues del RTC y de la TZ a proposito. En cuanto tenga posicion
      * pone el reloj en hora, y para escribir el RTC en hora LOCAL necesita la
@@ -790,6 +813,16 @@ static void init_sd_rtc_frigo(void)
             lvgl_port_unlock();
         }
     }
+
+    /* EL AUTO-SAVE DE LOGS SE CREA AQUI, AL FINAL (auditoria del 25-nov-2026,
+     * H-30; recolocado en la del 29-nov-2026, A1-05): arriba se decia que ya
+     * estaba puesto el reloj y era falso -- el settimeofday esta unas lineas
+     * mas arriba, asi que ahora si es verdad. Con prioridad 3 la tarea
+     * adelanta a la principal (1) y exporta el coredump al arrancar: con la
+     * hora ya puesta sale en su carpeta de verdad, no como crash_*_19700101
+     * (mtime 1980, el primero que la rotacion FIFO borra). */
+    if (xTaskCreate(log_autosave_task, "logsave", 12288, NULL, 3, NULL) != pdPASS)
+        ESP_LOGE(TAG, "no he podido crear la tarea de auto-save de logs");
 
     /* Crear el mutex de dashboard_state antes de arrancar httpd/BLE/sim,
      * que son los que acceden al estado concurrentemente. */
@@ -829,8 +862,19 @@ static void radio_version_task(void *arg)
 static void init_network(void)
 {
     /* --- WiFi + config server --- */
-    wifi_ap_init();
-    config_server_start();
+    /* SE RESPETA EL ESP_FAIL DE wifi_ap_init (A7-04, auditoria del 29-nov-2026):
+     * el fail-closed corta el AP cuando sale ABIERTO (o no se puede comprobar)
+     * y devuelve ESP_FAIL; arrancar aqui el HTTP+DNS igual servia el portal
+     * sobre ese AP con las credenciales Basic en claro. El portal queda parado
+     * y el aviso queda en el log (en wifi_ap_init). */
+    esp_err_t werr = wifi_ap_init();
+    if (werr == ESP_OK) {
+        config_server_start();
+    } else {
+        ESP_LOGW(TAG, "wifi_ap_init fallo (%s): NO arranco el portal HTTP+DNS "
+                      "(no se sirve sobre un AP sin garantias)",
+                 esp_err_to_name(werr));
+    }
     /* Actualizar SSID real del AP en el UI */
     if (s_ui) ui_update_wifi_ssid(s_ui);
 
@@ -841,8 +885,14 @@ static void init_network(void)
      * sentidos; sin esto solo puede mirar su tabla de concesiones DHCP. */
     udp_latido_start();
 
-    /* Que quede en el log que firmware lleva la radio (util para soporte). */
-    xTaskCreate(radio_version_task, "radio_ver", 3072, NULL, 3, NULL);
+    /* Que quede en el log que firmware lleva la radio (util para soporte).
+     * EL RETORNO SE COMPRUEBA (A1-07, auditoria del 29-nov-2026; mismo criterio
+     * que H-48 en udp_tx.c): si la tarea no se crea, la version de la radio no
+     * sale por ningun lado y no quedaba ni una linea que lo dijera. */
+    if (xTaskCreate(radio_version_task, "radio_ver", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no he podido crear la tarea de version de la radio (C6): "
+                      "su firmware no quedara en el log");
+    }
 }
 
 /* Historicos (bateria/energia/viaje/solar) + alertas + NE185. */
@@ -1060,6 +1110,17 @@ static void mark_boot_successful(void)
 /* ── app_main ────────────────────────────────────────────────── */
 void app_main(void)
 {
+    /* EL ARRANQUE, VIGILADO (A1-01, auditoria del 29-nov-2026): el Task WDT de
+     * IDF solo llevaba las dos tareas idle y el monitor SW (watchdog.c) mira
+     * los heartbeats de las demas tareas -- este arranque no lo vigilaba nadie:
+     * un init que se colgara dejaba la placa encendida y muda para siempre.
+     * Patron de la cabina (main_app.c): la tarea principal se suscribe al TWDT
+     * desde el principio y se le da cuerda en las esperas largas de abajo; al
+     * terminar app_main la tarea muere y el TWDT la desuscribe solo. (Falta el
+     * retoque complementario en watchdog.c -- anotar el arranque para el
+     * monitor SW -- que hace otro agente.) */
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+
     /* EL CERROJO DEL BUS SD, ANTES QUE NADA (auditoria del 27-oct-2026, B13).
      * Lo usan el datalogger, el historico de bateria, los logs, el portal entero
      * y la propia camara. Se creaba dentro de init_camera_and_solar_feed(), que
@@ -1075,18 +1136,27 @@ void app_main(void)
      * Si esto falla, se reinicia. */
     if (!init_boot_diagnostics()) {
         ESP_LOGE(TAG, "diagnostico de arranque fallido: reinicio en vez de quedarme mudo");
+        esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(500));
         esp_restart();
     }
     init_nvs_wifi_pass_watchdog();
+    esp_task_wdt_reset();   /* A1-01: NVS + clave del AP + watchdog_init */
     init_display_ui();
+    esp_task_wdt_reset();   /* A1-01: panel DSI + LVGL + splash */
     init_sd_rtc_frigo();
+    esp_task_wdt_reset();   /* A1-01: SD + RTC + hora + frigo */
     init_network();
+    esp_task_wdt_reset();   /* A1-01: radio C6 + AP + portal + UDP */
     init_telemetry();
+    esp_task_wdt_reset();   /* A1-01: historicos + limpieza + alertas */
     init_audio_ble();
+    esp_task_wdt_reset();   /* A1-01: codec + BLE Victron */
     init_periodic_timers();
     finish_boot_splash();
+    esp_task_wdt_reset();   /* A1-01: timers + cierre del splash */
     init_camera_and_solar_feed();
+    esp_task_wdt_reset();   /* A1-01: camara (init + deteccion del sensor) */
 
         /* Ya hay reloj (venga del RTC o del respaldo en NVS): apuntar la fecha de
      * este arranque. Si el arranque fue para reprogramar (cable, OTA o boton),

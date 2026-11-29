@@ -380,7 +380,12 @@ err:
 
 static esp_err_t bsp_touch_new(void)
 {
-    ESP_RETURN_ON_ERROR(bsp_i2c_init(), TAG, "i2c_init for touch");
+    /* EL BUS I2C YA NO SE CREA AQUI (auditoria del 29-nov-2026, H-47 resto):
+     * bsp_i2c_init() iba al principio de esta funcion, o sea que el bus entero
+     * (RTC, audio, camara) dependia del camino del tactil: si el display o el
+     * tactil fallaban, se perdia el bus de paso. Lo inicializa main.c junto al
+     * display (init_display_ui), antes de llamar a bsp_display_start_with_
+     * config(), con su mismo esp_restart si falla. Aqui solo se usa el handle. */
 
     const esp_lcd_touch_config_t tp_cfg = {
         .x_max        = BSP_LCD_H_RES,
