@@ -72,6 +72,13 @@ static void ruta_cerrar(const char *carpeta);
  * viaje anterior puede acabar en la carpeta del nuevo. */
 static void ruta_olvidar_sin_cerrojo(void);
 
+/* Relojes de cadencia del tick de telemetria (A3-07, auditoria del 29-nov-2026).
+ * Viven aqui y no dentro de tick_viaje_cb() porque op_inicio() los pone a cero
+ * al abrir viaje: si no, la primera fila de telemetria del viaje nuevo podia
+ * tardar 5 min y la de contadores 60, porque seguian con las marcas del viaje
+ * anterior. A cero, el primer tick del viaje nuevo escribe las tres. */
+static int64_t ultima_tel, ultimo_cont, ultima_ruta;
+
 /* Las dos viven mas abajo (la primera, con las utilidades de nombres; la
  * segunda, con el cierre del viaje) pero se usan ya en la reparacion de
  * arranque y en las comprobaciones de dueno. */
@@ -947,15 +954,16 @@ static void responde_con_hueco(httpd_req_t *req, const char *texto)
  * podía anotar (y la pantalla de la cabina sólo dice "la P4 no puede escribir",
  * que es un síntoma, no un diagnóstico). Se mide y se dice.
  *
- * CUÁNDO SE MIDE (corrección del 27-oct-2026, X7): al arrancar, en
- * viaje_reparar_al_arrancar(). El comentario decía que también en el tick de
- * telemetría y tras cada 507, y no había ninguna de las dos llamadas: el dato
- * que enseñaba Ajustes -> About era el del arranque. Se deja como está (medir
- * desde la tarea de LVGL sería meter I/O de tarjeta en el hilo de la pantalla,
- * que es justo lo que la auditoría pide quitar de la galería) y se corrige el
- * texto. La variable s_sd_medido_us se ha quitado: se escribía y no la leía
- * nadie. `esp_vfs_fat_info` lee la FAT: va con el cerrojo de la SD, como todo
- * lo que la toca. */
+ * CUÁNDO SE MIDE (correccion del 27-oct-2026, X7, y A3-03 del 29-nov-2026): al
+ * arrancar, en viaje_reparar_al_arrancar(), y en el tick de telemetria SOLO
+ * cuando toca telemetria (cada 5 min, con viaje abierto): la llamada vive en
+ * la rama toca_tel de tick_viaje_cb(). Hubo una version que la media en CADA
+ * tick (30 s) con un comentario que decia 5 min; se movio a la rama toca_tel.
+ * No se mide desde la tarea de LVGL: seria meter I/O de tarjeta en el hilo de
+ * la pantalla, que es justo lo que la auditoria pide quitar de la galeria. La
+ * variable s_sd_medido_us se ha quitado: se escribia y no la leia nadie.
+ * `esp_vfs_fat_info` lee la FAT: va con el cerrojo de la SD, como todo lo que
+ * la toca. */
 static uint64_t s_sd_libre   = UINT64_MAX;   /* UINT64_MAX = no se ha podido medir */
 static uint64_t s_sd_total   = 0;
 
@@ -1195,8 +1203,16 @@ static void fecha_de_dias(uint32_t dias, char *out, size_t n)
 {
     time_t t = (time_t)dias * 86400;
     struct tm tm_u;
-    gmtime_r(&t, &tm_u);
-    strftime(out, n, "%Y-%m-%d", &tm_u);
+    if (gmtime_r(&t, &tm_u) && strftime(out, n, "%Y-%m-%d", &tm_u) != 0) return;
+    /* fecha_dias ABSURDO (A3-04, auditoria del 29-nov-2026): con >= ~2,9e6 dias
+     * (un POST a mano) strftime() devuelve 0 y deja 'out' sin tocar, y el nombre
+     * de carpeta salia con basura de pila sin NUL (reproducido: "[11761191-01U]").
+     * Se usa la fecha de la P4, o 1970-01-01 si su reloj tampoco vale. */
+    time_t ahora_p4 = time(NULL);
+    struct tm tm_p4;
+    if (ahora_p4 > 1000000000L && localtime_r(&ahora_p4, &tm_p4) &&
+        strftime(out, n, "%Y-%m-%d", &tm_p4) != 0) return;
+    snprintf(out, n, "1970-01-01");
 }
 
 /* El destino llega ya filtrado por la 3.5", pero eso es la palabra de OTRO
@@ -2088,12 +2104,28 @@ static esp_err_t op_inicio(httpd_req_t *req, const cJSON *j, uint32_t id)
     snprintf(carpeta, sizeof(carpeta), VIAJES_DIR "/%s_%s", fecha, destino);
 
     /* El destino apuntado de un cambio era del viaje ANTERIOR: se borra para no
-     * renombrar este con el nombre del de antes. */
+     * renombrar este con el nombre del de antes.
+     *
+     * Y EL RETORNO SE MIRA (A3-08, auditoria del 29-nov-2026): con la NVS llena
+     * (en IDF 5.5 nvs_commit() es casi un no-op, el set es el que escribe) esto
+     * seguia con 200 y el viaje nuevo heredaba el destino del anterior: el fin
+     * sin destino lo aplicaba a esta carpeta. Se trata como fallo de NVS, igual
+     * que el resto del inicio. */
     nvs_handle_t hd;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &hd) == ESP_OK) {
-        nvs_set_str(hd, NVS_DESTINO, "");
-        nvs_commit(hd);
+    esp_err_t ed = nvs_open(NVS_NS, NVS_READWRITE, &hd);
+    if (ed == ESP_OK) {
+        ed = nvs_apunta(ed, nvs_set_str(hd, NVS_DESTINO, ""));
+        ed = nvs_apunta(ed, nvs_commit(hd));
         nvs_close(hd);
+    }
+    if (ed != ESP_OK) {
+        ESP_LOGE(TAG, "la NVS no acepta borrar el destino del viaje anterior "
+                      "(%s): el viaje %s no se abre",
+                 esp_err_to_name(ed), destino);
+        anota_fallo_nvs();
+        httpd_resp_set_status(req, "507 Insufficient Storage");
+        responde_sin_sitio_nvs(req, "no se ha podido preparar la NVS para el viaje");
+        return ESP_OK;
     }
 
     if (!camera_sd_bus_lock(3000)) {
@@ -2143,7 +2175,15 @@ static esp_err_t op_inicio(httpd_req_t *req, const cJSON *j, uint32_t id)
      * del viaje anterior dentro del de hoy, con sus coordenadas y sus km.
      * Y solo si el viaje se ha abierto de verdad ("hay"): si la carpeta no se
      * pudo crear, esa ruta sigue siendo de un viaje que no se toca. */
-    if (hay) ruta_olvidar_sin_cerrojo();
+    if (hay) {
+        ruta_olvidar_sin_cerrojo();
+        /* LOS RELOJES DE CADENCIA DEL TICK, A CERO (A3-07, auditoria del
+         * 29-nov-2026): sin esto, la primera fila de telemetria del viaje nuevo
+         * podia tardar 5 min y la de contadores 60 -- los relojes seguian con
+         * las marcas del viaje anterior. A cero, el primer tick (30 s como
+         * mucho) escribe las tres. */
+        ultima_tel = ultimo_cont = ultima_ruta = 0;
+    }
     camera_sd_bus_unlock();
 
     if (!hay) {
@@ -3483,24 +3523,30 @@ static esp_err_t op_fin(httpd_req_t *req, const cJSON *j, uint32_t id)
  * de atras y levantarse del asiento del conductor para pulsar un boton no es
  * una opcion. */
 /* Borra un arbol de ficheros/carpetas (profundidad acotada). Devuelve cuantos
- * fallos hubo. La SD se borra con opendir/readdir + remove/rmdir porque un
- * 'remove' no borra una carpeta con contenido. */
-static int borrar_arbol(const char *ruta, int nivel)
+ * fallos hubo y, aparte, cuantos fueron FICHEROS y cuantos CARPETAS (A8-08,
+ * auditoria del 29-nov-2026): el motivo del 500 tiene que decir QUE quedo, no
+ * adivinar "(tarjeta ocupada?)". La SD se borra con opendir/readdir +
+ * remove/rmdir porque un 'remove' no borra una carpeta con contenido. */
+static int borrar_arbol(const char *ruta, int nivel, int *f_fich, int *f_dir)
 {
-    if (nivel > 4) return 1;
+    if (nivel > 4) { if (f_dir) (*f_dir)++; return 1; }
     DIR *d = opendir(ruta);
-    if (!d) return (remove(ruta) == 0) ? 0 : 1;        /* era un fichero */
+    if (!d) {
+        if (remove(ruta) == 0) return 0;        /* era un fichero */
+        if (f_fich) (*f_fich)++;                /* un fichero que no se pudo borrar */
+        return 1;
+    }
     int fallos = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.') continue;
         char hijo[RUTA_MAX + 192];
         int n = snprintf(hijo, sizeof(hijo), "%s/%s", ruta, e->d_name);
-        if (n < 0 || n >= (int)sizeof(hijo)) { fallos++; continue; }
-        fallos += borrar_arbol(hijo, nivel + 1);
+        if (n < 0 || n >= (int)sizeof(hijo)) { fallos++; if (f_dir) (*f_dir)++; continue; }
+        fallos += borrar_arbol(hijo, nivel + 1, f_fich, f_dir);
     }
     closedir(d);
-    if (rmdir(ruta) != 0) fallos++;
+    if (rmdir(ruta) != 0) { fallos++; if (f_dir) (*f_dir)++; }
     return fallos;
 }
 
@@ -3578,11 +3624,26 @@ int viaje_borrar_carpeta(const char *nombre, char *motivo, size_t n)
         ESP_LOGW(TAG, "borrar '%s': la NVS lo cree abierto pero tiene resumen.txt "
                       "(cerrado); lo borro", nombre);
     }
-    const int fallos = borrar_arbol(ruta, 0);
+    int f_fich = 0, f_dir = 0;
+    const int fallos = borrar_arbol(ruta, 0, &f_fich, &f_dir);
     camera_sd_bus_unlock();
     if (fallos) {
-        ESP_LOGW(TAG, "borrar viaje '%s': %d fallo(s)", nombre, fallos);
-        snprintf(motivo, n, "no se pudo borrar todo (tarjeta ocupada?)");
+        ESP_LOGW(TAG, "borrar viaje '%s': %d fallo(s) (%d ficheros, %d carpetas)",
+                 nombre, fallos, f_fich, f_dir);
+        /* A8-08 (auditoria del 29-nov-2026): se dice QUE quedo y se pide
+         * reintentar, en vez de adivinar "(tarjeta ocupada?)" -- que era
+         * desinformar: podia ser una SD de solo lectura, un fichero abierto...
+         * Reintentar es lo correcto: borrar_arbol es idempotente y lo que ya se
+         * borro no se intenta dos veces. */
+        if (f_fich && f_dir)
+            snprintf(motivo, n, "no se pudo borrar todo (%d ficheros, %d carpetas): "
+                               "reintenta para terminar", f_fich, f_dir);
+        else if (f_fich)
+            snprintf(motivo, n, "no se pudo borrar todo (%d ficheros): reintenta "
+                               "para terminar", f_fich);
+        else
+            snprintf(motivo, n, "no se pudo borrar todo (%d carpetas): reintenta "
+                               "para terminar", f_dir);
         return 500;
     }
     /* Y SI ERA EL ABIERTO, SE OLVIDA EN LA NVS (08-nov-2026): sin esto, la NVS
@@ -3699,7 +3760,15 @@ static esp_err_t op_descartar(httpd_req_t *req, const cJSON *j, uint32_t id)
         return ESP_OK;
     }
 
-    diario(carpeta, "descartado", "");
+    /* A3-09 (auditoria del 29-nov-2026): el retorno de diario() no se miraba y
+     * con la tarjeta llena la linea "descartado" se perdia sin aviso. La
+     * carpeta se aparta igual (rename() no necesita sitio libre), pero se
+     * cuenta como fallo de escritura y se dice en el log. */
+    if (!diario(carpeta, "descartado", "")) {
+        ESP_LOGW(TAG, "no he podido apuntar 'descartado' en %s (tarjeta llena?): "
+                      "la carpeta se aparta sin esa linea", carpeta);
+        anota_fallo_escritura();
+    }
     int r = rename(carpeta, destino);
 
     if (r != 0) {
@@ -4064,16 +4133,38 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
              * sin tocar NVS_T_APLIC ni el anillo de ids, la cabina lo borra de su
              * diario y al cerrar comprobar_completo() ve aplicados < esperados y
              * marca el viaje INCOMPLETO culpando a la cola o a un reinicio. Era
-             * falso: la repetida la tiro la propia P4. */
-            const cJSON *jid_rep = jd ? cJSON_GetObjectItem(jd, "id") : NULL;
-            const uint32_t idrep = (jid_rep && cJSON_IsNumber(jid_rep) &&
-                                    jid_rep->valuedouble > 0)
-                                   ? (uint32_t)jid_rep->valuedouble : 0;
+             * falso: la repetida la tiro la propia P4.
+             *
+             * EL ID ES EL DEL EVENTO, EL DE LA CABECERA (A3-01, auditoria del
+             * 29-nov-2026): el arreglo de H-20 lo leia de 'datos.id', clave que
+             * la cabina NUNCA manda (los datos de parada son motivo/inicio/fin/
+             * minutos), asi que entraba con id 0: el anillo y el contador no
+             * subian y comprobar_completo() seguia marcando INCOMPLETO con un
+             * diagnostico falso. Ahora se usa el parametro 'id' de op_registro y
+             * se incrementa NVS_T_APLIC en el MISMO commit, comprobando los
+             * retornos (mismo patron que el camino normal): si la NVS no acepta,
+             * 507 para que el satelite reintente -- nunca un 200 con el contador
+             * sin subir. */
             nvs_handle_t hrep;
-            if (nvs_open(NVS_NS, NVS_READWRITE, &hrep) == ESP_OK) {
-                if (idrep) (void)id_anota_en(hrep, idrep);
-                nvs_commit(hrep);
+            esp_err_t rep_err = nvs_open(NVS_NS, NVS_READWRITE, &hrep);
+            if (rep_err == ESP_OK) {
+                rep_err = id_anota_en(hrep, id);
+                uint32_t n_aplic = 0;
+                nvs_get_u32(hrep, NVS_T_APLIC, &n_aplic);
+                rep_err = nvs_apunta(rep_err,
+                                     nvs_set_u32(hrep, NVS_T_APLIC, n_aplic + 1));
+                rep_err = nvs_apunta(rep_err, nvs_commit(hrep));
                 nvs_close(hrep);
+            }
+            if (rep_err != ESP_OK) {
+                ESP_LOGE(TAG, "parada repetida: la NVS no acepta el id/contador "
+                              "(%s): contesto 507 para que la cabina reintente",
+                         esp_err_to_name(rep_err));
+                anota_fallo_nvs();
+                httpd_resp_set_status(req, "507 Insufficient Storage");
+                responde_sin_sitio_nvs(req, "parada repetida: no se ha podido "
+                                            "guardar en la NVS");
+                return ESP_OK;
             }
             responde_con_hueco(req, "parada repetida: ya apuntada");
             return ESP_OK;
@@ -4287,8 +4378,16 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
      * que el dueno reporto. */
     /* El sitio es un EXTRA: si falla se avisa y el apunte sigue su camino (el
      * dinero manda). Ver el comentario de punto_con_posicion. */
-    if (!punto_con_posicion(carpeta, cuando, tipo, jd, marca_pun, t, aprox))
+    /* Si la marca de puntos.csv no se pudo tomar, la chincheta NO se escribe
+     * (A3-02, auditoria del 29-nov-2026): no se podria deshacer en el 507 de la
+     * NVS y el reintento la duplicaria (esas filas no llevan id). Mismo criterio
+     * que el bloque de arriba con eventos.csv y <tipo>s.csv. */
+    if (marca_pun < 0) {
+        ESP_LOGW(TAG, "no puedo comprobar el estado de puntos.csv: el apunte '%s' "
+                      "se guarda sin sitio", tipo);
+    } else if (!punto_con_posicion(carpeta, cuando, tipo, jd, marca_pun, t, aprox)) {
         ESP_LOGW(TAG, "el apunte '%s' no ha podido apuntar su sitio (puntos.csv)", tipo);
+    }
     if (!escrito) {
         /* Tambien aqui importa si se pudo deshacer (16-oct-2026): ver el
          * comentario largo del 507 de mas abajo. La fila a medias que se quede
@@ -4392,6 +4491,10 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
          * nadie mas de lo que ya se bloquea en la escritura.) */
         bool deshecho_ev   = marca_deshacer(ruta_ev, marca_ev);
         bool deshecho_tipo = marca_deshacer(ruta_tipo, marca_tipo);
+        /* Y LA CHINCHETA TAMBIEN (A3-02, auditoria del 29-nov-2026): H-17 solo
+         * la deshacia en el 507 de escritura, no en este de la NVS, asi que el
+         * reintento duplicaba la fila de puntos.csv (no lleva id). */
+        bool deshecho_pun  = (marca_pun < 0) || marca_deshacer(ruta_pun, marca_pun);
         camera_sd_bus_unlock();
         /* SI NO SE HA PODIDO DESHACER, EL REINTENTO DUPLICA (16-oct-2026).
          *
@@ -4403,12 +4506,13 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
          * repostajes. Como no se puede arreglar desde aqui, se dice en el log
          * con el nombre del fichero, que es lo unico que permite encontrarlo
          * despues al mirar el viaje. */
-        if (!deshecho_ev || !deshecho_tipo) {
+        if (!deshecho_ev || !deshecho_tipo || !deshecho_pun) {
             ESP_LOGE(TAG, "OJO: no he podido deshacer la fila de '%s' (%s=%d, "
-                          "%s=%d). El reintento la volvera a escribir: si el "
-                          "viaje sale con un apunte de mas, es este (mira %s y %s)",
+                          "%s=%d, %s=%d). El reintento la volvera a escribir: si el "
+                          "viaje sale con un apunte de mas, es este (mira %s, %s y %s)",
                      tipo, ruta_ev, (int)deshecho_ev, ruta_tipo,
-                     (int)deshecho_tipo, ruta_ev, ruta_tipo);
+                     (int)deshecho_tipo, ruta_pun, (int)deshecho_pun,
+                     ruta_ev, ruta_tipo, ruta_pun);
         }
         anota_fallo_nvs();
         httpd_resp_set_status(req, "507 Insufficient Storage");
@@ -4978,14 +5082,10 @@ void viaje_pedir_volcado(int motivo)
 static void tick_viaje_cb(void *arg)
 {
     (void)arg;
-    /* EL HUECO DE LA TARJETA SE MIDE AQUI (correccion del 14-oct-2026, lo cazo la
-     * revision adversarial): lo puse dentro de escribir_resumen(), que NO es el
-     * tick sino el cierre -- y alli el cerrojo de la SD YA esta tomado, asi que
-     * sd_hueco_medir() se autobloqueaba 1,5 s y no medía NUNCA, con un retardo de
-     * regalo en cada cierre. Aqui no hay cerrojo tomado y esto si es cada 5 min.
-     * Va ANTES del "sin viaje abierto" a proposito: la tarjeta se llena tambien
-     * con el vehiculo parado (la vigilancia), que es justo cuando no hay viaje. */
-    sd_hueco_medir();
+    /* EL HUECO DE LA TARJETA SE MIDE MAS ABAJO, SOLO CUANDO TOCA TELEMETRIA
+     * (A3-03, auditoria del 29-nov-2026): aqui se media en CADA tick (30 s, el
+     * paso de la ruta) pese a que los comentarios decian 5 min. Se movio a la
+     * rama toca_tel, donde de verdad es cada 5 min. */
 
     char carpeta[CARPETA_MAX];
     if (!viaje_abierto(carpeta, sizeof(carpeta))) {
@@ -5041,13 +5141,22 @@ static void tick_viaje_cb(void *arg)
     struct tm tm_l;
     localtime_r(&now, &tm_l);
 
-    static int64_t ultima_tel = 0, ultimo_cont = 0, ultima_ruta = 0;
+    /* Los relojes de cadencia viven a nivel de fichero: op_inicio() los pone a
+     * cero al abrir viaje (A3-07, auditoria del 29-nov-2026). */
     int64_t ahora_us = esp_timer_get_time();
 
     bool toca_tel  = (ultima_tel  == 0) || (ahora_us - ultima_tel  >= (int64_t)TELEMETRIA_MIN * 60 * 1000000LL);
     bool toca_cont = (ultimo_cont == 0) || (ahora_us - ultimo_cont >= (int64_t)CONTADORES_MIN * 60 * 1000000LL);
     bool toca_ruta = (ultima_ruta == 0) || (ahora_us - ultima_ruta >= (int64_t)RUTA_SEG * 1000000LL);
     if (!toca_tel && !toca_cont && !toca_ruta) return;
+
+    /* EL HUECO DE LA TARJETA SE MIDE CUANDO TOCA TELEMETRIA, cada 5 min (A3-03,
+     * auditoria del 29-nov-2026): antes se media en cada tick (30 s). Va ANTES
+     * del cerrojo a proposito: sd_hueco_medir() lo toma el solo (dentro de
+     * escribir_resumen(), con el cerrojo ya tomado, se autobloqueaba 1,5 s).
+     * Solo con viaje abierto: sin viaje, el valor que enseña Ajustes es el del
+     * arranque (ver el comentario de sd_hueco_medir). */
+    if (toca_tel) sd_hueco_medir();
 
     if (!camera_sd_bus_lock(3000)) return;   /* ya se apuntara al siguiente */
     /* La carpeta se vuelve a leer YA CON EL CERROJO (auditoria del 13-oct-2026):
@@ -5802,9 +5911,12 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
         ".desc{border-color:#555;opacity:.7}"
         ".e{font-size:13px;color:#aaa}</style>"
         "<h1>Viajes guardados</h1>");
-    /* Resultado de la papelera: se vuelve aqui con ?borrado=si o ?error=no. */
+    /* Resultado de la papelera: se vuelve aqui con ?borrado=si o ?error=no (y,
+     * desde A8-04, ?error=no&motivo=<url-encoded> con el motivo REAL). */
     {
-        char q[64] = {0};
+        /* 384 en vez de 64 (A8-04, auditoria del 29-nov-2026): el motivo
+         * url-encoded viaja en la query y con 64 bytes llegaba cortado. */
+        char q[384] = {0};
         if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
             char v[16] = {0};
             if (httpd_query_key_value(q, "borrado", v, sizeof(v)) == ESP_OK &&
@@ -5812,10 +5924,27 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
                 httpd_resp_sendstr_chunk(req,
                     "<p style='color:#66BB6A'>Viaje borrado de la tarjeta.</p>");
             else if (httpd_query_key_value(q, "error", v, sizeof(v)) == ESP_OK &&
-                     !strcmp(v, "no"))
+                     !strcmp(v, "no")) {
+                /* EL MOTIVO REAL, NO UN TEXTO FIJO (A8-04, auditoria del
+                 * 29-nov-2026): siempre se enseñaba "el viaje en curso no se
+                 * puede: cierralo antes" aunque el motivo real fuera 404, 503 o
+                 * 500 (el motivo solo viajaba en el cuerpo del POST, que el
+                 * navegador no muestra). La papelera lo manda ahora en la query
+                 * del 302, url-encoded y acotado; se decodifica, se escapa y se
+                 * enseña ESE. Sin el parametro (papelera antigua) se cae al
+                 * texto generico de siempre. */
+                char mv[128] = {0};
+                char mh[sizeof(mv) * 6 + 1];
+                if (httpd_query_key_value(q, "motivo", mv, sizeof(mv)) != ESP_OK ||
+                    !mv[0])
+                    snprintf(mv, sizeof(mv),
+                             "el viaje en curso no se puede: cierralo antes");
+                html_escape(mv, mh, sizeof(mh));
                 httpd_resp_sendstr_chunk(req,
-                    "<p style='color:#FFA726'>No se ha podido borrar (el viaje en "
-                    "curso no se puede: cierralo antes).</p>");
+                    "<p style='color:#FFA726'>No se ha podido borrar: ");
+                httpd_resp_sendstr_chunk(req, mh);
+                httpd_resp_sendstr_chunk(req, "</p>");
+            }
             else if (httpd_query_key_value(q, "cerrado", v, sizeof(v)) == ESP_OK &&
                      !strcmp(v, "si"))
                 httpd_resp_sendstr_chunk(req,

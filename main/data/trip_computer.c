@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "esp_log.h"
+#include "esp_timer.h"   /* esp_timer_get_time: reloj monotono para la cadencia */
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -328,12 +329,18 @@ void trip_computer_on_gps(bool fix, uint8_t satelites, double lat, double lon,
      * unico guardado periodico estaba dentro de on_battery (cada 5 min), asi que
      * SIN SHUNT los km y las horas de conduccion que acumula el GPS vivian solo en
      * RAM: un corte se los llevaba enteros (el resumen los lee de RAM). Se guarda
-     * con el mismo ritmo de 5 min, salga la muestra de donde salga. */
-    static time_t s_last_save_gps = 0;
+     * con el mismo ritmo de 5 min, salga la muestra de donde salga.
+     *
+     * LA CADENCIA USA EL RELOJ MONOTONO (A3-05, auditoria del 29-nov-2026), no
+     * time(NULL): un salto ATRAS de 1 h en el reloj de pared (lo corrige el GPS)
+     * dejaba los contadores solo en RAM hasta 65 min y un corte se llevaba hasta
+     * 1 h (contrato: <= 5 min). esp_timer_get_time() no salta nunca. */
+    static int64_t s_last_save_gps = 0;
+    const int64_t ahora_us = esp_timer_get_time();
     bool guardar = false;
-    if (now - s_last_save_gps >= 300) {
+    if (s_last_save_gps == 0 || ahora_us - s_last_save_gps >= (int64_t)300 * 1000000LL) {
         guardar = true;
-        s_last_save_gps = now;
+        s_last_save_gps = ahora_us;
     }
     xSemaphoreGive(s_mtx);
     if (guardar) trip_guardar_ya();
@@ -351,13 +358,18 @@ void trip_computer_init(void)
             /* CON LOS DOS CERROJOS (auditoria del 25-nov-2026, H-50): write_nvs va
              * por trip_guardar_ya(), que toma s_mtx y s_nvs_mtx justo para que dos
              * escrituras no se pisen; aqui se llamaba a pelo, y con reset_epoch==0
-             * (NVS recien borrada) puede coincidir con una muestra del BMV. */
-            if (s_mtx) xSemaphoreTake(s_mtx, portMAX_DELAY);
+             * (NVS recien borrada) puede coincidir con una muestra del BMV.
+             *
+             * ORDEN FIJO s_nvs_mtx ANTES QUE s_mtx (A3-06, auditoria del
+             * 29-nov-2026): se tomaban al reves que trip_guardar_ya() y el resto
+             * del fichero, y eso es un ABBA -- deadlock demostrado con el arnes
+             * /tmp/audit_p4/abba.c. */
             if (s_nvs_mtx) xSemaphoreTake(s_nvs_mtx, portMAX_DELAY);
+            if (s_mtx) xSemaphoreTake(s_mtx, portMAX_DELAY);
             trip_snap_t snap = trip_snapshot_locked();
             write_nvs(&snap);
-            if (s_nvs_mtx) xSemaphoreGive(s_nvs_mtx);
             if (s_mtx) xSemaphoreGive(s_mtx);
+            if (s_nvs_mtx) xSemaphoreGive(s_nvs_mtx);
         }
     }
     ESP_LOGI(TAG, "Trip: reset=%lld, Wh +%.1f -%.1f, Ah +%.2f -%.2f, secs=%lld, "
@@ -409,11 +421,14 @@ void trip_computer_on_battery(int32_t i_milli, uint16_t v_centi)
                 s.ah_discharged += -charge_ah;
             }
             s.seconds_running += (int64_t)dt_s;
-            /* Persistencia cada 5 min para no degradar la flash (NVS) */
-            static time_t s_last_save = 0;
-            if (now - s_last_save >= 300) {
+            /* Persistencia cada 5 min para no degradar la flash (NVS). La
+             * cadencia usa el reloj MONOTONO (A3-05, auditoria del 29-nov-2026),
+             * no time(NULL): ver el comentario gemelo en trip_computer_on_gps(). */
+            static int64_t s_last_save = 0;
+            const int64_t ahora_us = esp_timer_get_time();
+            if (s_last_save == 0 || ahora_us - s_last_save >= (int64_t)300 * 1000000LL) {
                 do_save = true;
-                s_last_save = now;
+                s_last_save = ahora_us;
             }
         }
     }
