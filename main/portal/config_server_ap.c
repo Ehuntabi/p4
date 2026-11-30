@@ -141,6 +141,17 @@ static void ap_off_timer_arm(void);   /* fwd: la usa el auto-off antes de defini
  * frigo si se queda sin refresco 3 s -- ver el comentario de abajo). */
 static volatile int s_clientes_asociados = 0;
 
+/* Cuantos dispositivos hay asociados al AP AHORA (30-nov-2026, para el icono
+ * del Wi-Fi: "el simbolo no lo indica"). Sale del contador de eventos de
+ * arriba, NO de esp_wifi_ap_get_sta_list() (RPC al C6): el icono lo pinta la
+ * tarea de LVGL cada 500 ms y ahi no se puede meter un RPC. Es una lectura de
+ * RAM; el display la capa a 9. */
+int config_server_ap_clientes(void)
+{
+    int n = s_clientes_asociados;
+    return n > 0 ? n : 0;
+}
+
 /* ── Ciclo de vida del portal/AP: UNA cola, UNA tarea ───────────────────────
  *
  * Arrancar y parar el portal se pedia antes desde tres contextos distintos (la

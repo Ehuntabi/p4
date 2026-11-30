@@ -160,6 +160,7 @@ static void volume_icon_timer_cb(lv_timer_t *t)
         static int last_en = -1;
         static int last_portal = -1;
         static int last_cliente = -1;
+        static int last_asoc = -1;
         if (s_wifi_enabled_cache < 0) {
             nvs_handle_t h;
             uint8_t en = 1;
@@ -174,11 +175,19 @@ static void volume_icon_timer_cb(lv_timer_t *t)
          * es seguro sondearlo cada tick. El portal puede apagarse solo (auto-off),
          * por eso el color se refresca segun su estado real, no solo al arrancar.
          * portal_hay_cliente() tambien es una resta de dos enteros (23-nov-2026),
-         * nada que toque la flash. */
+         * nada que toque la flash.
+         *
+         * Y los CLIENTES ASOCIADOS (30-nov-2026, el dueno: "el simbolo del wifi
+         * no lo indica") salen del contador que ya mantienen los eventos del AP
+         * (el mismo del auto-apagado): tambien es una lectura de RAM, cero
+         * riesgo de tocar el driver en la tarea de LVGL. */
         int portal = cached_en ? (config_server_is_running() ? 1 : 0) : 0;
         const int cliente = (portal && portal_hay_cliente()) ? 1 : 0;
-        if (cached_en != last_en || portal != last_portal || cliente != last_cliente) {
-            /* CUATRO ESTADOS (23-nov-2026, el dueno: "que se vea cuando alguien
+        int asociados = cached_en ? config_server_ap_clientes() : 0;
+        if (asociados > 9) asociados = 9;      /* el hueco es de un digito */
+        if (cached_en != last_en || portal != last_portal || cliente != last_cliente ||
+            asociados != last_asoc) {
+            /* CUATRO COLORES (23-nov-2026, el dueno: "que se vea cuando alguien
              * esta conectado al portal, azul por ejemplo"):
              *
              *   gris    - Wi-Fi apagado.
@@ -189,23 +198,39 @@ static void volume_icon_timer_cb(lv_timer_t *t)
              *
              * El azul era antes el de "portal parado"; ese estado pasa a naranja
              * porque es un aviso (la red va pero no se puede entrar) y el azul
-             * es el que pedia el dueno para "hay alguien". */
+             * es el que pedia el dueno para "hay alguien".
+             *
+             * Y EL NUMERO (30-nov-2026): cuando hay dispositivos asociados al
+             * AP se enseña al lado del icono ("N"); sin nadie, solo el icono.
+             * El color sigue mandando sobre el portal: un PC asociado y callado
+             * pinta verde con un "1" (que es la verdad: esta en la red, no esta
+             * mirando el portal). */
             uint32_t color = !cached_en ? 0x666666
                            : !portal    ? 0xFF9800
                            : cliente    ? 0x4FC3F7
                                         : 0x00C851;
             lv_obj_set_style_text_color(ui->lbl_wifi, lv_color_hex(color), 0);
+            if (asociados > 0) {
+                char txt[16];
+                snprintf(txt, sizeof txt, "%s %d", LV_SYMBOL_WIFI, asociados);
+                lv_label_set_text(ui->lbl_wifi, txt);
+                lv_obj_set_size(ui->lbl_wifi, 68, 38);   /* cabe el digito */
+            } else {
+                lv_label_set_text(ui->lbl_wifi, LV_SYMBOL_WIFI);
+                lv_obj_set_size(ui->lbl_wifi, 44, 38);   /* el de siempre */
+            }
             /* Una linea por cambio: es la unica forma de comprobar desde el
              * log que el icono va con la realidad (la pantalla esta detras). */
-            ESP_LOGI("ui", "wifi: %s (portal=%d, cliente=%d)",
+            ESP_LOGI("ui", "wifi: %s (portal=%d, cliente=%d, asociados=%d)",
                      !cached_en ? "gris (apagado)"
                    : !portal    ? "naranja (portal parado)"
                    : cliente    ? "AZUL (alguien dentro)"
                                 : "verde (libre)",
-                     portal, cliente);
+                     portal, cliente, asociados);
             last_en = cached_en;
             last_portal = portal;
             last_cliente = cliente;
+            last_asoc = asociados;
         }
     }
 }

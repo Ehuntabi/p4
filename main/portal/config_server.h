@@ -13,6 +13,10 @@ void config_server_ensure_ap_password(void);
 // Initialize & start Wi-Fi Soft-AP for configuration portal
 esp_err_t wifi_ap_init(void);
 
+// Cuantos dispositivos hay asociados al Soft-AP ahora mismo (0 si esta parado).
+// Es una lectura de RAM (contador de eventos), segura desde la tarea de LVGL.
+int config_server_ap_clientes(void);
+
 // Mount SPIFFS and start HTTP config server
 esp_err_t config_server_start(void);
 
