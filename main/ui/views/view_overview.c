@@ -1,4 +1,5 @@
 #include "view_overview.h"
+#include "ui/widgets/ui_modal.h"
 #include "ui/widgets/ui_card.h"
 #include "data/energy_today.h"
 #include "fonts/fonts_es.h"
@@ -172,13 +173,19 @@ static const char *ov_state_help(uint8_t s)
     }
 }
 
-/* Cierra (async) el modal de info; la vista va como user_data. */
+static ui_overview_view_t *s_info_modal_ov = NULL;
+
+/* Cierra (async) el modal de info. El 'ov' va en un static porque el boton
+ * comparte callback con el clic en el fondo (y en el boton el user_data
+ * distingue OK/Cancelar, ver ui_modal.h); hay un solo modal y de una vista. */
 static void ov_info_modal_close_cb(lv_event_t *e)
 {
-    ui_overview_view_t *ov = (ui_overview_view_t *)lv_event_get_user_data(e);
+    (void)e;
+    ui_overview_view_t *ov = s_info_modal_ov;
     if (!ov || !ov->info_modal) return;
     lv_obj_del_async(ov->info_modal);
     ov->info_modal = NULL;
+    s_info_modal_ov = NULL;
 }
 
 /* Aviso a pantalla completa explicando en cristiano el estado actual. */
@@ -187,52 +194,26 @@ static void ov_show_state_info(ui_overview_view_t *ov, uint8_t state)
     if (!ov) return;
     /* Si ya habia uno abierto, fuera: asi no se apilan */
     if (ov->info_modal) { lv_obj_del(ov->info_modal); ov->info_modal = NULL; }
-    lv_obj_t *modal = lv_obj_create(lv_layer_top());
-    ov->info_modal = modal;
-    lv_obj_set_size(modal, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(modal, UI_COLOR_BG, 0);
-    lv_obj_set_style_bg_opa(modal, LV_OPA_70, 0);
-    lv_obj_set_style_border_width(modal, 0, 0);
-    lv_obj_set_style_radius(modal, 0, 0);
-    lv_obj_set_style_pad_all(modal, 0, 0);
-    lv_obj_clear_flag(modal, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(modal, ov_info_modal_close_cb, LV_EVENT_CLICKED, ov);
 
-    lv_obj_t *dlg = lv_obj_create(modal);
-    lv_obj_set_size(dlg, 600, 280);
-    lv_obj_center(dlg);
-    lv_obj_set_style_bg_color(dlg, UI_COLOR_CARD, 0);
-    lv_obj_set_style_bg_opa(dlg, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(dlg, ov_state_color(state), 0);
-    lv_obj_set_style_border_width(dlg, 3, 0);
-    lv_obj_set_style_radius(dlg, 16, 0);
-    lv_obj_set_style_pad_all(dlg, 24, 0);
-    lv_obj_set_layout(dlg, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(dlg, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(dlg, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *title = lv_label_create(dlg);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_28_es, 0);
-    lv_obj_set_style_text_color(title, ov_state_color(state), 0);
-    lv_label_set_text(title, ov_state_name(state));
-
-    lv_obj_t *msg = lv_label_create(dlg);
-    lv_obj_set_style_text_font(msg, &lv_font_montserrat_20_es, 0);
-    lv_obj_set_style_text_color(msg, lv_color_white(), 0);
-    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(msg, lv_pct(100));
-    lv_obj_set_style_text_align(msg, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(msg, ov_state_help(state));
-
-    lv_obj_t *btn = lv_btn_create(dlg);
-    lv_obj_set_style_bg_color(btn, ov_state_color(state), 0);
-    lv_obj_add_event_cb(btn, ov_info_modal_close_cb, LV_EVENT_CLICKED, ov);
-    lv_obj_t *btn_lbl = lv_label_create(btn);
-    lv_obj_set_style_text_font(btn_lbl, &lv_font_montserrat_20_es, 0);
-    lv_label_set_text(btn_lbl, "Entendido");
-    lv_obj_center(btn_lbl);
+    ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
+    cfg.title = ov_state_name(state);
+    cfg.msg = ov_state_help(state);
+    cfg.ok_txt = "Entendido";
+    cfg.on_btn = ov_info_modal_close_cb;
+    cfg.border_w = 3;               /* el aviso de estado lleva el color del estado */
+    cfg.color = ov_state_color(state);
+    cfg.btn_font = UI_FONT_TEXT;
+    cfg.btn_w = LV_SIZE_CONTENT;    /* boton al texto, como antes */
+    cfg.btn_h = LV_SIZE_CONTENT;
+    cfg.btn_radius = -1;
+    cfg.dlg_no_scroll = true;       /* como el modal de antes */
+    s_info_modal_ov = ov;
+    ov->info_modal = ui_modal_open(&cfg);
+    if (ov->info_modal) {
+        /* Clic en el fondo oscurecido: tambien cierra (como antes). */
+        lv_obj_add_event_cb(ov->info_modal, ov_info_modal_close_cb,
+                            LV_EVENT_CLICKED, NULL);
+    }
 }
 
 static void ov_solar_state_pill_cb(lv_event_t *e)
@@ -822,72 +803,11 @@ static lv_obj_t *camper_make_button(lv_obj_t *parent, const char *text,
     return btn;
 }
 
-ui_device_view_t *ui_overview_view_create(ui_state_t *ui, lv_obj_t *parent)
+/* ── Cards Victron de la fila de arriba (Solar, Bateria, DC/DC) ─────────────
+ * Extraidas de ui_overview_view_create el 01-dic-2026, sin cambiar una linea
+ * de lo que hacen: la vista tenia 731 lineas y no se podia leer. */
+static void ov_crea_cards_victron(ui_overview_view_t *ov, lv_obj_t *cards_row)
 {
-    /* Widgets nuevos: el cache de lo ultimo pintado no vale (O1). */
-    s_ov_last_s1 = 0xFE;
-    s_ov_last_r1 = 0xFE;
-    if (!ui || !parent) return NULL;
-    ui_overview_view_t *ov = calloc(1, sizeof(*ov));
-    if (!ov) return NULL;
-
-    ov->base.ui = ui;
-    ov->base.root = lv_obj_create(parent);
-    lv_obj_set_size(ov->base.root, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_opa(ov->base.root, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(ov->base.root, 0, 0);
-    lv_obj_set_style_pad_all(ov->base.root, 8, 0);
-    /* A TODO EL ANCHO Y ARRIBA DEL TODO (05-nov-2026). El margen real que sobraba
-     * venia del contenedor de pestanas (ver ui.c), no de aqui; ahora los
-     * laterales se quedan en 8 px y arriba/abajo en 4, que es lo justo para que
-     * las tarjetas no toquen el borde fisico. */
-    lv_obj_set_style_pad_hor(ov->base.root, 8, 0);
-    lv_obj_set_style_pad_top(ov->base.root, 4, 0);
-    lv_obj_set_style_pad_bottom(ov->base.root, 4, 0);
-    lv_obj_set_style_pad_gap(ov->base.root, 8, 0);
-    lv_obj_set_layout(ov->base.root, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(ov->base.root, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(ov->base.root, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(ov->base.root, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(ov->base.root, LV_OBJ_FLAG_HIDDEN);
-
-    /* ── Grid principal: columna con [fila de 3 cards] + [fila indicadores] ── */
-    lv_obj_t *grid = lv_obj_create(ov->base.root);
-    lv_obj_remove_style_all(grid);
-    lv_obj_set_width(grid, lv_pct(100));
-    lv_obj_set_flex_grow(grid, 3);
-    lv_obj_set_layout(grid, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(grid, 8, 0);
-    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
-
-    /* Fila superior: las 3 cards Victron (Solar, Bateria, DC/DC), sin tocar.
-     * cards_row=4 + ind_strip=1 -> las cards ocupan el 80% del alto (igual
-     * que antes, cuando cada columna era card 80% + indicador 20%). */
-    lv_obj_t *cards_row = lv_obj_create(grid);
-    lv_obj_remove_style_all(cards_row);
-    lv_obj_set_width(cards_row, lv_pct(100));
-    /* EL ALTO QUE TENIAN ANTES, FIJO (05-nov-2026, pedido del dueño: las tres de
-     * arriba con su tamaño de siempre y lo que se gane, para las dos de abajo).
-     * Antes de quitar el relleno de las pestanas la fila medía 298 px; con
-     * flex_grow(4) se repartia el alto ganado y crecia ella tambien. Ahora no
-     * crece: el hueco extra se lo queda la fila de abajo (camper y frigo).
-     * REDONDEADO A LA REJILLA (9-nov-2026): 298 no es multiplo de 4 y el CI lo
-     * rechaza; 296 deja los mismos 544 px con la fila de abajo (296+8+240), que
-     * es el alto que hay de verdad. Medido con /captura: las tarjetas de arriba
-     * se encogen 2 px (son pct(100) de la columna y reparten igual) y las dos de
-     * abajo ganan esos 2; nada se solapa ni se recorta. */
-    lv_obj_set_height(cards_row, 296);
-    lv_obj_set_layout(cards_row, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(cards_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(cards_row, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(cards_row, 8, 0);
-    lv_obj_clear_flag(cards_row, LV_OBJ_FLAG_SCROLLABLE);
-
     /* ── Columna izquierda: card Solar ── */
     lv_obj_t *col_left = lv_obj_create(cards_row);
     lv_obj_remove_style_all(col_left);
@@ -1105,17 +1025,17 @@ ui_device_view_t *ui_overview_view_create(ui_state_t *ui, lv_obj_t *parent)
     ov_card_make_tappable(ov->card_solar, ov->pill_solar_state);
     ov_card_make_tappable(ov->card_bat,   NULL);
     ov_card_make_tappable(ov->card_loads, ov->pill_dcdc_state);
+}
 
-    /* (230V movido a la fila de indicadores de abajo) */
-
-    /* (Indicadores y botones camper movidos a la card camper de abajo) */
-
-    /* ── Parte inferior: 2 cards ──────────────────────────────────────
-     * Izquierda: card "camper" (borde cian, ancho hasta ~Luz EXT) con
+/* ── Fila de abajo: la region camper (agua, aguas grises, 230V, botones) ──
+ * Devuelve la region para que la card del frigo (que va dentro) la reciba. */
+static lv_obj_t *ov_crea_region_inferior(ui_overview_view_t *ov)
+{
+    /* ── Fila inferior: la region de la izquierda (card camper) ──────────
+     * Card "camper" (borde cian, ancho hasta ~Luz EXT) con
      *   [fila indicadores: Agua limpia + Aguas grises + 230V] + [fila botones
-     *   Luz INT/Bomba/Luz EXT].
-     * Derecha: card frigo, mas alta (rellena el alto de la fila), mismo
-     *   ancho que su contenido. ─────────────────────────────────────── */
+     *   Luz INT/Bomba/Luz EXT]. La card del frigo (la de la derecha) la pone
+     *   ov_crea_card_frigo() sobre esta misma region. */
     lv_obj_t *bottom_region = lv_obj_create(ov->base.root);
     ov->camper_bottom = bottom_region;
     lv_obj_remove_style_all(bottom_region);
@@ -1349,183 +1269,261 @@ ui_device_view_t *ui_overview_view_create(ui_state_t *ui, lv_obj_t *parent)
                                        CAMPER_ICON_TAP);
     ov->btn_lout = camper_make_button(btn_col, "EXT", 'o', UI_COLOR_YELLOW,
                                        CAMPER_ICON_BULB);
+    return bottom_region;
+}
 
-    /* ── Card frigo (derecha, mas alta: rellena el alto de la fila;
-     *    ancho = su contenido, igual que antes). ── */
-    {
-        lv_obj_t *card_fridge = lv_obj_create(bottom_region);
-        lv_obj_remove_style_all(card_fridge);
-        /* ANCHO FIJO (06-nov-2026). Estaba a LV_SIZE_CONTENT y la tarjeta
-         * medía lo que midiera su contenido: al cambiar la cifra de la
-         * temperatura ("-9.5" es más estrecho que "-16.7") la tarjeta se
-         * hacía más ancha o más estrecha y EMPUJABA a la tarjeta Camper. Con
-         * 192 px fijos, la temperatura cambia dentro y las tarjetas no se
-         * mueven. */
-        lv_obj_set_width(card_fridge, 192);
-        lv_obj_set_height(card_fridge, lv_pct(100));
-        lv_obj_set_style_border_color(card_fridge, UI_COLOR_ICE, 0);
-        /* Mismo marco que el resto (el interior de esta tarjeta se revisa
-         * aparte): si no, al lado de la Camper cantaba la diferencia. */
-        ov_estilo_marco(card_fridge, UI_COLOR_ICE);
-        lv_obj_set_style_bg_opa(card_fridge, LV_OPA_COVER, 0);
-        lv_obj_set_style_pad_hor(card_fridge, 12, 0);
-        /* Arriba 12 y abajo 24 (abajo no 6: el aro del ventilador de 92 px quedaba
-         * pegado al borde inferior, visto el 22-sep). El grupo y el ventilador
-         * van en el MISMO flex centrado, asi que estos rellenos mueven a los dos:
-         * la pareja de valores esta elegida para que el grupo no se pegue al
-         * borde de arriba Y el ventilador no se salga por abajo (dos intentos
-         * fallidos el 6-oct-2026: con 40/16 el ventilador se salia, y con una
-         * columna de alto fijo tambien). Lo aprobado por el usuario es ESTO: si
-         * se toca, mirar la pantalla. */
-        lv_obj_set_style_pad_top(card_fridge, 12, 0);
-        lv_obj_set_style_pad_bottom(card_fridge, 24, 0);
-        lv_obj_set_style_pad_gap(card_fridge, 12, 0);
-        lv_obj_set_layout(card_fridge, LV_LAYOUT_FLEX);
-        /* Disposicion vertical: Congelador (icono+texto+temp) arriba y el
-         * ventilador debajo, ambos centrados. */
-        lv_obj_set_flex_flow(card_fridge, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(card_fridge, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_clear_flag(card_fridge, LV_OBJ_FLAG_SCROLLABLE);
+/* ── Card del frigo (columna derecha de la fila de abajo) ──────────────── */
+static void ov_crea_card_frigo(ui_overview_view_t *ov, lv_obj_t *bottom_region)
+{
+    lv_obj_t *card_fridge = lv_obj_create(bottom_region);
+    lv_obj_remove_style_all(card_fridge);
+    /* ANCHO FIJO (06-nov-2026). Estaba a LV_SIZE_CONTENT y la tarjeta
+     * medía lo que midiera su contenido: al cambiar la cifra de la
+     * temperatura ("-9.5" es más estrecho que "-16.7") la tarjeta se
+     * hacía más ancha o más estrecha y EMPUJABA a la tarjeta Camper. Con
+     * 192 px fijos, la temperatura cambia dentro y las tarjetas no se
+     * mueven. */
+    lv_obj_set_width(card_fridge, 192);
+    lv_obj_set_height(card_fridge, lv_pct(100));
+    lv_obj_set_style_border_color(card_fridge, UI_COLOR_ICE, 0);
+    /* Mismo marco que el resto (el interior de esta tarjeta se revisa
+     * aparte): si no, al lado de la Camper cantaba la diferencia. */
+    ov_estilo_marco(card_fridge, UI_COLOR_ICE);
+    lv_obj_set_style_bg_opa(card_fridge, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(card_fridge, 12, 0);
+    /* Arriba 12 y abajo 24 (abajo no 6: el aro del ventilador de 92 px quedaba
+     * pegado al borde inferior, visto el 22-sep). El grupo y el ventilador
+     * van en el MISMO flex centrado, asi que estos rellenos mueven a los dos:
+     * la pareja de valores esta elegida para que el grupo no se pegue al
+     * borde de arriba Y el ventilador no se salga por abajo (dos intentos
+     * fallidos el 6-oct-2026: con 40/16 el ventilador se salia, y con una
+     * columna de alto fijo tambien). Lo aprobado por el usuario es ESTO: si
+     * se toca, mirar la pantalla. */
+    lv_obj_set_style_pad_top(card_fridge, 12, 0);
+    lv_obj_set_style_pad_bottom(card_fridge, 24, 0);
+    lv_obj_set_style_pad_gap(card_fridge, 12, 0);
+    lv_obj_set_layout(card_fridge, LV_LAYOUT_FLEX);
+    /* Disposicion vertical: Congelador (icono+texto+temp) arriba y el
+     * ventilador debajo, ambos centrados. */
+    lv_obj_set_flex_flow(card_fridge, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card_fridge, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(card_fridge, LV_OBJ_FLAG_SCROLLABLE);
 
-        /* Icono del altavoz de la alarma del congelador. Se crea DESPUES del
-         * contenido (mas abajo, junto al resto de la card) para que quede por
-         * encima; aqui solo se reserva el sitio en el struct. */
+    /* Icono del altavoz de la alarma del congelador. Se crea DESPUES del
+     * contenido (mas abajo, junto al resto de la card) para que quede por
+     * encima; aqui solo se reserva el sitio en el struct. */
 
-        /* Congelador (arriba dentro de la card). El toque (silenciar alarma +
-         * abrir logs del frigo) se gestiona a nivel de card_fridge, para que
-         * responda en TODA la card, no solo aqui. */
-        lv_obj_t *col_freezer = lv_obj_create(card_fridge);
-        lv_obj_remove_style_all(col_freezer);
-        lv_obj_set_size(col_freezer, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_layout(col_freezer, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(col_freezer, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(col_freezer, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_gap(col_freezer, 4, 0);
+    /* Congelador (arriba dentro de la card). El toque (silenciar alarma +
+     * abrir logs del frigo) se gestiona a nivel de card_fridge, para que
+     * responda en TODA la card, no solo aqui. */
+    lv_obj_t *col_freezer = lv_obj_create(card_fridge);
+    lv_obj_remove_style_all(col_freezer);
+    lv_obj_set_size(col_freezer, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(col_freezer, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(col_freezer, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(col_freezer, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(col_freezer, 4, 0);
 
-        lv_obj_t *t_row = lv_obj_create(col_freezer);
-        lv_obj_remove_style_all(t_row);
-        lv_obj_set_size(t_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_layout(t_row, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(t_row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(t_row, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_gap(t_row, 4, 0);
+    lv_obj_t *t_row = lv_obj_create(col_freezer);
+    lv_obj_remove_style_all(t_row);
+    lv_obj_set_size(t_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(t_row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(t_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(t_row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(t_row, 4, 0);
 
-        /* Rótulo como los títulos de tarjeta: mayúsculas, gris y espaciado
-         * (06-nov-2026). El cian se queda en el termómetro y en el filo. */
-        lv_obj_t *t_lbl = lv_label_create(t_row);
-        /* SIN termómetro y el rótulo a 20 (06-nov-2026, pedido del dueño): al
-         * quitar el icono cabe. "CONGELADOR" a 20 mide 150 px y con 1 px de
-         * espaciado 159, que entra en los 164 libres al dejar el relleno
-         * lateral de la tarjeta en 12. */
-        lv_obj_set_style_text_font(t_lbl, UI_FONT_TEXT, 0);
-        lv_obj_set_style_text_color(t_lbl, UI_COLOR_TEXT, 0);   /* blanco */
-        lv_obj_set_style_text_letter_space(t_lbl, UI_LS_AJUSTE, 0);
-        lv_label_set_text(t_lbl, "CONGELADOR");
-        /* Valor + unidad en una fila: el numero va grande (46, solo digitos
-         * que esa fuente si tiene) y la unidad "C" en 28_es, que incluye el
-         * glifo grado (la 46 no lo lleva). Alineados por abajo. */
-        lv_obj_t *temp_row = lv_obj_create(col_freezer);
-        lv_obj_remove_style_all(temp_row);
-        lv_obj_set_size(temp_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_layout(temp_row, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(temp_row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(temp_row, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_gap(temp_row, 4, 0);
+    /* Rótulo como los títulos de tarjeta: mayúsculas, gris y espaciado
+     * (06-nov-2026). El cian se queda en el termómetro y en el filo. */
+    lv_obj_t *t_lbl = lv_label_create(t_row);
+    /* SIN termómetro y el rótulo a 20 (06-nov-2026, pedido del dueño): al
+     * quitar el icono cabe. "CONGELADOR" a 20 mide 150 px y con 1 px de
+     * espaciado 159, que entra en los 164 libres al dejar el relleno
+     * lateral de la tarjeta en 12. */
+    lv_obj_set_style_text_font(t_lbl, UI_FONT_TEXT, 0);
+    lv_obj_set_style_text_color(t_lbl, UI_COLOR_TEXT, 0);   /* blanco */
+    lv_obj_set_style_text_letter_space(t_lbl, UI_LS_AJUSTE, 0);
+    lv_label_set_text(t_lbl, "CONGELADOR");
+    /* Valor + unidad en una fila: el numero va grande (46, solo digitos
+     * que esa fuente si tiene) y la unidad "C" en 28_es, que incluye el
+     * glifo grado (la 46 no lo lleva). Alineados por abajo. */
+    lv_obj_t *temp_row = lv_obj_create(col_freezer);
+    lv_obj_remove_style_all(temp_row);
+    lv_obj_set_size(temp_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(temp_row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(temp_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(temp_row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(temp_row, 4, 0);
 
-        ov->lbl_freezer_temp = lv_label_create(temp_row);
-        lv_obj_set_style_text_font(ov->lbl_freezer_temp, UI_FONT_DISPLAY, 0);
-        lv_obj_set_style_text_color(ov->lbl_freezer_temp, UI_COLOR_TEXT, 0);
-        lv_label_set_text(ov->lbl_freezer_temp, " --");
+    ov->lbl_freezer_temp = lv_label_create(temp_row);
+    lv_obj_set_style_text_font(ov->lbl_freezer_temp, UI_FONT_DISPLAY, 0);
+    lv_obj_set_style_text_color(ov->lbl_freezer_temp, UI_COLOR_TEXT, 0);
+    lv_label_set_text(ov->lbl_freezer_temp, " --");
 
-        ov->lbl_freezer_unit = lv_label_create(temp_row);
-        lv_obj_set_style_text_font(ov->lbl_freezer_unit, UI_FONT_TEXT, 0);
-        lv_obj_set_style_text_color(ov->lbl_freezer_unit, UI_COLOR_TEXT_DIM, 0);
-        lv_obj_set_style_pad_bottom(ov->lbl_freezer_unit, 8, 0);   /* al ras de la cifra */
-        lv_label_set_text(ov->lbl_freezer_unit, "\xc2\xb0""C");
-        /* Pequeno margen inferior para que la unidad case con la base del
-         * numero grande en vez de pegarse al fondo del row. */
-        lv_obj_set_style_pad_bottom(ov->lbl_freezer_unit, 8, 0);
+    ov->lbl_freezer_unit = lv_label_create(temp_row);
+    lv_obj_set_style_text_font(ov->lbl_freezer_unit, UI_FONT_TEXT, 0);
+    lv_obj_set_style_text_color(ov->lbl_freezer_unit, UI_COLOR_TEXT_DIM, 0);
+    lv_obj_set_style_pad_bottom(ov->lbl_freezer_unit, 8, 0);   /* al ras de la cifra */
+    lv_label_set_text(ov->lbl_freezer_unit, "\xc2\xb0""C");
+    /* Pequeno margen inferior para que la unidad case con la base del
+     * numero grande en vez de pegarse al fondo del row. */
+    lv_obj_set_style_pad_bottom(ov->lbl_freezer_unit, 8, 0);
 
-        /* TENDENCIA (06-nov-2026): una flecha al lado de la cifra que dice si
-         * la temperatura del congelador está subiendo o bajando en el último
-         * cuarto de hora. Azul = enfriando (bien), naranja = subiendo (ojo).
-         * La flecha va DIBUJADA con líneas (un "∧" o un "∨"): los glifos de
-         * flecha de FontAwesome no están en la fuente _es y el fallback no los
-         * saca, así que se dibuja y siempre se ve. Sin tendencia no se
-         * enseña. */
-        ov->ln_freezer_trend = lv_line_create(temp_row);
-        lv_obj_set_size(ov->ln_freezer_trend, 14, 9);
-        lv_obj_set_style_line_width(ov->ln_freezer_trend, 2, 0);
-        lv_obj_set_style_line_rounded(ov->ln_freezer_trend, true, 0);
-        lv_obj_set_style_line_color(ov->ln_freezer_trend, UI_COLOR_TEXT_DIM, 0);
-        lv_obj_set_style_pad_bottom(ov->ln_freezer_trend, 12, 0);
-        lv_obj_add_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
+    /* TENDENCIA (06-nov-2026): una flecha al lado de la cifra que dice si
+     * la temperatura del congelador está subiendo o bajando en el último
+     * cuarto de hora. Azul = enfriando (bien), naranja = subiendo (ojo).
+     * La flecha va DIBUJADA con líneas (un "∧" o un "∨"): los glifos de
+     * flecha de FontAwesome no están en la fuente _es y el fallback no los
+     * saca, así que se dibuja y siempre se ve. Sin tendencia no se
+     * enseña. */
+    ov->ln_freezer_trend = lv_line_create(temp_row);
+    lv_obj_set_size(ov->ln_freezer_trend, 14, 9);
+    lv_obj_set_style_line_width(ov->ln_freezer_trend, 2, 0);
+    lv_obj_set_style_line_rounded(ov->ln_freezer_trend, true, 0);
+    lv_obj_set_style_line_color(ov->ln_freezer_trend, UI_COLOR_TEXT_DIM, 0);
+    lv_obj_set_style_pad_bottom(ov->ln_freezer_trend, 12, 0);
+    lv_obj_add_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
 
-        /* Ventilador (debajo dentro de la card): aro-gauge del PWM 0..100 %
-         * con el ventilador girando en el centro. El nivel (0 gris ->
-         * 50 naranja -> 100 rojo) lo lleva el aro; la aspa queda neutra. */
-        lv_obj_t *fan_wrap = lv_obj_create(card_fridge);
-        lv_obj_remove_style_all(fan_wrap);
-        /* Ventilador más grande (06-nov-2026, pedido del dueño): 92 -> 108. El
-         * hueco entre título/ventilador/temperatura baja de 16 a 12 para que
-         * todo siga entrando en el alto de la tarjeta. */
-        lv_obj_set_size(fan_wrap, 108, 108);
-        lv_obj_clear_flag(fan_wrap, LV_OBJ_FLAG_SCROLLABLE);
+    /* Ventilador (debajo dentro de la card): aro-gauge del PWM 0..100 %
+     * con el ventilador girando en el centro. El nivel (0 gris ->
+     * 50 naranja -> 100 rojo) lo lleva el aro; la aspa queda neutra. */
+    lv_obj_t *fan_wrap = lv_obj_create(card_fridge);
+    lv_obj_remove_style_all(fan_wrap);
+    /* Ventilador más grande (06-nov-2026, pedido del dueño): 92 -> 108. El
+     * hueco entre título/ventilador/temperatura baja de 16 a 12 para que
+     * todo siga entrando en el alto de la tarjeta. */
+    lv_obj_set_size(fan_wrap, 108, 108);
+    lv_obj_clear_flag(fan_wrap, LV_OBJ_FLAG_SCROLLABLE);
 
-        /* Aro: gauge de 270 grados abierto por abajo (hueco centrado en las
-         * 6 en punto), se llena en sentido horario desde abajo-izquierda. */
-        ov->arc_fan = lv_arc_create(fan_wrap);
-        lv_obj_set_size(ov->arc_fan, 108, 108);
-        lv_obj_center(ov->arc_fan);
-        lv_arc_set_bg_angles(ov->arc_fan, 135, 45);
-        lv_arc_set_range(ov->arc_fan, 0, 100);
-        lv_arc_set_value(ov->arc_fan, 0);
-        /* Es un medidor, no un control: sin knob y sin interaccion tactil. */
-        lv_obj_clear_flag(ov->arc_fan, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_style(ov->arc_fan, NULL, LV_PART_KNOB);
-        /* Aro más ancho (6 -> 9): se lee mejor el % de un vistazo. */
-        lv_obj_set_style_arc_width(ov->arc_fan, 9, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(ov->arc_fan, 9, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_color(ov->arc_fan, UI_COLOR_TEXT_DIM, LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(ov->arc_fan, LV_OPA_30, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(ov->arc_fan, UI_COLOR_TEXT_DIM, LV_PART_INDICATOR);
+    /* Aro: gauge de 270 grados abierto por abajo (hueco centrado en las
+     * 6 en punto), se llena en sentido horario desde abajo-izquierda. */
+    ov->arc_fan = lv_arc_create(fan_wrap);
+    lv_obj_set_size(ov->arc_fan, 108, 108);
+    lv_obj_center(ov->arc_fan);
+    lv_arc_set_bg_angles(ov->arc_fan, 135, 45);
+    lv_arc_set_range(ov->arc_fan, 0, 100);
+    lv_arc_set_value(ov->arc_fan, 0);
+    /* Es un medidor, no un control: sin knob y sin interaccion tactil. */
+    lv_obj_clear_flag(ov->arc_fan, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_style(ov->arc_fan, NULL, LV_PART_KNOB);
+    /* Aro más ancho (6 -> 9): se lee mejor el % de un vistazo. */
+    lv_obj_set_style_arc_width(ov->arc_fan, 9, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(ov->arc_fan, 9, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(ov->arc_fan, UI_COLOR_TEXT_DIM, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(ov->arc_fan, LV_OPA_30, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(ov->arc_fan, UI_COLOR_TEXT_DIM, LV_PART_INDICATOR);
 
-        /* Ventilador centrado sobre el aro; sigue girando (aspa neutra). */
-        ov->img_fan = lv_img_create(fan_wrap);
-        lv_img_set_src(ov->img_fan, &icon_fan);
-        lv_img_set_pivot(ov->img_fan, 40, 40);
-        /* La imagen mide 80 px: se escala para llenar el hueco del aro nuevo. */
-        lv_img_set_zoom(ov->img_fan, 268);
-        lv_obj_center(ov->img_fan);
-        lv_obj_set_style_img_recolor(ov->img_fan, UI_COLOR_TEXT_DIM, 0);
-        lv_obj_set_style_img_recolor_opa(ov->img_fan, LV_OPA_COVER, 0);
-        ov->fan_angle_deci = 0;
+    /* Ventilador centrado sobre el aro; sigue girando (aspa neutra). */
+    ov->img_fan = lv_img_create(fan_wrap);
+    lv_img_set_src(ov->img_fan, &icon_fan);
+    lv_img_set_pivot(ov->img_fan, 40, 40);
+    /* La imagen mide 80 px: se escala para llenar el hueco del aro nuevo. */
+    lv_img_set_zoom(ov->img_fan, 268);
+    lv_obj_center(ov->img_fan);
+    lv_obj_set_style_img_recolor(ov->img_fan, UI_COLOR_TEXT_DIM, 0);
+    lv_obj_set_style_img_recolor_opa(ov->img_fan, LV_OPA_COVER, 0);
+    ov->fan_angle_deci = 0;
 
-        /* INTERCAMBIO (06-nov-2026, pedido del dueño): el VENTILADOR arriba y
-         * la TEMPERATURA abajo, con el mismo tamaño y el mismo estilo. La
-         * temperatura cuelga de la tarjeta (no de la columna del título) para
-         * poder ponerla detrás del ventilador en el orden del flex. */
-        lv_obj_set_parent(temp_row, card_fridge);
-        lv_obj_move_to_index(temp_row, lv_obj_get_child_cnt(card_fridge) - 1);
+    /* INTERCAMBIO (06-nov-2026, pedido del dueño): el VENTILADOR arriba y
+     * la TEMPERATURA abajo, con el mismo tamaño y el mismo estilo. La
+     * temperatura cuelga de la tarjeta (no de la columna del título) para
+     * poder ponerla detrás del ventilador en el orden del flex. */
+    lv_obj_set_parent(temp_row, card_fridge);
+    lv_obj_move_to_index(temp_row, lv_obj_get_child_cnt(card_fridge) - 1);
 
-        /* Toda la card del frigo es un atajo a los logs (grafica Temperaturas):
-         * un toque en cualquier parte -congelador, ventilador o hueco- silencia
-         * la alarma del congelador y abre la pantalla. Como los contenedores
-         * hijos capturan el toque, se hace que burbujeen el evento hasta la card
-         * (mismo patron que Solar/Bateria/DC-DC). */
-        lv_obj_add_flag(card_fridge, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(card_fridge, alarm_mute_freezer_cb, LV_EVENT_CLICKED, ov);
-        ov_card_make_tappable(card_fridge, NULL);
+    /* Toda la card del frigo es un atajo a los logs (grafica Temperaturas):
+     * un toque en cualquier parte -congelador, ventilador o hueco- silencia
+     * la alarma del congelador y abre la pantalla. Como los contenedores
+     * hijos capturan el toque, se hace que burbujeen el evento hasta la card
+     * (mismo patron que Solar/Bateria/DC-DC). */
+    lv_obj_add_flag(card_fridge, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(card_fridge, alarm_mute_freezer_cb, LV_EVENT_CLICKED, ov);
+    ov_card_make_tappable(card_fridge, NULL);
 
-        /* Icono del altavoz, ahora que la card y su contenido existen (el
-         * ultimo hijo es el que queda por encima). */
-        ov->ic_mute_frigo = alarm_mute_icono_crear(card_fridge, ALARMA_CONGELADOR);
-        lv_obj_move_foreground(ov->ic_mute_frigo);
-    }
+    /* Icono del altavoz, ahora que la card y su contenido existen (el
+     * ultimo hijo es el que queda por encima). */
+    ov->ic_mute_frigo = alarm_mute_icono_crear(card_fridge, ALARMA_CONGELADOR);
+    lv_obj_move_foreground(ov->ic_mute_frigo);
+}
+
+ui_device_view_t *ui_overview_view_create(ui_state_t *ui, lv_obj_t *parent)
+{
+    /* Widgets nuevos: el cache de lo ultimo pintado no vale (O1). */
+    s_ov_last_s1 = 0xFE;
+    s_ov_last_r1 = 0xFE;
+    if (!ui || !parent) return NULL;
+    ui_overview_view_t *ov = calloc(1, sizeof(*ov));
+    if (!ov) return NULL;
+
+    ov->base.ui = ui;
+    ov->base.root = lv_obj_create(parent);
+    lv_obj_set_size(ov->base.root, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_opa(ov->base.root, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(ov->base.root, 0, 0);
+    lv_obj_set_style_pad_all(ov->base.root, 8, 0);
+    /* A TODO EL ANCHO Y ARRIBA DEL TODO (05-nov-2026). El margen real que sobraba
+     * venia del contenedor de pestanas (ver ui.c), no de aqui; ahora los
+     * laterales se quedan en 8 px y arriba/abajo en 4, que es lo justo para que
+     * las tarjetas no toquen el borde fisico. */
+    lv_obj_set_style_pad_hor(ov->base.root, 8, 0);
+    lv_obj_set_style_pad_top(ov->base.root, 4, 0);
+    lv_obj_set_style_pad_bottom(ov->base.root, 4, 0);
+    lv_obj_set_style_pad_gap(ov->base.root, 8, 0);
+    lv_obj_set_layout(ov->base.root, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(ov->base.root, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(ov->base.root, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(ov->base.root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(ov->base.root, LV_OBJ_FLAG_HIDDEN);
+
+    /* ── Grid principal: columna con [fila de 3 cards] + [fila indicadores] ── */
+    lv_obj_t *grid = lv_obj_create(ov->base.root);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_width(grid, lv_pct(100));
+    lv_obj_set_flex_grow(grid, 3);
+    lv_obj_set_layout(grid, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(grid, 8, 0);
+    lv_obj_clear_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Fila superior: las 3 cards Victron (Solar, Bateria, DC/DC), sin tocar.
+     * cards_row=4 + ind_strip=1 -> las cards ocupan el 80% del alto (igual
+     * que antes, cuando cada columna era card 80% + indicador 20%). */
+    lv_obj_t *cards_row = lv_obj_create(grid);
+    lv_obj_remove_style_all(cards_row);
+    lv_obj_set_width(cards_row, lv_pct(100));
+    /* EL ALTO QUE TENIAN ANTES, FIJO (05-nov-2026, pedido del dueño: las tres de
+     * arriba con su tamaño de siempre y lo que se gane, para las dos de abajo).
+     * Antes de quitar el relleno de las pestanas la fila medía 298 px; con
+     * flex_grow(4) se repartia el alto ganado y crecia ella tambien. Ahora no
+     * crece: el hueco extra se lo queda la fila de abajo (camper y frigo).
+     * REDONDEADO A LA REJILLA (9-nov-2026): 298 no es multiplo de 4 y el CI lo
+     * rechaza; 296 deja los mismos 544 px con la fila de abajo (296+8+240), que
+     * es el alto que hay de verdad. Medido con /captura: las tarjetas de arriba
+     * se encogen 2 px (son pct(100) de la columna y reparten igual) y las dos de
+     * abajo ganan esos 2; nada se solapa ni se recorta. */
+    lv_obj_set_height(cards_row, 296);
+    lv_obj_set_layout(cards_row, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(cards_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(cards_row, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(cards_row, 8, 0);
+    lv_obj_clear_flag(cards_row, LV_OBJ_FLAG_SCROLLABLE);
+
+    ov_crea_cards_victron(ov, cards_row);
+
+    /* (230V movido a la fila de indicadores de abajo) */
+
+    /* (Indicadores y botones camper movidos a la card camper de abajo) */
+
+    lv_obj_t *bottom_region = ov_crea_region_inferior(ov);
+
+    ov_crea_card_frigo(ov, bottom_region);
 
     /* Timer LVGL para refrescar los widgets camper aunque no llegue
      * dato Victron. Cada 500 ms re-renderiza la vista. */
@@ -2040,6 +2038,7 @@ static void overview_destroy(ui_device_view_t *view)
     /* El aviso de estado tampoco cuelga del root (va en lv_layer_top), asi que
      * hay que borrarlo expresamente: si no, se quedaria flotando encima. */
     if (ov->info_modal) { lv_obj_del(ov->info_modal); ov->info_modal = NULL; }
+    s_info_modal_ov = NULL;
     if (view->root) { lv_obj_del(view->root); view->root = NULL; }
     free(view);
 }

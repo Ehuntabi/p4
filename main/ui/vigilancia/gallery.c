@@ -1,4 +1,5 @@
 #include "gallery.h"
+#include "ui/widgets/ui_modal.h"
 #include "ui/widgets/ui_card.h"   /* paleta compartida (UI_COLOR_CARD) */
 #include "fonts/fonts_es.h"     /* tipografia unica de la app (Inter con acentos) */
 
@@ -587,77 +588,24 @@ static void gallery_delete_modal_btn_cb(lv_event_t *e)
     }
 }
 
-/* Dialogo de confirmacion, mismo estilo que el resto de la app (dialogo
- * oscuro sobre lv_layer_top, sin lv_msgbox: ver frigo_panel.c/
- * settings_victron_keys.c). Botones "Cancelar" / "Borrar". */
+/* Dialogo de confirmacion, con el chrome comun (ui_modal.h). Botones
+ * "Cancelar" / "Borrar"; el callback los distingue por user_data. */
 static void gallery_show_delete_confirm(const char *msg)
 {
     if (s_del_modal) return;
 
-    lv_obj_t *modal = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(modal, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(modal, UI_COLOR_BG, 0);
-    lv_obj_set_style_bg_opa(modal, LV_OPA_70, 0);
-    lv_obj_set_style_border_width(modal, 0, 0);
-    lv_obj_set_style_radius(modal, 0, 0);
-    lv_obj_set_style_pad_all(modal, 0, 0);
-    lv_obj_clear_flag(modal, LV_OBJ_FLAG_SCROLLABLE);
-    s_del_modal = modal;
-
-    lv_obj_t *dlg = lv_obj_create(modal);
-    lv_obj_set_size(dlg, 560, 240);
-    lv_obj_center(dlg);
-    lv_obj_set_style_bg_color(dlg, UI_COLOR_CARD, 0);
-    lv_obj_set_style_bg_opa(dlg, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(dlg, UI_COLOR_ORANGE, 0);
-    lv_obj_set_style_border_width(dlg, 2, 0);
-    lv_obj_set_style_radius(dlg, 16, 0);
-    lv_obj_set_style_pad_all(dlg, 24, 0);
-    lv_obj_set_layout(dlg, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(dlg, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    lv_obj_t *title = lv_label_create(dlg);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24_es, 0);
-    lv_obj_set_style_text_color(title, UI_COLOR_ORANGE, 0);
-    lv_label_set_text(title, LV_SYMBOL_WARNING "  ¿Borrar carpeta?");
-
-    lv_obj_t *m = lv_label_create(dlg);
-    lv_obj_set_style_text_font(m, &lv_font_montserrat_20_es, 0);
-    lv_obj_set_style_text_color(m, lv_color_white(), 0);
-    lv_label_set_long_mode(m, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(m, lv_pct(100));
-    lv_obj_set_style_text_align(m, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(m, msg);
-
-    lv_obj_t *row_btns = lv_obj_create(dlg);
-    lv_obj_remove_style_all(row_btns);
-    lv_obj_set_size(row_btns, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(row_btns, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(row_btns, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row_btns, LV_FLEX_ALIGN_SPACE_AROUND,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    lv_obj_t *btn_cancel = lv_btn_create(row_btns);
-    lv_obj_set_size(btn_cancel, 200, 56);
-    lv_obj_set_style_bg_color(btn_cancel, UI_COLOR_CARD_BORDER, 0);
-    lv_obj_set_style_radius(btn_cancel, 12, 0);
-    lv_obj_t *lc = lv_label_create(btn_cancel);
-    lv_label_set_text(lc, "Cancelar");
-    lv_obj_set_style_text_font(lc, &lv_font_montserrat_24_es, 0);
-    lv_obj_center(lc);
-    lv_obj_add_event_cb(btn_cancel, gallery_delete_modal_btn_cb, LV_EVENT_CLICKED, NULL);   /* NULL = cancelar */
-
-    lv_obj_t *btn_ok = lv_btn_create(row_btns);
-    lv_obj_set_size(btn_ok, 200, 56);
-    lv_obj_set_style_bg_color(btn_ok, UI_COLOR_ORANGE, 0);
-    lv_obj_set_style_radius(btn_ok, 12, 0);
-    lv_obj_t *lo = lv_label_create(btn_ok);
-    lv_label_set_text(lo, LV_SYMBOL_TRASH " Borrar");
-    lv_obj_set_style_text_font(lo, &lv_font_montserrat_24_es, 0);
-    lv_obj_center(lo);
-    lv_obj_add_event_cb(btn_ok, gallery_delete_modal_btn_cb, LV_EVENT_CLICKED, (void *)1);   /* no-NULL = borrar */
+    ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
+    cfg.title = LV_SYMBOL_WARNING "  ¿Borrar carpeta?";
+    cfg.msg = msg;
+    cfg.cancel_txt = "Cancelar";
+    cfg.ok_txt = LV_SYMBOL_TRASH " Borrar";
+    cfg.on_btn = gallery_delete_modal_btn_cb;
+    cfg.w = 560;                     /* esta confirmacion es mas pequeña */
+    cfg.h = 240;
+    cfg.title_font = UI_FONT_VALUE;
+    cfg.btn_w = 200;
+    cfg.btn_h = 56;
+    s_del_modal = ui_modal_open(&cfg);
 }
 
 static void gallery_delete_clicked_cb(lv_event_t *e)

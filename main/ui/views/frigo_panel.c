@@ -1,4 +1,5 @@
 #include "fonts/fonts_es.h"
+#include "ui/widgets/ui_modal.h"
 #include "ui/widgets/lv_font_thermometer.h"
 #include "ui/widgets/ui_card.h"   /* paleta compartida (UI_COLOR_CARD) */
 #include "ui.h"   /* ui_get_state(): el estado del salvapantallas */
@@ -535,53 +536,14 @@ static void mostrar_aviso_sondas(uint8_t flags)
         txt = "Una sonda del frigo ha dejado de responder.\n"
               "Revisa el cable o sustituyela.";
 
-    lv_obj_t *modal = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(modal, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(modal, UI_COLOR_BG, 0);
-    lv_obj_set_style_bg_opa(modal, LV_OPA_70, 0);
-    lv_obj_set_style_border_width(modal, 0, 0);
-    lv_obj_set_style_radius(modal, 0, 0);
-    lv_obj_set_style_pad_all(modal, 0, 0);
-    lv_obj_clear_flag(modal, LV_OBJ_FLAG_SCROLLABLE);
-    s_aviso_sondas_modal = modal;
-
-    lv_obj_t *dlg = lv_obj_create(modal);
-    lv_obj_set_size(dlg, 600, 280);
-    lv_obj_center(dlg);
-    lv_obj_set_style_bg_color(dlg, UI_COLOR_CARD, 0);
-    lv_obj_set_style_bg_opa(dlg, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(dlg, UI_COLOR_ORANGE, 0);  /* ambar: atencion */
-    lv_obj_set_style_border_width(dlg, 2, 0);
-    lv_obj_set_style_radius(dlg, 16, 0);
-    lv_obj_set_style_pad_all(dlg, 24, 0);
-    lv_obj_set_layout(dlg, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(dlg, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    lv_obj_t *title = lv_label_create(dlg);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_28_es, 0);
-    lv_obj_set_style_text_color(title, UI_COLOR_ORANGE, 0);
-    lv_label_set_text(title, LV_SYMBOL_WARNING "  Sondas del frigo");
-
-    lv_obj_t *msg = lv_label_create(dlg);
-    lv_obj_set_style_text_font(msg, &lv_font_montserrat_20_es, 0);
-    lv_obj_set_style_text_color(msg, lv_color_white(), 0);
-    lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(msg, lv_pct(100));
-    lv_obj_set_style_text_align(msg, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(msg, txt);
-
-    lv_obj_t *btn = lv_btn_create(dlg);
-    lv_obj_set_size(btn, 240, 60);
-    lv_obj_set_style_bg_color(btn, UI_COLOR_ORANGE, 0);
-    lv_obj_set_style_radius(btn, 12, 0);
-    lv_obj_t *lb = lv_label_create(btn);
-    lv_label_set_text(lb, "Entendido");
-    lv_obj_set_style_text_font(lb, &lv_font_montserrat_24_es, 0);
-    lv_obj_set_style_text_color(lb, UI_COLOR_BG, 0);
-    lv_obj_center(lb);
-    lv_obj_add_event_cb(btn, aviso_sondas_cerrar_cb, LV_EVENT_CLICKED, NULL);
+    ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
+    cfg.title = LV_SYMBOL_WARNING "  Sondas del frigo";
+    cfg.msg = txt;
+    cfg.ok_txt = "Entendido";
+    cfg.on_btn = aviso_sondas_cerrar_cb;
+    cfg.btn_w = 240;                 /* este aviso llevaba el boton mas ancho */
+    cfg.ok_text_dark = true;         /* texto oscuro sobre el ambar */
+    s_aviso_sondas_modal = ui_modal_open(&cfg);
 }
 
 /* ── Helper: crear fila de sensor ────────────────────────────── */
