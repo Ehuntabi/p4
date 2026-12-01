@@ -1,0 +1,19 @@
+--- a/src/device/esp_video_csi_format.c
++++ b/src/device/esp_video_csi_format.c
+@@ -507,12 +507,11 @@
+         in_out_format->isp_output_fmt = v4l2_to_isp_color(requested_fmt);
+ 
+         /* ISP output to CSI output */
+-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
+-        /* Old IDF version: use sensor format as CSI input */
+-        in_out_format->csi_input_fmt = v4l2_to_csi_color(sensor_v4l2_fmt);
+-#else
++        /* El ISP ya entrega el formato pedido: el CSI va en bypass.
++         * (En IDF<6.0 esto ponia el formato del SENSOR como entrada del CSI, y
++         * en P4 v1.x el puente CSI no soporta convertir RAW10->RGB565: STREAMON
++         * fallaba. La rama de IDF>=6.0 ya lo hacia bien.) */
+         in_out_format->csi_input_fmt = v4l2_to_csi_color(requested_fmt);
+-#endif
+         in_out_format->csi_output_fmt = v4l2_to_csi_color(requested_fmt);
+ 
+         ESP_LOGD(TAG, "Format supported: sensor->ISP(process)->CSI(passthrough)");

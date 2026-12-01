@@ -1,8 +1,15 @@
-# Parches al ESP-IDF
+# Parches a terceros (ESP-IDF y componentes gestionados)
 
-Aquí van los arreglos **de ESP-IDF** (no del proyecto) que hacen falta para
-publicar, con el motivo y las pruebas. `release.sh` los aplica solo, de forma
-idempotente, antes de compilar.
+Aquí van los arreglos **de terceros** que hacen falta para publicar, con el
+motivo y las pruebas. Hay dos familias, cada una con su aplicador idempotente,
+y las dos se llaman desde `release.sh`, `scripts/verificar_todo.sh`,
+`build_p4.sh` y el CI:
+
+- `patches/*.patch` — al **ESP-IDF instalado**
+  (`scripts/aplicar_parche_idf.sh`).
+- `patches/esp_video/*.patch` — al componente **esp_video** que el gestor baja
+  a `managed_components/` (`scripts/aplicar_parche_esp_video.sh`). No se puede
+  commitear ahí: `managed_components/` está en `.gitignore`.
 
 ## `idf-5.5.5-spi-null-memcpy.patch`
 
@@ -13,10 +20,11 @@ idempotente, antes de compilar.
 Toca 3 líneas de `components/esp_driver_spi` (`spi_master.c`, `spi_slave.c`,
 `spi_slave_hd.c`).
 
-**Por qué hace falta aquí:** el IDF fijado es **v5.5.5** (etiquetado el
-16-jul-2026), así que el arreglo es **posterior**. Entra en 5.5.6: **cuando se
-suba el IDF, este parche sobra y hay que borrarlo** (`release.sh` avisa y no
-hace nada si el IDF ya lo lleva).
+**Por qué hace falta aquí:** cuando se publicó, el IDF fijado era **v5.5.5**
+(etiquetado el 16-jul-2026), así que el arreglo era **posterior**. Desde el
+29-nov-2026 el IDF es **5.5.6**, que ya lo lleva: el parche se queda como red de
+seguridad (el aplicador lo detecta y no hace nada; si se volviera a un IDF
+viejo, se aplicaría).
 
 **Qué pasaba sin él (reproducido en la P4 el 22-sep-2026):** cuando se agota la
 RAM interna DMA-capaz —con tráfico Wi-Fi fuerte, p. ej. sacando las capturas por
@@ -67,14 +75,22 @@ a la 5.5.5:
   suelta el mutex de la plataforma si falla la reserva del semáforo o del PM lock
   (antes se quedaba cogido y el siguiente que lo pidiera se bloqueaba).
 
-**Por qué hace falta aquí:** el IDF fijado es **v5.5.5**, anterior a los dos
-arreglos. **Cuando se suba a 5.5.6 este parche sobra** (el aplicador lo detecta y
-lo salta).
+**Por qué hace falta aquí:** cuando se publicó, el IDF fijado era **v5.5.5**,
+anterior a los dos arreglos. Desde el 29-nov-2026 el IDF es **5.5.6**, que ya los
+lleva: el parche se queda como red de seguridad (el aplicador lo detecta y lo
+salta).
 
-**Por qué NO se sube el IDF a 5.5.6 (probado el 05-nov-2026):** el 5.5.6
-refactoriza el driver MIPI-CSI y `esp_video` activa la **conversión de formato en
-el puente CSI**. El driver nuevo la rechaza si la revisión del chip es menor que
-**v3.0**, y esta placa es **P4 rev v1.3**:
+**Comprobado en placa (05-nov-2026)** con la P4 rev v1.3 e **IDF 5.5.5**:
+compilado con el parche del JPEG, `GET /snapshot` responde **200** con un JPEG
+de 960×528 (~88 KB) y el mismo color medio que sin parche (227,38,25 frente a
+229,37,25: lo rojo es lo que tiene delante la cámara).
+
+## `esp-video-2.5.0-csi-input-fmt.patch` (componente gestionado)
+
+**Qué pasaba (P4 rev v1.3, IDF 5.5.6):** el 5.5.6 refactorizó el driver
+MIPI-CSI y `esp_video` 2.5.0 pedía la **conversión de formato en el puente CSI**
+en su rama de chips viejos. El driver nuevo la rechaza si la revisión del chip
+es menor que **v3.0**, y la P4 de pruebas es **rev v1.3**:
 
 ```
 E CSI: esp_cam_new_csi_ctlr(207): failed to configure format conversion
@@ -83,13 +99,29 @@ E camera: stream: STREAMON falla   -> /snapshot 503
 ```
 
 Es un fallo conocido y abierto en Espressif
-([issue #98](https://github.com/espressif/esp-video-components/issues/98)) y la
-respuesta del mantenedor confirma que la conversión necesita ese driver. En una
-placa v3.x funcionaría; en la v1.3 no hay forma. Probado también desactivando la
-macro `ESP_VIDEO_CSI_DEVICE_CONV_FORMAT` en `esp_video`: sigue fallando, porque
-el rechazo está en el driver del IDF.
+([issue #98](https://github.com/espressif/esp-video-components/issues/98)).
 
-**Comprobado en placa (05-nov-2026)** con la P4 rev v1.3: compilado con el
-parche, `GET /snapshot` responde **200** con un JPEG de 960×528 (~88 KB) y el
-mismo color medio que sin parche (227,38,25 frente a 229,37,25: lo rojo es lo que
-tiene delante la cámara).
+**Qué es el parche:** en `src/device/esp_video_csi_format.c`, rama de chips
+viejos (`#if ESP_IDF_VERSION < 6.0`), se ponía como entrada del CSI el formato
+del **sensor** (`sensor_v4l2_fmt`, RAW10) y como salida el pedido (RGB565). El
+ISP ya entrega el formato pedido, así que eso pide al puente CSI una conversión
+que no hace falta. El parche usa `requested_fmt` en las dos ramas (la de IDF
+≥ 6.0 ya lo hacía): ISP→CSI en passthrough. Desactivar la macro
+`ESP_VIDEO_CSI_DEVICE_CONV_FORMAT` no bastaba: el rechazo está en el driver del
+IDF, no en el componente.
+
+**Por qué no se arregla en el repo:** el fichero está en `esp_video`, un
+componente del registro que el gestor baja a `managed_components/` (ignorado por
+git). El parche vive en `patches/esp_video/` y lo aplica
+`scripts/aplicar_parche_esp_video.sh`; si el componente sube de versión y el
+parche ya no aplica, el script **falla** y el CI se pone en rojo (mejor eso que
+publicar un firmware con `/snapshot` 503).
+
+**Comprobado en placa (01-dic-2026), P4 de pruebas rev v1.3, IDF 5.5.6:** antes,
+`E CSI: ... failed to configure format conversion` y `STREAMON falla`; después,
+`GET /snapshot` **200** con JPEG de 960×528 (110-137 KB), **tres fotos
+seguidas**, sin reinicios ni recuperaciones del sensor. La foto de prueba sale
+azulada porque la habitación está iluminada con luz azul; el "1" blanco del
+casco sale **neutro (255,255,255)**, que es lo que descarta un balance de
+blancos roto. No se pudo probar en una placa v3.x (la del vehículo): el parche
+deja el camino ISP→CSI passthrough, el mismo que ya usa la rama de IDF ≥ 6.0.

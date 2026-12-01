@@ -184,6 +184,15 @@ fi
 # Unos minutos mas por publicacion, a cambio de que lo que se publica sea lo
 # que se cree que es.
 rm -rf build
+
+# ── 2c) parches a COMPONENTES GESTIONADOS (esp_video, idempotente) ──────────
+# managed_components/ esta en .gitignore, asi que un arreglo ahi se pierde en
+# cualquier arbol limpio (y el CI compilaria otra cosa). El parche de la camara
+# para P4 v1.x vive en patches/esp_video/ y este script lo aplica en todos los
+# caminos que compilan; si no aplica, ABORTA (mejor no publicar que publicar sin
+# camara). Ver patches/LEEME.md.
+"$PWD/scripts/aplicar_parche_esp_video.sh"
+
 idf.py build
 
 # ── 3b) la version de ESP-IDF que lleva DENTRO el binario == la que se usa ─────
