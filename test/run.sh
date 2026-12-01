@@ -18,6 +18,9 @@ echo "=== test de ENTRADA HOSTIL (lo que se teclea no es lo que se espera) ==="
 # en CI el workflow ya pasa IDF_PATH=/tmp/idf; en local lo busca solo en
 # ~/.espressif/esp-idf-5.5.
 bash test/entrada_hostil.sh
+echo "=== test de la ventana del modo nocturno (horas, sin placa) ==="
+gcc -std=gnu11 -Wall -Wextra -o /tmp/test_night_window test/test_night_window.c main/night_window.c
+/tmp/test_night_window
 echo "=== test de la validacion del firmware de las pantallas (OTA) ==="
 bash test/test_pantalla_fw.sh
 echo "=== test de la actividad del portal (quien cuenta como cliente) ==="

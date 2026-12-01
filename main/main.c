@@ -14,6 +14,7 @@
 #include "esp_hosted.h"   /* version del firmware de la radio (C6) */
 #include "esp_heap_caps.h"
 #include "ui.h"
+#include "night_window.h"
 #include "data/dashboard_state.h"
 #include "portal/config_server.h"
 #include "portal/config_server_viaje.h"
@@ -153,13 +154,9 @@ static void rtc_backup_timer_cb(void *arg)
 /* ── Modo nocturno: aplica brillo según hora local del RTC ─────── */
 extern ui_state_t *ui_get_state(void);
 
-static bool night_hour_in_window(int now_h, uint8_t start_h, uint8_t end_h)
-{
-    if (start_h == end_h) return false;
-    if (start_h < end_h)  return now_h >= start_h && now_h < end_h;
-    /* Cruza medianoche (p. ej. 22 → 7) */
-    return now_h >= start_h || now_h < end_h;
-}
+/* La ventana del modo nocturno vive en night_window.c: antes habia un helper
+ * aqui y otro en settings_panel.c, con semantica OPUESTA para inicio==fin
+ * (arreglado el 01-dic-2026). */
 
 /* Auto-brillo por luminosidad de la camara: APAGADO (23-ago-2026).
  *
@@ -213,17 +210,9 @@ static void night_mode_timer_cb(void *arg)
 
     /* ¿Estamos dentro de la franja nocturna? Se usa en dos ramas (reposo con
      * salvapantallas activo y reposo sin el), asi que se calcula una sola vez. */
-    bool night_win = false;
-    if (ui->night_mode.enabled) {
-        time_t now = time(NULL);
-        if (now >= 1000000000L) {
-            struct tm tm_local;
-            localtime_r(&now, &tm_local);
-            night_win = night_hour_in_window(tm_local.tm_hour,
-                                             ui->night_mode.start_h,
-                                             ui->night_mode.end_h);
-        }
-    }
+    const bool night_win = night_is_now(ui->night_mode.enabled,
+                                       ui->night_mode.start_h,
+                                       ui->night_mode.end_h);
 
     const char *motivo = "?";
     if (ausente_is_active()) {

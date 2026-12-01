@@ -4,6 +4,7 @@
 /* Paginas ya separadas en sus propios ficheros (troceo de settings_panel.c). */
 void create_display_settings_page(ui_state_t *ui, lv_obj_t *page_display);
 #include "ui.h"
+#include "night_window.h"
 #include "ui/widgets/ui_card.h"
 #include "ui/vigilancia/ausente_mode.h"
 #include "ui/vigilancia/gallery.h"
@@ -45,7 +46,6 @@ void create_display_settings_page(ui_state_t *ui, lv_obj_t *page_display);
 #include "ne185_vlog.h"   /* ne185_vlog_flush: tambien se vuelca al finalizar viaje */
 
 /* flush_all_before_restart: vive en settings_about.c (unico caller: reboot). */
-#include <time.h>
 
 // Forward declaration for view update function
 extern void ui_force_view_update(void);
@@ -106,31 +106,14 @@ static void screensaver_wake(ui_state_t *ui);
  * apagar de noche aunque el salvapantallas este off). */
 static void screensaver_sync_timer_state(ui_state_t *ui);
 
-/* Aplica inmediatamente el brillo correcto según hora actual + config. */
-static bool night_in_window(int h, uint8_t s, uint8_t e)
-{
-    /* Inicio==Fin se trata como 24h (siempre de noche), no como "nunca".
-     * Antes devolvia false sin avisar: activar el switch con Inicio==Fin
-     * (llegar ahi con los botones +/- es facil, dan la vuelta a 0..23) dejaba
-     * el modo nocturno completamente mudo, pareciendo roto. "Quiero que sea
-     * de noche siempre" es la lectura natural de esa igualdad para quien
-     * llega ahi. Detectado por el usuario el 09-sep-2026. */
-    if (s == e) return true;
-    if (s < e)  return h >= s && h < e;
-    return h >= s || h < e;     /* cruza medianoche */
-}
-
-/* True si el modo nocturno esta activo y estamos dentro de su franja horaria. */
+/* ¿Estamos en la franja nocturna? La regla vive en night_window.c (un solo
+ * sitio desde el 01-dic-2026; antes estaba duplicada con semantica opuesta). */
 static bool night_active_now(ui_state_t *ui)
 {
-    if (!ui || !ui->night_mode.enabled) return false;
-    time_t now = time(NULL);
-    if (now < 1000000000L) return false;      /* RTC aun sin hora valida */
-    struct tm tm_local;
-    localtime_r(&now, &tm_local);
-    return night_in_window(tm_local.tm_hour,
-                           ui->night_mode.start_h,
-                           ui->night_mode.end_h);
+    if (!ui) return false;
+    return night_is_now(ui->night_mode.enabled,
+                        ui->night_mode.start_h,
+                        ui->night_mode.end_h);
 }
 
 void apply_brightness_for_now(ui_state_t *ui)
