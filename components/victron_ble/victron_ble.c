@@ -419,6 +419,410 @@ static const char* get_device_type_name(uint8_t type)
 /*  GAP Event Handler                                                         */
 /* -------------------------------------------------------------------------- */
 
+static void ble_procesa_solar(const uint8_t *output, int encr_size, uint16_t product_id)
+{
+    /* Necesitamos al menos 12 bytes (output[0..11]). Sin esta guarda
+     * un payload corto se decodifica como ceros y publica V=0/SoC=0. */
+    if (encr_size < 12) {
+        ESP_LOGW(TAG, "Solar payload too short: %d", encr_size);
+        return;
+    }
+    const victron_record_solar_charger_t *r = (const victron_record_solar_charger_t *)output;
+
+    uint16_t load_raw = (uint16_t)output[10] | ((uint16_t)(output[11] & 0x01) << 8);
+    float load_current_A = (load_raw == 0x1FF) ? 0.0f : load_raw / 10.0f;
+
+    VDBG("=== SmartSolar Charger ===");
+    VDBG("Vbat=%.2fV Ibat=%.1fA PV=%uW Yield=%.2fkWh Load=%.1fA",
+         r->battery_voltage_centi / 100.0f,
+         r->battery_current_deci / 10.0f,
+         r->pv_power_w,
+         r->yield_today_centikwh / 100.0f,
+         load_current_A);
+    if (toca_resumen(&s_log_solar_tick)) {
+        ESP_LOGI(TAG, "solar: Vbat=%.2fV Ibat=%.1fA PV=%uW Yield=%.2fkWh",
+                 r->battery_voltage_centi / 100.0f,
+                 r->battery_current_deci / 10.0f,
+                 r->pv_power_w,
+                 r->yield_today_centikwh / 100.0f);
+    }
+
+    if (data_cb) {
+        victron_data_t parsed = {
+            .type = VICTRON_BLE_RECORD_SOLAR_CHARGER,
+            .product_id = product_id
+        };
+        parsed.record.solar.device_state = r->device_state;
+        parsed.record.solar.charger_error = r->charger_error;
+        /* Centinelas NA -> 0 (el UI los trata como "--"/sin dato). */
+        parsed.record.solar.battery_voltage_centi =
+            (r->battery_voltage_centi == (int16_t)0x7FFF) ? 0 : r->battery_voltage_centi;
+        parsed.record.solar.battery_current_deci =
+            (r->battery_current_deci == (int16_t)0x7FFF) ? 0 : r->battery_current_deci;
+        parsed.record.solar.yield_today_centikwh =
+            (r->yield_today_centikwh == 0xFFFF) ? 0 : r->yield_today_centikwh;
+        parsed.record.solar.pv_power_w =
+            (r->pv_power_w == 0xFFFF) ? 0 : r->pv_power_w;
+        parsed.record.solar.load_current_deci = load_raw;
+        data_cb(&parsed);
+    }
+}
+
+static void ble_procesa_bmv(const uint8_t *output, int encr_size, uint16_t product_id)
+{
+    /* Lee hasta b[14] (15 bytes); sin la guarda los bytes faltantes
+     * se interpretan como ceros y producen lecturas fabricadas. */
+    if (encr_size < 15) {
+        ESP_LOGW(TAG, "BMV payload too short: %d", encr_size);
+        return;
+    }
+    const uint8_t *b = output;
+
+    uint16_t ttg_raw     = b[0] | (b[1] << 8);
+    uint16_t voltage_raw = b[2] | (b[3] << 8);
+    uint16_t alarm_raw   = b[4] | (b[5] << 8);
+    uint16_t aux_raw     = b[6] | (b[7] << 8);
+
+    uint64_t tail = 0;
+    for (int i = 0; i < 7; i++)
+        tail |= ((uint64_t)b[8 + i]) << (8 * i);
+
+    uint8_t aux_input = tail & 0x03; tail >>= 2;
+    uint32_t current_raw  = tail & ((1u << 22) - 1u);
+    int32_t current_bits  = sign_extend(current_raw, 22); tail >>= 22;
+    uint32_t consumed_raw = tail & ((1u << 20) - 1u);
+    int32_t consumed_bits = sign_extend(consumed_raw, 20); tail >>= 20;
+    uint32_t soc_bits = tail & ((1u << 10) - 1u);
+
+    float current_A   = current_bits / 1000.0f;
+
+    /* El SoC de 10 bits tiene su PROPIO "no disponible" (0x3FF = 1023):
+     * el SmartShunt lo manda asi hasta que sincroniza con la bateria.
+     * Antes se dejaba pasar tal cual "para que lo gestionara la UI
+     * (>1000)", y ese 102.3 % falso se escapaba por cuatro sitios a la
+     * vez: la telemetria UDP (la cabina lo saturaba a 100 % en verde),
+     * la pantalla de dispositivos, el rele de excedente solar (que se
+     * activa con SoC alto) y las dos comprobaciones de umbral de
+     * ble_ingest/device_tracker, que miraban 0xFFFF -- imposible en un
+     * campo de 10 bits, o sea codigo muerto. Se traduce AQUI, en la
+     * frontera, al centinela que el resto del firmware ya usa (0xFFFF),
+     * y asi esas dos comprobaciones vuelven a vivir.
+     * Visto en el banco el 24-sep-2026: 2.619 tramas con SOC=102.3 %
+     * en una sola tanda de dos horas. */
+    const bool soc_sin_dato = (soc_bits >= NA_U10);
+    if (soc_sin_dato) soc_bits = VICTRON_SOC_NA;
+
+    /* ── ¿ES CREIBLE ESTE REGISTRO? (13-oct-2026) ──────────────────
+     *
+     * POR QUE HACE FALTA: el usuario vio un pico de 216 A en los logs
+     * de la app que "no es real" (la bateria es de 150 A). Y el AES-CTR
+     * NO TIENE CONTROL DE INTEGRIDAD: cualquier byte que se tuerza en
+     * el aire sale como otro byte en claro, con el registro igual de
+     * bien formado. Antes de descifrar solo se comprueba UN byte de la
+     * clave (encryptKeyMatch) y el tamano, asi que un anuncio corrupto
+     * se cuela y produce un numero perfectamente valido... y falso.
+     *
+     * LO QUE **NO** SE HACE: descartar por magnitud de corriente. Un
+     * corto de verdad da corriente alta y hay que verlo -- tirarlo
+     * seria justo callarse el caso que mas importa.
+     *
+     * LO QUE SI: descartar por INCOHERENCIA del registro ENTERO. Un
+     * SmartShunt siempre manda una tension de bateria creible, asi que
+     * si la tension es absurda, el registro es basura y se tira entero
+     * (no solo la corriente). 60 V de tope cubre 12, 24 y 48 V con
+     * margen: por encima de eso no hay instalacion de autocaravana.
+     * Y el SoC, si viene, no puede pasar del 100 %.
+     *
+     * A5-05 (auditoria del 29-nov-2026): el centinela de tension "no
+     * disponible" (0x7FFF = 32767) pasaba el tope de 6000 y tiraba el
+     * registro entero con un "registro INCOHERENTE" falso, dejando
+     * inalcanzable la rama NA->"--" de mas abajo. El centinela se
+     * comprueba ANTES del tope: la tension NA no es incoherente, es
+     * "sin dato", y su corriente/SoC/consumido SI valen. */
+    const bool vbat_sin_dato = (voltage_raw == NA_U16_SIGNED);
+    if (!vbat_sin_dato && voltage_raw > 6000) {
+        ESP_LOGW(TAG, "registro INCOHERENTE: Vbat=%.2fV -- descartado "
+                      "(posible anuncio corrupto; Ibat=%.3fA SOC=%u)",
+                 voltage_raw / 100.0f, current_A, (unsigned)soc_bits);
+        return;
+    }
+    /* Solo el SoC que SI trae dato: 0x3FF es su centinela de "no
+     * disponible" y no significa nada. */
+    if (!soc_sin_dato && soc_bits > 1000) {
+        ESP_LOGW(TAG, "registro INCOHERENTE: SOC=%u (>100%%) -- descartado",
+                 (unsigned)soc_bits);
+        return;
+    }
+
+    VDBG("=== Battery Monitor ===");
+    if (soc_sin_dato)
+        VDBG("Vbat=%.2fV Ibat=%.3fA SOC=-- (sin dato) TTG=%u min",
+             voltage_raw / 100.0f, current_A, ttg_raw);
+    else
+        VDBG("Vbat=%.2fV Ibat=%.3fA SOC=%.1f%% TTG=%u min",
+             voltage_raw / 100.0f, current_A, soc_bits / 10.0f, ttg_raw);
+    VDBG("Aux=%u (%.2fV), Alarm=0x%04X",
+         aux_input, aux_raw / 100.0f, alarm_raw);
+    if (toca_resumen(&s_log_bmv_tick)) {
+        /* A5-05: con la tension NA el resumen no debe ensenar un
+         * "327.67 V" falso; "--", como hace la UI con el 0. */
+        char vbat_txt[12];
+        if (vbat_sin_dato)
+            snprintf(vbat_txt, sizeof(vbat_txt), "--");
+        else
+            snprintf(vbat_txt, sizeof(vbat_txt), "%.2fV",
+                     voltage_raw / 100.0f);
+        if (soc_sin_dato)
+            ESP_LOGI(TAG, "bmv: Vbat=%s Ibat=%.3fA SOC=-- Alarm=0x%04X",
+                     vbat_txt, current_A, alarm_raw);
+        else
+            ESP_LOGI(TAG, "bmv: Vbat=%s Ibat=%.3fA SOC=%.1f%% Alarm=0x%04X",
+                     vbat_txt, current_A, soc_bits / 10.0f, alarm_raw);
+    }
+
+    if (data_cb) {
+        victron_data_t parsed = {
+            .type = VICTRON_BLE_RECORD_BATTERY_MONITOR,
+            .product_id = product_id
+        };
+        parsed.record.battery.time_to_go_minutes = ttg_raw;
+        parsed.record.battery.battery_voltage_centi = voltage_raw;
+        parsed.record.battery.alarm_reason = alarm_raw;
+        parsed.record.battery.aux_value = aux_raw;
+        parsed.record.battery.aux_input = aux_input;
+        parsed.record.battery.battery_current_milli = current_bits;
+        parsed.record.battery.consumed_ah_deci = consumed_bits;
+        parsed.record.battery.soc_deci_percent = (uint16_t)soc_bits;
+        /* NA -> 0 para voltaje (el UI muestra "--" si es 0). El SoC NA
+         * ya viene traducido a VICTRON_SOC_NA aqui arriba. */
+        if (voltage_raw == 0x7FFF)
+            parsed.record.battery.battery_voltage_centi = 0;
+        /* Corriente (22-bit) y consumed Ah (20-bit) tienen su propio
+         * centinela NA (todo unos); sign_extend los volvia -1 y la UI
+         * mostraba -0.001 A / -0.1 Ah falsos. Mismo trato que el voltaje. */
+        if (current_raw == 0x3FFFFF)
+            parsed.record.battery.battery_current_milli = 0;
+        if (consumed_raw == 0xFFFFF)
+            parsed.record.battery.consumed_ah_deci = 0;
+        data_cb(&parsed);
+    }
+}
+
+static void ble_procesa_inversor(const uint8_t *output, int encr_size, uint16_t product_id)
+{
+    if (encr_size < 11) {
+        ESP_LOGW(TAG, "Inverter payload too short: %d", encr_size);
+        return;
+    }
+
+    const uint8_t *b = output;
+    uint8_t device_state = b[0];
+    uint16_t alarm_reason = b[1] | (b[2] << 8);
+    int16_t battery_voltage_centi = (int16_t)(b[3] | (b[4] << 8));
+    uint16_t ac_apparent_power_va = b[5] | (b[6] << 8);
+
+    uint32_t tail = (uint32_t)b[7]
+                  | ((uint32_t)b[8] << 8)
+                  | ((uint32_t)b[9] << 16)
+                  | ((uint32_t)b[10] << 24);
+    uint16_t ac_voltage_centi = (uint16_t)(tail & 0x7FFFu);
+    uint16_t ac_current_deci = (uint16_t)((tail >> 15) & 0x7FFu);
+
+    /* A5-06 (auditoria del 29-nov-2026): eran 2 lineas INFO por CADA
+     * trama; ahora VDBG + resumen 1/min, como los demas tipos. */
+    VDBG("=== Inverter ===");
+    VDBG("Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
+         battery_voltage_centi / 100.0f,
+         ac_voltage_centi / 100.0f,
+         ac_current_deci / 10.0f,
+         (unsigned)ac_apparent_power_va);
+    if (toca_resumen(&s_log_inv_tick)) {
+        ESP_LOGI(TAG, "inverter: Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
+                 battery_voltage_centi / 100.0f,
+                 ac_voltage_centi / 100.0f,
+                 ac_current_deci / 10.0f,
+                 (unsigned)ac_apparent_power_va);
+    }
+
+    if (data_cb) {
+        victron_data_t parsed = {
+            .type = VICTRON_BLE_RECORD_INVERTER,
+            .product_id = product_id
+        };
+        parsed.record.inverter.device_state = device_state;
+        parsed.record.inverter.alarm_reason = alarm_reason;
+        parsed.record.inverter.battery_voltage_centi = battery_voltage_centi;
+        parsed.record.inverter.ac_apparent_power_va = ac_apparent_power_va;
+        parsed.record.inverter.ac_voltage_centi = ac_voltage_centi;
+        parsed.record.inverter.ac_current_deci = ac_current_deci;
+        data_cb(&parsed);
+    }
+}
+
+static void ble_procesa_dcdc(const uint8_t *output, int encr_size, uint16_t product_id)
+{
+    if (encr_size < 10) {
+        ESP_LOGW(TAG, "DC/DC payload too short: %d", encr_size);
+        return;
+    }
+
+    const uint8_t *b = output;
+    uint8_t device_state = b[0];
+    uint8_t charger_error = b[1];
+    uint16_t input_voltage_centi = (uint16_t)(b[2] | (b[3] << 8));
+    uint16_t output_voltage_centi = (uint16_t)(b[4] | (b[5] << 8));
+    uint32_t off_reason = (uint32_t)b[6]
+                        | ((uint32_t)b[7] << 8)
+                        | ((uint32_t)b[8] << 16)
+                        | ((uint32_t)b[9] << 24);
+
+    VDBG("=== DC/DC Converter ===");
+    VDBG("State=%u Error=0x%02X Vin=%.2fV Vout=%.2fV OffReason=0x%08lX",
+         (unsigned)device_state,
+         (unsigned)charger_error,
+         input_voltage_centi / 100.0f,
+         output_voltage_centi / 100.0f,
+         (unsigned long)off_reason);
+    if (toca_resumen(&s_log_dcdc_tick)) {
+        ESP_LOGI(TAG, "dcdc: State=%u Error=0x%02X Vin=%.2fV Vout=%.2fV",
+                 (unsigned)device_state, (unsigned)charger_error,
+                 input_voltage_centi / 100.0f,
+                 output_voltage_centi / 100.0f);
+    }
+
+    if (data_cb) {
+        victron_data_t parsed = {
+            .type = VICTRON_BLE_RECORD_DCDC_CONVERTER,
+            .product_id = product_id
+        };
+        parsed.record.dcdc.device_state = device_state;
+        parsed.record.dcdc.charger_error = charger_error;
+        /* Centinelas NA -> 0 (input 0xFFFF, output 0x7FFF). */
+        parsed.record.dcdc.input_voltage_centi =
+            (input_voltage_centi == 0xFFFF) ? 0 : input_voltage_centi;
+        parsed.record.dcdc.output_voltage_centi =
+            (output_voltage_centi == 0x7FFF) ? 0 : output_voltage_centi;
+        parsed.record.dcdc.off_reason = off_reason;
+        data_cb(&parsed);
+    }
+}
+
+static void ble_procesa_litio(const uint8_t *output, int encr_size, uint16_t product_id)
+{
+    if (encr_size < 16) {
+        ESP_LOGW(TAG, "Smart Lithium payload too short: %d", encr_size);
+        return;
+    }
+
+    const uint8_t *b = output;
+    uint32_t bms_flags = (uint32_t)b[0]
+                       | ((uint32_t)b[1] << 8)
+                       | ((uint32_t)b[2] << 16)
+                       | ((uint32_t)b[3] << 24);
+    uint16_t error_flags = (uint16_t)(b[4] | (b[5] << 8));
+    uint8_t cell_values[8];
+    for (int i = 0; i < 8; ++i) {
+        cell_values[i] = b[6 + i];
+    }
+    uint16_t packed_voltage = (uint16_t)(b[14] | (b[15] << 8));
+    uint16_t battery_voltage_centi = (packed_voltage & 0x0FFFu);
+    uint8_t balancer_status = (uint8_t)((packed_voltage >> 12) & 0x0Fu);
+    uint8_t temperature_raw = (encr_size > 16) ? b[16] : 0;
+    int temperature_c = (int)temperature_raw - 40;
+
+    /* A5-06 (auditoria del 29-nov-2026): INFO por trama -> VDBG +
+     * resumen 1/min. */
+    VDBG("=== Smart Lithium ===");
+    VDBG("Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
+         (unsigned long)bms_flags,
+         (unsigned)error_flags,
+         battery_voltage_centi / 100.0f,
+         temperature_c);
+    if (toca_resumen(&s_log_lit_tick)) {
+        ESP_LOGI(TAG, "lithium: Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
+                 (unsigned long)bms_flags,
+                 (unsigned)error_flags,
+                 battery_voltage_centi / 100.0f,
+                 temperature_c);
+    }
+
+    if (data_cb) {
+        victron_data_t parsed = {
+            .type = VICTRON_BLE_RECORD_SMART_LITHIUM,
+            .product_id = product_id
+        };
+        parsed.record.lithium.bms_flags = bms_flags;
+        parsed.record.lithium.error_flags = error_flags;
+        parsed.record.lithium.cell1_centi = cell_values[0];
+        parsed.record.lithium.cell2_centi = cell_values[1];
+        parsed.record.lithium.cell3_centi = cell_values[2];
+        parsed.record.lithium.cell4_centi = cell_values[3];
+        parsed.record.lithium.cell5_centi = cell_values[4];
+        parsed.record.lithium.cell6_centi = cell_values[5];
+        parsed.record.lithium.cell7_centi = cell_values[6];
+        parsed.record.lithium.cell8_centi = cell_values[7];
+        parsed.record.lithium.battery_voltage_centi = battery_voltage_centi;
+        parsed.record.lithium.balancer_status = balancer_status;
+        parsed.record.lithium.temperature_c = temperature_raw;
+        data_cb(&parsed);
+    }
+}
+
+static void ble_procesa_orion(const uint8_t *output, int encr_size, uint16_t product_id)
+{
+    /* Orion XS DC/DC (record 0x0F). Layout 14 bytes: state, error,
+     * Vout(0.01V), Iout(0.1A), Vin(0.01V), Iin(0.1A), off_reason(32).
+     * Verificado contra keshavdv/victron-ble. La vista Overview y
+     * dashboard_state ya tenian el case ORION_XS esperando este record. */
+    if (encr_size < 14) {
+        ESP_LOGW(TAG, "Orion XS payload too short: %d", encr_size);
+        return;
+    }
+    const uint8_t *b = output;
+    uint8_t device_state = b[0];
+    uint8_t charger_error = b[1];
+    uint16_t output_voltage_centi = (uint16_t)(b[2] | (b[3] << 8));
+    uint16_t output_current_deci  = (uint16_t)(b[4] | (b[5] << 8));
+    uint16_t input_voltage_centi  = (uint16_t)(b[6] | (b[7] << 8));
+    uint16_t input_current_deci   = (uint16_t)(b[8] | (b[9] << 8));
+    uint32_t off_reason = (uint32_t)b[10]
+                        | ((uint32_t)b[11] << 8)
+                        | ((uint32_t)b[12] << 16)
+                        | ((uint32_t)b[13] << 24);
+
+    /* A5-06 (auditoria del 29-nov-2026): con un Orion XS (~1 Hz) las
+     * 2 lineas INFO por trama inundaban el anillo de log; ahora VDBG
+     * + resumen 1/min. */
+    VDBG("=== Orion XS DC/DC ===");
+    VDBG("State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA Vout=%.2fV Iout=%.1fA",
+         (unsigned)device_state, (unsigned)charger_error,
+         input_voltage_centi / 100.0f, input_current_deci / 10.0f,
+         output_voltage_centi / 100.0f, output_current_deci / 10.0f);
+    if (toca_resumen(&s_log_orion_tick)) {
+        ESP_LOGI(TAG, "orion: State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA "
+                      "Vout=%.2fV Iout=%.1fA",
+                 (unsigned)device_state, (unsigned)charger_error,
+                 input_voltage_centi / 100.0f, input_current_deci / 10.0f,
+                 output_voltage_centi / 100.0f, output_current_deci / 10.0f);
+    }
+
+    if (data_cb) {
+        victron_data_t parsed = {
+            .type = VICTRON_BLE_RECORD_ORION_XS,
+            .product_id = product_id
+        };
+        /* Centinelas NA (0xFFFF) -> 0 */
+        parsed.record.orion.device_state = device_state;
+        parsed.record.orion.charger_error = charger_error;
+        parsed.record.orion.output_voltage_centi = (output_voltage_centi == 0xFFFF) ? 0 : output_voltage_centi;
+        parsed.record.orion.output_current_deci  = (output_current_deci == 0xFFFF) ? 0 : output_current_deci;
+        parsed.record.orion.input_voltage_centi  = (input_voltage_centi == 0xFFFF) ? 0 : input_voltage_centi;
+        parsed.record.orion.input_current_deci   = (input_current_deci == 0xFFFF) ? 0 : input_current_deci;
+        parsed.record.orion.off_reason = off_reason;
+        data_cb(&parsed);
+    }
+}
+
 static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
 {
     if (event->type != BLE_GAP_EVENT_DISC)
@@ -614,409 +1018,29 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
 
     /* ---------------- Record Parsing ---------------- */
     switch (rec_type) {
-        case VICTRON_BLE_RECORD_SOLAR_CHARGER: {
-            /* Necesitamos al menos 12 bytes (output[0..11]). Sin esta guarda
-             * un payload corto se decodifica como ceros y publica V=0/SoC=0. */
-            if (encr_size < 12) {
-                ESP_LOGW(TAG, "Solar payload too short: %d", encr_size);
-                break;
-            }
-            const victron_record_solar_charger_t *r = (const victron_record_solar_charger_t *)output;
-
-            uint16_t load_raw = (uint16_t)output[10] | ((uint16_t)(output[11] & 0x01) << 8);
-            float load_current_A = (load_raw == 0x1FF) ? 0.0f : load_raw / 10.0f;
-
-            VDBG("=== SmartSolar Charger ===");
-            VDBG("Vbat=%.2fV Ibat=%.1fA PV=%uW Yield=%.2fkWh Load=%.1fA",
-                 r->battery_voltage_centi / 100.0f,
-                 r->battery_current_deci / 10.0f,
-                 r->pv_power_w,
-                 r->yield_today_centikwh / 100.0f,
-                 load_current_A);
-            if (toca_resumen(&s_log_solar_tick)) {
-                ESP_LOGI(TAG, "solar: Vbat=%.2fV Ibat=%.1fA PV=%uW Yield=%.2fkWh",
-                         r->battery_voltage_centi / 100.0f,
-                         r->battery_current_deci / 10.0f,
-                         r->pv_power_w,
-                         r->yield_today_centikwh / 100.0f);
-            }
-
-            if (data_cb) {
-                victron_data_t parsed = {
-                    .type = VICTRON_BLE_RECORD_SOLAR_CHARGER,
-                    .product_id = product_id
-                };
-                parsed.record.solar.device_state = r->device_state;
-                parsed.record.solar.charger_error = r->charger_error;
-                /* Centinelas NA -> 0 (el UI los trata como "--"/sin dato). */
-                parsed.record.solar.battery_voltage_centi =
-                    (r->battery_voltage_centi == (int16_t)0x7FFF) ? 0 : r->battery_voltage_centi;
-                parsed.record.solar.battery_current_deci =
-                    (r->battery_current_deci == (int16_t)0x7FFF) ? 0 : r->battery_current_deci;
-                parsed.record.solar.yield_today_centikwh =
-                    (r->yield_today_centikwh == 0xFFFF) ? 0 : r->yield_today_centikwh;
-                parsed.record.solar.pv_power_w =
-                    (r->pv_power_w == 0xFFFF) ? 0 : r->pv_power_w;
-                parsed.record.solar.load_current_deci = load_raw;
-                data_cb(&parsed);
-            }
+        case VICTRON_BLE_RECORD_SOLAR_CHARGER:
+            ble_procesa_solar(output, encr_size, product_id);
             break;
-        }
 
-        case VICTRON_BLE_RECORD_BATTERY_MONITOR: {
-            /* Lee hasta b[14] (15 bytes); sin la guarda los bytes faltantes
-             * se interpretan como ceros y producen lecturas fabricadas. */
-            if (encr_size < 15) {
-                ESP_LOGW(TAG, "BMV payload too short: %d", encr_size);
-                break;
-            }
-            const uint8_t *b = output;
-
-            uint16_t ttg_raw     = b[0] | (b[1] << 8);
-            uint16_t voltage_raw = b[2] | (b[3] << 8);
-            uint16_t alarm_raw   = b[4] | (b[5] << 8);
-            uint16_t aux_raw     = b[6] | (b[7] << 8);
-
-            uint64_t tail = 0;
-            for (int i = 0; i < 7; i++)
-                tail |= ((uint64_t)b[8 + i]) << (8 * i);
-
-            uint8_t aux_input = tail & 0x03; tail >>= 2;
-            uint32_t current_raw  = tail & ((1u << 22) - 1u);
-            int32_t current_bits  = sign_extend(current_raw, 22); tail >>= 22;
-            uint32_t consumed_raw = tail & ((1u << 20) - 1u);
-            int32_t consumed_bits = sign_extend(consumed_raw, 20); tail >>= 20;
-            uint32_t soc_bits = tail & ((1u << 10) - 1u);
-
-            float current_A   = current_bits / 1000.0f;
-
-            /* El SoC de 10 bits tiene su PROPIO "no disponible" (0x3FF = 1023):
-             * el SmartShunt lo manda asi hasta que sincroniza con la bateria.
-             * Antes se dejaba pasar tal cual "para que lo gestionara la UI
-             * (>1000)", y ese 102.3 % falso se escapaba por cuatro sitios a la
-             * vez: la telemetria UDP (la cabina lo saturaba a 100 % en verde),
-             * la pantalla de dispositivos, el rele de excedente solar (que se
-             * activa con SoC alto) y las dos comprobaciones de umbral de
-             * ble_ingest/device_tracker, que miraban 0xFFFF -- imposible en un
-             * campo de 10 bits, o sea codigo muerto. Se traduce AQUI, en la
-             * frontera, al centinela que el resto del firmware ya usa (0xFFFF),
-             * y asi esas dos comprobaciones vuelven a vivir.
-             * Visto en el banco el 24-sep-2026: 2.619 tramas con SOC=102.3 %
-             * en una sola tanda de dos horas. */
-            const bool soc_sin_dato = (soc_bits >= NA_U10);
-            if (soc_sin_dato) soc_bits = VICTRON_SOC_NA;
-
-            /* ── ¿ES CREIBLE ESTE REGISTRO? (13-oct-2026) ──────────────────
-             *
-             * POR QUE HACE FALTA: el usuario vio un pico de 216 A en los logs
-             * de la app que "no es real" (la bateria es de 150 A). Y el AES-CTR
-             * NO TIENE CONTROL DE INTEGRIDAD: cualquier byte que se tuerza en
-             * el aire sale como otro byte en claro, con el registro igual de
-             * bien formado. Antes de descifrar solo se comprueba UN byte de la
-             * clave (encryptKeyMatch) y el tamano, asi que un anuncio corrupto
-             * se cuela y produce un numero perfectamente valido... y falso.
-             *
-             * LO QUE **NO** SE HACE: descartar por magnitud de corriente. Un
-             * corto de verdad da corriente alta y hay que verlo -- tirarlo
-             * seria justo callarse el caso que mas importa.
-             *
-             * LO QUE SI: descartar por INCOHERENCIA del registro ENTERO. Un
-             * SmartShunt siempre manda una tension de bateria creible, asi que
-             * si la tension es absurda, el registro es basura y se tira entero
-             * (no solo la corriente). 60 V de tope cubre 12, 24 y 48 V con
-             * margen: por encima de eso no hay instalacion de autocaravana.
-             * Y el SoC, si viene, no puede pasar del 100 %.
-             *
-             * A5-05 (auditoria del 29-nov-2026): el centinela de tension "no
-             * disponible" (0x7FFF = 32767) pasaba el tope de 6000 y tiraba el
-             * registro entero con un "registro INCOHERENTE" falso, dejando
-             * inalcanzable la rama NA->"--" de mas abajo. El centinela se
-             * comprueba ANTES del tope: la tension NA no es incoherente, es
-             * "sin dato", y su corriente/SoC/consumido SI valen. */
-            const bool vbat_sin_dato = (voltage_raw == NA_U16_SIGNED);
-            if (!vbat_sin_dato && voltage_raw > 6000) {
-                ESP_LOGW(TAG, "registro INCOHERENTE: Vbat=%.2fV -- descartado "
-                              "(posible anuncio corrupto; Ibat=%.3fA SOC=%u)",
-                         voltage_raw / 100.0f, current_A, (unsigned)soc_bits);
-                break;
-            }
-            /* Solo el SoC que SI trae dato: 0x3FF es su centinela de "no
-             * disponible" y no significa nada. */
-            if (!soc_sin_dato && soc_bits > 1000) {
-                ESP_LOGW(TAG, "registro INCOHERENTE: SOC=%u (>100%%) -- descartado",
-                         (unsigned)soc_bits);
-                break;
-            }
-
-            VDBG("=== Battery Monitor ===");
-            if (soc_sin_dato)
-                VDBG("Vbat=%.2fV Ibat=%.3fA SOC=-- (sin dato) TTG=%u min",
-                     voltage_raw / 100.0f, current_A, ttg_raw);
-            else
-                VDBG("Vbat=%.2fV Ibat=%.3fA SOC=%.1f%% TTG=%u min",
-                     voltage_raw / 100.0f, current_A, soc_bits / 10.0f, ttg_raw);
-            VDBG("Aux=%u (%.2fV), Alarm=0x%04X",
-                 aux_input, aux_raw / 100.0f, alarm_raw);
-            if (toca_resumen(&s_log_bmv_tick)) {
-                /* A5-05: con la tension NA el resumen no debe ensenar un
-                 * "327.67 V" falso; "--", como hace la UI con el 0. */
-                char vbat_txt[12];
-                if (vbat_sin_dato)
-                    snprintf(vbat_txt, sizeof(vbat_txt), "--");
-                else
-                    snprintf(vbat_txt, sizeof(vbat_txt), "%.2fV",
-                             voltage_raw / 100.0f);
-                if (soc_sin_dato)
-                    ESP_LOGI(TAG, "bmv: Vbat=%s Ibat=%.3fA SOC=-- Alarm=0x%04X",
-                             vbat_txt, current_A, alarm_raw);
-                else
-                    ESP_LOGI(TAG, "bmv: Vbat=%s Ibat=%.3fA SOC=%.1f%% Alarm=0x%04X",
-                             vbat_txt, current_A, soc_bits / 10.0f, alarm_raw);
-            }
-
-            if (data_cb) {
-                victron_data_t parsed = {
-                    .type = VICTRON_BLE_RECORD_BATTERY_MONITOR,
-                    .product_id = product_id
-                };
-                parsed.record.battery.time_to_go_minutes = ttg_raw;
-                parsed.record.battery.battery_voltage_centi = voltage_raw;
-                parsed.record.battery.alarm_reason = alarm_raw;
-                parsed.record.battery.aux_value = aux_raw;
-                parsed.record.battery.aux_input = aux_input;
-                parsed.record.battery.battery_current_milli = current_bits;
-                parsed.record.battery.consumed_ah_deci = consumed_bits;
-                parsed.record.battery.soc_deci_percent = (uint16_t)soc_bits;
-                /* NA -> 0 para voltaje (el UI muestra "--" si es 0). El SoC NA
-                 * ya viene traducido a VICTRON_SOC_NA aqui arriba. */
-                if (voltage_raw == 0x7FFF)
-                    parsed.record.battery.battery_voltage_centi = 0;
-                /* Corriente (22-bit) y consumed Ah (20-bit) tienen su propio
-                 * centinela NA (todo unos); sign_extend los volvia -1 y la UI
-                 * mostraba -0.001 A / -0.1 Ah falsos. Mismo trato que el voltaje. */
-                if (current_raw == 0x3FFFFF)
-                    parsed.record.battery.battery_current_milli = 0;
-                if (consumed_raw == 0xFFFFF)
-                    parsed.record.battery.consumed_ah_deci = 0;
-                data_cb(&parsed);
-            }
+        case VICTRON_BLE_RECORD_BATTERY_MONITOR:
+            ble_procesa_bmv(output, encr_size, product_id);
             break;
-        }
 
-        case VICTRON_BLE_RECORD_INVERTER: {
-            if (encr_size < 11) {
-                ESP_LOGW(TAG, "Inverter payload too short: %d", encr_size);
-                break;
-            }
-
-            const uint8_t *b = output;
-            uint8_t device_state = b[0];
-            uint16_t alarm_reason = b[1] | (b[2] << 8);
-            int16_t battery_voltage_centi = (int16_t)(b[3] | (b[4] << 8));
-            uint16_t ac_apparent_power_va = b[5] | (b[6] << 8);
-
-            uint32_t tail = (uint32_t)b[7]
-                          | ((uint32_t)b[8] << 8)
-                          | ((uint32_t)b[9] << 16)
-                          | ((uint32_t)b[10] << 24);
-            uint16_t ac_voltage_centi = (uint16_t)(tail & 0x7FFFu);
-            uint16_t ac_current_deci = (uint16_t)((tail >> 15) & 0x7FFu);
-
-            /* A5-06 (auditoria del 29-nov-2026): eran 2 lineas INFO por CADA
-             * trama; ahora VDBG + resumen 1/min, como los demas tipos. */
-            VDBG("=== Inverter ===");
-            VDBG("Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
-                 battery_voltage_centi / 100.0f,
-                 ac_voltage_centi / 100.0f,
-                 ac_current_deci / 10.0f,
-                 (unsigned)ac_apparent_power_va);
-            if (toca_resumen(&s_log_inv_tick)) {
-                ESP_LOGI(TAG, "inverter: Vbat=%.2fV AC=%.2fV Iac=%.1fA P=%uVA",
-                         battery_voltage_centi / 100.0f,
-                         ac_voltage_centi / 100.0f,
-                         ac_current_deci / 10.0f,
-                         (unsigned)ac_apparent_power_va);
-            }
-
-            if (data_cb) {
-                victron_data_t parsed = {
-                    .type = VICTRON_BLE_RECORD_INVERTER,
-                    .product_id = product_id
-                };
-                parsed.record.inverter.device_state = device_state;
-                parsed.record.inverter.alarm_reason = alarm_reason;
-                parsed.record.inverter.battery_voltage_centi = battery_voltage_centi;
-                parsed.record.inverter.ac_apparent_power_va = ac_apparent_power_va;
-                parsed.record.inverter.ac_voltage_centi = ac_voltage_centi;
-                parsed.record.inverter.ac_current_deci = ac_current_deci;
-                data_cb(&parsed);
-            }
+        case VICTRON_BLE_RECORD_INVERTER:
+            ble_procesa_inversor(output, encr_size, product_id);
             break;
-        }
 
-        case VICTRON_BLE_RECORD_DCDC_CONVERTER: {
-            if (encr_size < 10) {
-                ESP_LOGW(TAG, "DC/DC payload too short: %d", encr_size);
-                break;
-            }
-
-            const uint8_t *b = output;
-            uint8_t device_state = b[0];
-            uint8_t charger_error = b[1];
-            uint16_t input_voltage_centi = (uint16_t)(b[2] | (b[3] << 8));
-            uint16_t output_voltage_centi = (uint16_t)(b[4] | (b[5] << 8));
-            uint32_t off_reason = (uint32_t)b[6]
-                                | ((uint32_t)b[7] << 8)
-                                | ((uint32_t)b[8] << 16)
-                                | ((uint32_t)b[9] << 24);
-
-            VDBG("=== DC/DC Converter ===");
-            VDBG("State=%u Error=0x%02X Vin=%.2fV Vout=%.2fV OffReason=0x%08lX",
-                 (unsigned)device_state,
-                 (unsigned)charger_error,
-                 input_voltage_centi / 100.0f,
-                 output_voltage_centi / 100.0f,
-                 (unsigned long)off_reason);
-            if (toca_resumen(&s_log_dcdc_tick)) {
-                ESP_LOGI(TAG, "dcdc: State=%u Error=0x%02X Vin=%.2fV Vout=%.2fV",
-                         (unsigned)device_state, (unsigned)charger_error,
-                         input_voltage_centi / 100.0f,
-                         output_voltage_centi / 100.0f);
-            }
-
-            if (data_cb) {
-                victron_data_t parsed = {
-                    .type = VICTRON_BLE_RECORD_DCDC_CONVERTER,
-                    .product_id = product_id
-                };
-                parsed.record.dcdc.device_state = device_state;
-                parsed.record.dcdc.charger_error = charger_error;
-                /* Centinelas NA -> 0 (input 0xFFFF, output 0x7FFF). */
-                parsed.record.dcdc.input_voltage_centi =
-                    (input_voltage_centi == 0xFFFF) ? 0 : input_voltage_centi;
-                parsed.record.dcdc.output_voltage_centi =
-                    (output_voltage_centi == 0x7FFF) ? 0 : output_voltage_centi;
-                parsed.record.dcdc.off_reason = off_reason;
-                data_cb(&parsed);
-            }
+        case VICTRON_BLE_RECORD_DCDC_CONVERTER:
+            ble_procesa_dcdc(output, encr_size, product_id);
             break;
-        }
 
-        case VICTRON_BLE_RECORD_SMART_LITHIUM: {
-            if (encr_size < 16) {
-                ESP_LOGW(TAG, "Smart Lithium payload too short: %d", encr_size);
-                break;
-            }
-
-            const uint8_t *b = output;
-            uint32_t bms_flags = (uint32_t)b[0]
-                               | ((uint32_t)b[1] << 8)
-                               | ((uint32_t)b[2] << 16)
-                               | ((uint32_t)b[3] << 24);
-            uint16_t error_flags = (uint16_t)(b[4] | (b[5] << 8));
-            uint8_t cell_values[8];
-            for (int i = 0; i < 8; ++i) {
-                cell_values[i] = b[6 + i];
-            }
-            uint16_t packed_voltage = (uint16_t)(b[14] | (b[15] << 8));
-            uint16_t battery_voltage_centi = (packed_voltage & 0x0FFFu);
-            uint8_t balancer_status = (uint8_t)((packed_voltage >> 12) & 0x0Fu);
-            uint8_t temperature_raw = (encr_size > 16) ? b[16] : 0;
-            int temperature_c = (int)temperature_raw - 40;
-
-            /* A5-06 (auditoria del 29-nov-2026): INFO por trama -> VDBG +
-             * resumen 1/min. */
-            VDBG("=== Smart Lithium ===");
-            VDBG("Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
-                 (unsigned long)bms_flags,
-                 (unsigned)error_flags,
-                 battery_voltage_centi / 100.0f,
-                 temperature_c);
-            if (toca_resumen(&s_log_lit_tick)) {
-                ESP_LOGI(TAG, "lithium: Flags=0x%08lX Err=0x%04X Batt=%.2fV Temp=%dC",
-                         (unsigned long)bms_flags,
-                         (unsigned)error_flags,
-                         battery_voltage_centi / 100.0f,
-                         temperature_c);
-            }
-
-            if (data_cb) {
-                victron_data_t parsed = {
-                    .type = VICTRON_BLE_RECORD_SMART_LITHIUM,
-                    .product_id = product_id
-                };
-                parsed.record.lithium.bms_flags = bms_flags;
-                parsed.record.lithium.error_flags = error_flags;
-                parsed.record.lithium.cell1_centi = cell_values[0];
-                parsed.record.lithium.cell2_centi = cell_values[1];
-                parsed.record.lithium.cell3_centi = cell_values[2];
-                parsed.record.lithium.cell4_centi = cell_values[3];
-                parsed.record.lithium.cell5_centi = cell_values[4];
-                parsed.record.lithium.cell6_centi = cell_values[5];
-                parsed.record.lithium.cell7_centi = cell_values[6];
-                parsed.record.lithium.cell8_centi = cell_values[7];
-                parsed.record.lithium.battery_voltage_centi = battery_voltage_centi;
-                parsed.record.lithium.balancer_status = balancer_status;
-                parsed.record.lithium.temperature_c = temperature_raw;
-                data_cb(&parsed);
-            }
+        case VICTRON_BLE_RECORD_SMART_LITHIUM:
+            ble_procesa_litio(output, encr_size, product_id);
             break;
-        }
 
-        case VICTRON_BLE_RECORD_ORION_XS: {
-            /* Orion XS DC/DC (record 0x0F). Layout 14 bytes: state, error,
-             * Vout(0.01V), Iout(0.1A), Vin(0.01V), Iin(0.1A), off_reason(32).
-             * Verificado contra keshavdv/victron-ble. La vista Overview y
-             * dashboard_state ya tenian el case ORION_XS esperando este record. */
-            if (encr_size < 14) {
-                ESP_LOGW(TAG, "Orion XS payload too short: %d", encr_size);
-                break;
-            }
-            const uint8_t *b = output;
-            uint8_t device_state = b[0];
-            uint8_t charger_error = b[1];
-            uint16_t output_voltage_centi = (uint16_t)(b[2] | (b[3] << 8));
-            uint16_t output_current_deci  = (uint16_t)(b[4] | (b[5] << 8));
-            uint16_t input_voltage_centi  = (uint16_t)(b[6] | (b[7] << 8));
-            uint16_t input_current_deci   = (uint16_t)(b[8] | (b[9] << 8));
-            uint32_t off_reason = (uint32_t)b[10]
-                                | ((uint32_t)b[11] << 8)
-                                | ((uint32_t)b[12] << 16)
-                                | ((uint32_t)b[13] << 24);
-
-            /* A5-06 (auditoria del 29-nov-2026): con un Orion XS (~1 Hz) las
-             * 2 lineas INFO por trama inundaban el anillo de log; ahora VDBG
-             * + resumen 1/min. */
-            VDBG("=== Orion XS DC/DC ===");
-            VDBG("State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA Vout=%.2fV Iout=%.1fA",
-                 (unsigned)device_state, (unsigned)charger_error,
-                 input_voltage_centi / 100.0f, input_current_deci / 10.0f,
-                 output_voltage_centi / 100.0f, output_current_deci / 10.0f);
-            if (toca_resumen(&s_log_orion_tick)) {
-                ESP_LOGI(TAG, "orion: State=%u Err=0x%02X Vin=%.2fV Iin=%.1fA "
-                              "Vout=%.2fV Iout=%.1fA",
-                         (unsigned)device_state, (unsigned)charger_error,
-                         input_voltage_centi / 100.0f, input_current_deci / 10.0f,
-                         output_voltage_centi / 100.0f, output_current_deci / 10.0f);
-            }
-
-            if (data_cb) {
-                victron_data_t parsed = {
-                    .type = VICTRON_BLE_RECORD_ORION_XS,
-                    .product_id = product_id
-                };
-                /* Centinelas NA (0xFFFF) -> 0 */
-                parsed.record.orion.device_state = device_state;
-                parsed.record.orion.charger_error = charger_error;
-                parsed.record.orion.output_voltage_centi = (output_voltage_centi == 0xFFFF) ? 0 : output_voltage_centi;
-                parsed.record.orion.output_current_deci  = (output_current_deci == 0xFFFF) ? 0 : output_current_deci;
-                parsed.record.orion.input_voltage_centi  = (input_voltage_centi == 0xFFFF) ? 0 : input_voltage_centi;
-                parsed.record.orion.input_current_deci   = (input_current_deci == 0xFFFF) ? 0 : input_current_deci;
-                parsed.record.orion.off_reason = off_reason;
-                data_cb(&parsed);
-            }
+        case VICTRON_BLE_RECORD_ORION_XS:
+            ble_procesa_orion(output, encr_size, product_id);
             break;
-        }
 
         default:
             ESP_LOGW(TAG, "Unsupported record type 0x%02X (%s)",
