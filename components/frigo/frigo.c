@@ -941,42 +941,12 @@ void frigo_sim_inject(float t_aletas, float t_congelador,
     if (s_cb) s_cb(&s_state);
 }
 
-esp_err_t frigo_set_assignment(frigo_slot_t slot, uint8_t sensor_idx)
-{
-    /* Sin init no hay mutex NI estado: pedirlo seria un assert, no un fallo
-     * suave (mismo criterio que frigo_sim_inject). */
-    if (!s_mutex) return ESP_ERR_INVALID_STATE;
-    if (slot >= FRIGO_MAX_SENSORS || sensor_idx >= s_state.n_sensors)
-        return ESP_ERR_INVALID_ARG;
-    /* EL CERROJO SE MIRA Y SE DICE (A16/D9, 17-oct-2026). Esto devolvia
-     * ESP_OK aunque xSemaphoreTake fallara: el rol no se asignaba (el ajuste se
-     * perdia en silencio), el nvs_save() guardaba el estado VIEJO y quien llamaba
-     * no tenia forma de enterarse. Con la UI comprobando el retorno, un OK falso
-     * es justo lo que la deja mintiendo. */
-    if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
-        return ESP_ERR_TIMEOUT;
-    s_state.assignment[slot] = sensor_idx;
-    /* Anclar el rol a la sonda FISICA elegida: es role_addr lo que sobrevive
-     * a un reescaneo, assignment se recalcula a partir de el. */
-    s_state.role_addr[slot] = s_state.sensors[sensor_idx].address;
-    /* El usuario acaba de decidir, asi que la situacion ya no es "hay una
-     * sonda sin rol": recalcular las banderas para no volver a avisar. */
-    uint64_t hay[FRIGO_MAX_SENSORS] = {0};
-    for (int i = 0; i < s_state.n_sensors; i++)
-        hay[i] = s_state.sensors[i].address;
-    s_scan_flags = frigo_sondas_resolver(hay, s_state.n_sensors,
-                                         s_state.role_addr).flags;
-    xSemaphoreGive(s_mutex);
-    nvs_save();
-    return ESP_OK;
-}
-
 /* ASIGNAR UN ROL CON SWAP, EN UNA SOLA OPERACION (A16/D9, 17-oct-2026).
  *
- * El swap vivia en frigo_panel.c, en dos llamadas a frigo_set_assignment() y sin
+ * El swap vivia en frigo_panel.c, en dos llamadas a la API de asignacion de antes y sin
  * mirar el retorno. Si el rol de destino NO tenia sonda (assignment ==
  * FRIGO_SONDA_AUSENTE, 0xFF) el primer paso pedia asignar 0xFF, que
- * frigo_set_assignment() rechaza, y el segundo dejaba los DOS ROLES apuntando a
+ * esa API rechaza, y el segundo dejaba los DOS ROLES apuntando a
  * la MISMA sonda: en AUTO el ventilador comparaba dos temperaturas identicas y en
  * la pantalla salian dos roles con la misma lectura, sin decirlo.
  *
@@ -1024,7 +994,7 @@ esp_err_t frigo_asignar_rol_con_swap(frigo_slot_t slot, uint8_t sensor_idx)
     s_state.assignment[slot] = sensor_idx;
     s_state.role_addr[slot]  = s_state.sensors[sensor_idx].address;
 
-    /* Las banderas, como en frigo_set_assignment(): el usuario acaba de decidir
+    /* Las banderas, como en la asignacion directa de un rol: el usuario acaba de decidir
      * y no se le vuelve a avisar de lo mismo. */
     uint64_t hay[FRIGO_MAX_SENSORS] = {0};
     for (int i = 0; i < s_state.n_sensors; i++)
@@ -1051,7 +1021,7 @@ esp_err_t frigo_set_thresholds(uint8_t t_min, uint8_t t_max)
     if (t_min % 5 != 0 || t_max % 5 != 0)           return ESP_ERR_INVALID_ARG;
     /* Si no se consigue el cerrojo NO se toca nada y se dice: antes se devolvia
      * ESP_OK igual y ademas se persistia el valor viejo (auditoria 13-nov). Mismo
-     * patron que frigo_set_assignment y frigo_solar_set_enabled. */
+     * patron que frigo_asignar_rol_con_swap y frigo_solar_set_enabled. */
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
     s_state.T_min = t_min;
     s_state.T_max = t_max;

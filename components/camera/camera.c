@@ -1318,7 +1318,7 @@ int64_t camera_sd_bus_held_us(void)
 /* Handle de la tarea de streaming, para que operaciones externas que se sabe
  * que bloquean mucho rato (p.ej. el borrado/escritura de flash de una OTA)
  * puedan desuscribirla del Task Watchdog de ESP-IDF mientras dura, igual que
- * watchdog_suspend() ya hace con el watchdog SW propio del proyecto. */
+ * watchdog_suspend_ex() ya hace con el watchdog SW propio del proyecto. */
 static TaskHandle_t s_cam_stream_task = NULL;
 
 /* El dueno segun FreeRTOS, no el global s_sd_bus_dueno: el global puede quedarse

@@ -111,7 +111,6 @@ void frigo_sim_inject(float t_aletas, float t_congelador,
  * activo (con esos minutos de hoy inventados) para que salga en las capturas de
  * pantalla. NO cierra el rele del frigo. Solo lo llama sim_overview.c. */
 void frigo_sim_solar(bool activo, uint16_t minutos_hoy);
-esp_err_t frigo_set_assignment(frigo_slot_t slot, uint8_t sensor_idx);
 /* Asigna una sonda a un rol MANTENIENDO la invariante "cada sonda, como mucho en
  * un rol" (A16/D9, 17-oct-2026).
  *
@@ -119,7 +118,8 @@ esp_err_t frigo_set_assignment(frigo_slot_t slot, uint8_t sensor_idx);
  * destino NO tenia sonda (FRIGO_SONDA_AUSENTE, que es el caso que rompia el swap
  * que vivia en frigo_panel.c), la sonda se MUEVE y el otro rol se queda sin
  * ninguna. Antes, en ese caso, el primer paso del swap pedia asignar 0xFF -- que
- * frigo_set_assignment() rechaza -- y los dos roles acababan apuntando a la MISMA
+ * la API de asignacion de entonces rechazaba -- y los dos roles acababan
+ * apuntando a la MISMA
  * sonda: en AUTO el ventilador comparaba dos temperaturas identicas.
  *
  * Todo va bajo un solo cerrojo y un solo guardado en NVS, asi que no hay un

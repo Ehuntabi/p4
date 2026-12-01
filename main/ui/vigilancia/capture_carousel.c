@@ -120,7 +120,7 @@ static void capture_carousel_task(void *arg)
      * de la OTA (ota_update.c). Detectado el 08-sep-2026 con el simulador
      * activo en la P4 de reserva (mas carga que en produccion, lo hizo mas
      * facil de reproducir, pero el riesgo ya estaba sin el). */
-    /* dueno = false: el OTRO usuario de watchdog_suspend es la OTA (dueno=true).
+    /* dueno = false: el OTRO usuario de la suspension es la OTA (dueno=true).
      * Desde el 16-oct-2026 solo el mismo dueño puede reanudar y la suspension
      * caduca a los 10 min, asi que un carrusel atascado ya no deja la vigilancia
      * de LVGL apagada hasta el siguiente reinicio. */

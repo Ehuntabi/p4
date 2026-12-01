@@ -33,7 +33,6 @@ static const char *KEY_REASON = "reason";
 static const char *KEY_ARRANQUE = "arranque";
 typedef struct { uint32_t epoch; uint8_t motivo; } wd_arranque_nvs_t;
 
-
 /* Codigos de KEY_FORCED */
 #define WD_FORCED_LVGL    1   /* el monitor SW reinicio por UI/LVGL congelada */
 #define WD_FORCED_TAREA   2   /* ... o por una tarea sin latido */
@@ -62,7 +61,6 @@ static const char *s_reason_str = "Unknown";
 /* Motivo del ultimo arranque APUNTADO (0xFF = ninguno todavia). En RAM: se lee
  * de NVS una vez al arrancar, no cada vez que se pinta Ajustes. */
 static uint8_t s_arranque_reason_code = 0xFF;
-static volatile bool s_suspended = false;
 /* Quien la suspendio y hasta cuando (ver watchdog_suspend_ex). No van dentro del
  * critical de s_beat_mux: se leen/escriben desde tareas distintas (OTA, carrusel,
  * el monitor) y un bool/entero alineado se lee y se escribe de una pieza. */
@@ -166,7 +164,7 @@ static int wd_stalled_task(int64_t now)
     /* FUERA del critical: wd_suspendida() usa esp_timer_get_time() y puede
      * escribir en el log, y las dos cosas estan prohibidas dentro de una seccion
      * critica (interrupciones apagadas). Se consulta una vez por vuelta, que es
-     * lo mismo que hacia el `s_suspended` de antes. */
+     * lo mismo que hacia el booleano global de antes. */
     bool lvgl_suspendida = wd_suspendida();
     const bool ota_escribiendo = lvgl_suspendida && s_suspend_dueno;
     portENTER_CRITICAL(&s_beat_mux);
@@ -500,7 +498,7 @@ esp_err_t watchdog_init(void)
 
 /* CON DUEÑO Y CADUCIDAD (auditoria del 16-oct-2026).
  *
- * Esto era `s_suspended = suspend;` a secas: un bool sin dueño ni fecha. Dos
+ * Esto era un `suspend` a secas en un booleano global: sin dueño ni fecha. Dos
  * usuarios distintos lo comparten -- la OTA (ota_update.c) y el carrusel de
  * capturas (capture_carousel.c) -- y se pisaban: si la OTA reanudaba mientras el
  * carrusel seguia, la vigilancia de LVGL volvia a estar activa en medio de las
@@ -515,12 +513,6 @@ esp_err_t watchdog_init(void)
  *  - hay CADUCIDAD: pasados WD_SUSPEND_MAX_MS sin reanudar, la vigilancia vuelve
  *    sola. Un carrusel atascado deja de tapar un cuelgue real para siempre. */
 #define WD_SUSPEND_MAX_MS   (10 * 60 * 1000)   /* 10 min: el carrusel tarda ~2 */
-
-/* true = suspender, false = reanudar. 'dueno': ver watchdog_suspend_ex(). */
-void watchdog_suspend(bool suspend)
-{
-    watchdog_suspend_ex(suspend, false);
-}
 
 void watchdog_suspend_ex(bool suspend, bool dueno)
 {

@@ -247,17 +247,6 @@ static void sim_task(void *arg) {
 
 static bool sim_existe(const char *p) { struct stat st; return stat(p, &st) == 0; }
 
-/* Minuto del dia que es ahora mismo (0..1439). Se usa para que el dia
- * inventado acabe en el minuto actual y no a las 23:55. */
-static int sim_minuto_de_hoy(void)
-{
-    time_t ahora = time(NULL);
-    struct tm tml;
-    localtime_r(&ahora, &tml);
-    int m = tml.tm_hour * 60 + tml.tm_min;
-    return (m < 0) ? 0 : (m > 24 * 60 - 1 ? 24 * 60 - 1 : m);
-}
-
 /* Aparta el fichero del dia en curso antes de escribir el inventado.
  *
  * Hace falta porque el registrador YA ha escrito el csv de hoy: con la pantalla

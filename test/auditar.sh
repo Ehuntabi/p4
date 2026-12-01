@@ -909,6 +909,29 @@ else
     mal "lector de SD DESBALANCEADO (mas abrir que cerrar):$desbalance"
 fi
 
+echo "=== 15. Simbolos retirados: no vuelven (limpieza del 30-nov-2026) ==="
+# Codigo muerto quitado en la limpieza del 30-nov-2026 (ver
+# documentacion/AUDITORIA_2026-11-30_CODIGO_MUERTO.md). Si alguno reaparece es
+# que se ha recuperado codigo viejo de una rama, o que se ha vuelto a escribir
+# una funcion que ya no llama nadie: las dos cosas se dicen aqui y no dentro de
+# seis meses. NO estan los que se conservan a proposito (por ejemplo
+# watchdog_suspend_ex o los enganches de la maqueta), que esos no se borraron.
+# `grep -w` respeta el guion bajo: watchdog_suspend no casa con _ex, y
+# p4_api_cuerpo_alarma no casa con _sentido, que es justo lo que se quiere.
+RETIRADOS="alarma_silenciar_mask watchdog_suspend s_suspended sim_minuto_de_hoy ui_metric_set_value_font config_server_set_admin_credentials config_server_set_web_credentials frigo_set_assignment"
+resucitados=""
+for s in $RETIRADOS; do
+    hit=$(grep -rnwE "$s" main components --include="*.c" --include="*.h" 2>/dev/null | head -3)
+    [ -n "$hit" ] && resucitados="$resucitados$hit
+"
+done
+if [ -z "$resucitados" ]; then
+    ok "ninguno de los simbolos retirados ha vuelto"
+else
+    mal "simbolos retirados que han vuelto:"
+    printf '%s' "$resucitados" | sed 's/^/        /'
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

@@ -391,8 +391,7 @@ bool ui_overview_alarm_active(void)
 
 /* PONE el silencio que se pida, en los dos sentidos (13-oct-2026).
  *
- * alarma_silenciar_mask() solo puede CALLAR: salta las que ya estaban
- * silenciadas y no hay forma de des-silenciar desde fuera. La pantalla de
+ * Callar por mascara, sin poder des-silenciar, no basta: la pantalla de
  * cabina tiene un boton de altavoz que se enciende y se apaga, y al apagarlo
  * mandaba la misma mascara... que no hacia nada: el icono decia "sonido puesto"
  * y la P4 seguia callada. Y tras un reinicio con la alarma activa ya no habia
@@ -411,20 +410,5 @@ int alarma_silencio_poner(uint8_t mask, bool silenciar)
     }
     ESP_LOGI(TAG, "orden de %s mask=0x%02x: %d alarma(s); activas ahora 0x%02x",
              silenciar ? "silencio" : "VOLVER A SONAR", mask, n, alarma_estado_bits());
-    return n;
-}
-
-int alarma_silenciar_mask(uint8_t mask)
-{
-    int n = 0;
-    for (int i = 0; i < ALARMA_CUANTAS; i++) {
-        if (!(mask & s_bit[i])) continue;
-        if (!s_al[i].activa)    continue;   /* no habia nada que silenciar */
-        if (s_al[i].silenciada) continue;
-        alarma_silenciar((alarma_tipo_t)i);
-        n++;
-    }
-    ESP_LOGI(TAG, "orden de silencio mask=0x%02x: %d alarma(s) callada(s); "
-                  "activas ahora 0x%02x", mask, n, alarma_estado_bits());
     return n;
 }

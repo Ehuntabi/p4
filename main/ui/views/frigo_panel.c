@@ -140,10 +140,10 @@ static void refresh_dd_selections(void)
  * permutacion 1:1.
  *
  * LA OPERACION LA HACE frigo_asignar_rol_con_swap() (A16/D9, 17-oct-2026), no
- * este fichero. Antes se hacia aqui, en dos llamadas a frigo_set_assignment() y
- * sin mirar el retorno: cuando el slot destino NO tenia sonda (su assignment es
+ * este fichero. Antes se hacia aqui, en dos llamadas a la API de asignacion de
+ * entonces y sin mirar el retorno: cuando el slot destino NO tenia sonda (su assignment es
  * FRIGO_SONDA_AUSENTE = 0xFF) el primer paso pedia asignar 0xFF -- que
- * frigo_set_assignment() rechaza con ESP_ERR_INVALID_ARG -- y el segundo dejaba
+ * esa API rechazaba con ESP_ERR_INVALID_ARG -- y el segundo dejaba
  * los DOS roles apuntando a la MISMA sonda. En AUTO eso es el ventilador
  * comparando dos temperaturas identicas, y en pantalla dos roles con la misma
  * lectura sin avisar de nada.

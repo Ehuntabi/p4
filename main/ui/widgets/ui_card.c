@@ -176,7 +176,6 @@ lv_obj_t *ui_card_wrap_title_with(lv_obj_t *card, lv_obj_t *title,
     return header;
 }
 
-
 lv_obj_t *ui_card_set_title_img(lv_obj_t *card, const lv_img_dsc_t *img_src,
                                 const char *title, lv_color_t accent)
 {
@@ -280,7 +279,6 @@ lv_obj_t *ui_metric_create_compact(lv_obj_t *parent, const char *label_text)
     return box;
 }
 
-
 void ui_metric_set(lv_obj_t *metric, const char *value_str,
                    const char *unit_str, lv_color_t value_color)
 {
@@ -324,15 +322,6 @@ void ui_metric_set(lv_obj_t *metric, const char *value_str,
         if (strcmp(lv_label_get_text(unit), utxt) != 0)
             lv_label_set_text(unit, utxt);
     }
-}
-
-void ui_metric_set_value_font(lv_obj_t *metric, const lv_font_t *font)
-{
-    if (!metric || !font) return;
-    lv_obj_t *row = lv_obj_get_child(metric, 1);
-    if (!row) return;
-    lv_obj_t *value = lv_obj_get_child(row, 0);
-    if (value) lv_obj_set_style_text_font(value, font, 0);
 }
 
 void ui_metric_set_label(lv_obj_t *metric, const char *label_text,

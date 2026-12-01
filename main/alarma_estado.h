@@ -77,18 +77,8 @@ void alarma_alternar_silencio(alarma_tipo_t t);
  * "Activa" es la condicion, este sonando o no. */
 uint8_t alarma_estado_bits(void);
 
-/* Aplica un bitmask MINI_ALARM_* (lo que manda la cabina). Silencia las que
- * vengan en el mask Y esten activas. Deja traza en el log, porque es lo unico
- * que permite reconstruir despues por que sono o dejo de sonar.
- *
- * Devuelve cuantas alarmas ha silenciado de verdad (0 si el mask venia vacio o
- * si ninguna de esas estaba activa). Quien atiende la peticion contesta con ese
- * numero, para que la cabina pueda distinguir "hecho" de "no habia nada que
- * silenciar". */
-int alarma_silenciar_mask(uint8_t mask);
-
 /* Pone el silencio que se pida: true calla las alarmas de la mascara, false las
- * vuelve a dejar sonar. alarma_silenciar_mask() solo sabe callar, y con el boton
+ * vuelve a dejar sonar. Callar sin poder des-silenciar no basta, y con el boton
  * de altavoz de la cabina (que se enciende Y se apaga) eso dejaba el icono
  * mintiendo. Devuelve cuantas cambiaron. */
 int alarma_silencio_poner(uint8_t mask, bool silenciar);

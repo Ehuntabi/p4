@@ -84,7 +84,7 @@ static void ota_twdt_plazo(uint32_t ms)
 
 static void ota_wdt_suspend(bool suspend)
 {
-    /* dueno = true: la OTA es uno de los DOS usuarios de watchdog_suspend (el
+    /* dueno = true: la OTA es uno de los DOS usuarios de watchdog_suspend_ex (el
      * otro es el carrusel de capturas). Hay que decir quien es: solo el mismo
      * dueno puede reanudar (asi el carrusel no reanuda por debajo de una OTA) y
      * una suspension colgada caduca sola a los 10 minutos. */
@@ -485,7 +485,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
          * que httpd_req_recv casi nunca bloquea y el nucleo que atiende esta
          * tarea queda monopolizado por la escritura/borrado de flash: el Task
          * Watchdog de ESP-IDF (distinto del watchdog.c del proyecto, y NO
-         * cubierto por watchdog_suspend) puede pillar sin latido incluso a la
+         * cubierto por watchdog_suspend_ex) puede pillar sin latido incluso a la
          * tarea IDLE de ese nucleo y reiniciar la placa a medias. Reproducido
          * 2026-08-13: "task_wdt ... cam_stream / IDLE0" con Reset reason
          * "Watchdog (TASK)". */

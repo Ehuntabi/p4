@@ -641,11 +641,11 @@ static void reactivate_portal_cb(lv_event_t *e)
  * pinta el resultado bajo lvgl_port_lock.
  *
  * Y LAS CREDENCIALES PASAN POR LAS APIs DE config_server_auth.c (A7-05, misma
- * auditoria): config_server_set_web_credentials()/set_admin_credentials() son
- * la UNICA validacion y el UNICO sitio que escribe http_user/http_pass/
- * adm_user/adm_pass. Los chequeos de longitud de aqui arriba solo existen para
- * poder decirlo antes de encolar; si las APIs cambian sus limites, cambian aqui
- * tambien (estan anotados en cada uno). */
+ * auditoria): config_server_escribir_credenciales() es la UNICA validacion y
+ * el UNICO sitio que escribe http_user/http_pass/adm_user/adm_pass. Los
+ * chequeos de longitud de aqui arriba solo existen para poder decirlo antes de
+ * encolar; si esa API cambia sus limites, cambian aqui tambien (estan anotados
+ * en cada uno). */
 typedef struct {
     char ssid[33];
     char pass[65];       /* la clave del AP; las APIs la recortan a 32 al validar */
@@ -907,7 +907,7 @@ static void wifi_save_cb(lv_event_t *e)
     /* TOPE 32, NO 63 (5-nov-2026, auditoria). WPA2 admite 63, pero esta clave es
      * TAMBIEN la del portal abierto (usuario + clave) y ahi los buffers son de
      * 33: http_auth_init() lee "http_pass" en pass[33] (config_server_auth.c) y
-     * config_server_set_web_credentials() rechaza mas de 32. Con una clave de
+     * config_server_escribir_credenciales() rechaza mas de 32. Con una clave de
      * 33-63 el guardado decia "Guardado", el portal seguia con la vieja y, al
      * reiniciar, http_pass no cabia -> el portal entero contestaba 401. Mejor
      * no dejarla entrar desde aqui y decirlo claro. */

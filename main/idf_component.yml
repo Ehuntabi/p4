@@ -13,7 +13,12 @@ dependencies:
   # WDT 5 s). No dependemos del componente managed para no traerlo de
   # vuelta a managed_components/. Ver components/esp_lcd_jd9165/.
   espressif/esp_lcd_touch_gt911:
-    version: ^1
+    # La 1.2.2 broto sola al re-resolver dependencias el 30-nov-2026, en una
+    # tanda que no era de dependencias: el rango ^1 la deja entrar sin probarla
+    # en placa (el GT911 es el tactil). Se fija la 1.2.1, que es la que llevaba
+    # la v5.36 probada; subirla es una decision aparte, con la placa delante
+    # (mismo criterio que esp_lvgl_port, 2026-08-08).
+    version: '1.2.1'
   espressif/esp_lcd_touch:
     version: ^1.1.2
   # Salto de esp_hosted 0.0.27 -> 2.12.13 el 23-sep-2026 (tanda de la radio).
