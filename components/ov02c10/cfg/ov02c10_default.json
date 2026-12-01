@@ -182,7 +182,19 @@
                             1.245
                         ]
                     }
-                ]
+                ],
+                "gain_lut": {
+                    "enable": true,
+                    "table": [
+                        { "gain": 1.0,   "strength": 1.0 },
+                        { "gain": 4.0,   "strength": 0.9 },
+                        { "gain": 8.0,   "strength": 0.8 },
+                        { "gain": 16.0,  "strength": 0.7 },
+                        { "gain": 32.0,  "strength": 0.55 },
+                        { "gain": 64.0,  "strength": 0.45 },
+                        { "gain": 126.0, "strength": 0.4 }
+                    ]
+                }
             }
         },
         "adn": {
@@ -305,6 +317,40 @@
                             1
                         ]
                     }
+                },
+                {
+                    "gain": 96,
+                    "param": {
+                        "level": 9,
+                        "matrix": [
+                            1,
+                            2,
+                            1,
+                            2,
+                            3,
+                            2,
+                            1,
+                            2,
+                            1
+                        ]
+                    }
+                },
+                {
+                    "gain": 126,
+                    "param": {
+                        "level": 10,
+                        "matrix": [
+                            1,
+                            1,
+                            1,
+                            1,
+                            3,
+                            1,
+                            1,
+                            1,
+                            1
+                        ]
+                    }
                 }
             ],
             "demosaic": [
@@ -402,10 +448,30 @@
                 {
                     "gain": 65,
                     "param": {
-                        "h_thresh": 20,
-                        "l_thresh": 5,
-                        "h_coeff": 1.625,
-                        "m_coeff": 1.225,
+                        "h_thresh": 24,
+                        "l_thresh": 8,
+                        "h_coeff": 1.35,
+                        "m_coeff": 1.1,
+                        "matrix": [
+                            1,
+                            1,
+                            1,
+                            1,
+                            1,
+                            1,
+                            1,
+                            1,
+                            1
+                        ]
+                    }
+                },
+                {
+                    "gain": 126,
+                    "param": {
+                        "h_thresh": 28,
+                        "l_thresh": 10,
+                        "h_coeff": 1.2,
+                        "m_coeff": 1.0,
                         "matrix": [
                             1,
                             1,

@@ -682,15 +682,12 @@ bool camera_snapshot_jpeg(uint8_t **out, size_t *out_len)
     /* Imagen CORRUPTA (ver grano_miniatura): no se sirve. Una foto de un sensor
      * atascado son ~350 KB de ruido, y eso no vale ni para la galeria ni para la
      * app. La recuperacion la lleva el bucle de captura (cam_recupera_task) en
-     * cuanto detecta CAM_GRANO_SEGUIDAS fotogramas malos; aqui solo se evita
-     * guardar basura mientras tanto. Si el sensor sigue igual tras las 3
-     * recuperaciones, esto deja de servir fotos y el portal lo dice (salud). */
-    if (s_cam_corrupta) {
-        ESP_LOGE(TAG, "NO sirvo la foto: imagen CORRUPTA (grano %d, umbral %d); "
-                      "la recuperacion la lleva el bucle de captura",
-                 s_cam_grano, CAM_GRANO_UMBRAL);
-        return false;
-    }
+     * cuanto detecta CAM_GRANO_SEGUIDAS fotogramas malos. La comprobacion se
+     * hace DESPUES de despertar a la camara (mas abajo), no aqui: despertarla es
+     * justo lo que deja correr los fotogramas que necesita la recuperacion para
+     * limpiar el aviso. Antes se salia aqui, sin despertar: en reposo nadie
+     * pedia fotogramas, el aviso no se limpiaba nunca y /snapshot se quedaba en
+     * 503 hasta reiniciar la placa. */
 
     /* Con la camara EN REPOSO (ni vigilancia ni auto-brillo) la ultima
      * miniatura puede ser de hace horas, y esto sirve fotos: hay que despertarla
@@ -735,6 +732,13 @@ bool camera_snapshot_jpeg(uint8_t **out, size_t *out_len)
             ESP_LOGW(TAG, "foto servida con AE/AWB sin asentar tras 3 s");
         }
         s_frame_pedido = false;   /* ya tenemos imagen: la camara puede dormir */
+    }
+
+    if (s_cam_corrupta) {
+        ESP_LOGE(TAG, "NO sirvo la foto: imagen CORRUPTA (grano %d, umbral %d); "
+                      "la recuperacion la lleva el bucle de captura",
+                 s_cam_grano, CAM_GRANO_UMBRAL);
+        return false;
     }
 
     if (s_jpeg_mutex) xSemaphoreTake(s_jpeg_mutex, portMAX_DELAY);
