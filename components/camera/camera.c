@@ -120,6 +120,19 @@ static volatile int  s_thumb_act  = -1;               /* -1 = aun sin frame */
 #define CAM_GRANO_UMBRAL   15
 #define CAM_GRANO_SEGUIDAS 3    /* fotogramas seguidos con grano alto */
 #define CAM_GRANO_BUENAS   5    /* seguidos normales para darla por buena */
+/* ── NOCHE: el grano alto NO es corrupcion si la luz es poca ────────────────
+ *
+ * En una habitacion a oscuras el AGC del ISP sube la ganancia del sensor al
+ * maximo y el ruido dispara el detector de grano: la camara se declaraba
+ * "corrupta", lanzaba la recuperacion y /snapshot quedaba en 503 hasta
+ * reiniciar (visto el 01-dic-2026 al quedarse la habitacion sin luz). La
+ * ganancia del sensor es la medida REAL de la luz que entra: se lee del
+ * control V4L2_CID_GAIN (indice 0..191; con el mapa ANA, 96 = 8x, 160 = 32x,
+ * 191 = 63x). Por encima de 8x el grano es noche y no cuenta como corrupcion;
+ * la corrupcion de verdad se sigue detectando por debajo. */
+#define CAM_GRANO_GAIN_OSCURO 96   /* indice de ganancia; 96 = 8x */
+static volatile int  s_cam_ganancia = -1;  /* ultimo indice leido (diagnostico) */
+static bool          s_cam_oscuro   = false; /* para no repetir el aviso */
 static volatile bool s_cam_corrupta = false;
 static int  s_cam_grano_alto   = 0;
 static int  s_cam_grano_bueno  = 0;
@@ -255,6 +268,26 @@ static uint8_t frame_luma(const uint8_t *p, uint32_t bytes)
             cnt++;
         }
     return cnt ? (uint8_t)(sum / cnt) : 0;
+}
+
+/* Indice de ganancia del sensor (V4L2_CID_GAIN, menu 0..191): -1 si el driver
+ * no lo expone (entonces el gate queda desactivado y todo sigue como antes).
+ * Es una lectura cacheada del driver, sin I2C. Ver CAM_GRANO_GAIN_OSCURO. */
+static int cam_ganancia_indice(int fd)
+{
+    int32_t idx = -1;
+    struct v4l2_ext_control ctrl = {
+        .id   = V4L2_CID_GAIN,
+        .size = sizeof(idx),
+        .p_u8 = (uint8_t *)&idx,
+    };
+    struct v4l2_ext_controls ctrls = {
+        .ctrl_class = V4L2_CID_USER_CLASS,
+        .count      = 1,
+        .controls   = &ctrl,
+    };
+    if (ioctl(fd, VIDIOC_G_EXT_CTRLS, &ctrls) != 0) return -1;
+    return (int)idx;
 }
 
 /* RGB565 1920x1080 -> RGB888 960x540 usando el PPA (acelerador de imagen del P4).
@@ -2002,11 +2035,28 @@ static void camera_stream_task(void *arg)
                         s_firma_seguidas = 0;
                         s_thumb_estable = false;
                     }
-                    /* ¿Imagen corrupta? Ver CAM_GRANO_UMBRAL. */
+                    /* ¿Imagen corrupta? Ver CAM_GRANO_UMBRAL. Antes de decidir,
+                     * se mira la ganancia REAL del sensor: de noche el grano es
+                     * ruido esperado, no un sensor roto (CAM_GRANO_GAIN_OSCURO). */
                     s_cam_grano = grano_miniatura(s_thumb[back]);
+                    const int ganancia = cam_ganancia_indice(fd);
+                    if (ganancia >= 0) s_cam_ganancia = ganancia;
+                    const bool oscuro = (ganancia >= CAM_GRANO_GAIN_OSCURO);
+                    if (oscuro != s_cam_oscuro) {
+                        s_cam_oscuro = oscuro;
+                        if (oscuro) {
+                            ESP_LOGI(TAG, "CAMARA: poca luz (ganancia %d, umbral %d): el grano alto no cuenta como corrupcion",
+                                     ganancia, CAM_GRANO_GAIN_OSCURO);
+                        } else {
+                            ESP_LOGI(TAG, "CAMARA: luz normal (ganancia %d): vuelve la deteccion de corrupcion", ganancia);
+                        }
+                    }
                     if (s_cam_grano > CAM_GRANO_UMBRAL) {
                         s_cam_grano_bueno = 0;
-                        if (!s_cam_corrupta && ++s_cam_grano_alto >= CAM_GRANO_SEGUIDAS) {
+                        if (oscuro) {
+                            /* Noche: no se acumula racha ni se lanza la recuperacion. */
+                            s_cam_grano_alto = 0;
+                        } else if (!s_cam_corrupta && ++s_cam_grano_alto >= CAM_GRANO_SEGUIDAS) {
                             s_cam_corrupta = true;
                             ESP_LOGE(TAG, "CAMARA: imagen corrupta (grano %d, umbral %d) en %d fotogramas seguidos",
                                      s_cam_grano, CAM_GRANO_UMBRAL, s_cam_grano_alto);
@@ -2047,8 +2097,13 @@ static void camera_stream_task(void *arg)
                         int r_medio = 0, rosa = 0;
                         s_cam_rg = rojo_miniatura(s_thumb[back], &r_medio, &rosa);
                         s_cam_rosa = rosa;
-                        const bool rojo = (s_cam_rg >= CAM_ROJO_RG_UMBRAL ||
-                                           rosa >= CAM_ROJO_ROSA) && r_medio >= CAM_ROJO_R_MIN;
+                        /* En poca luz el AWB no es fiable (R/G alto por el ruido y
+                         * la escena): no se avisa de "imagen roja" ni se cuenta la
+                         * racha. El aviso es para el AWB desbocado tras recuperar
+                         * el sensor, no para la penumbra (01-dic-2026). */
+                        const bool rojo = !oscuro &&
+                            (s_cam_rg >= CAM_ROJO_RG_UMBRAL ||
+                             rosa >= CAM_ROJO_ROSA) && r_medio >= CAM_ROJO_R_MIN;
                         if (rojo) {
                             const int64_t ahora = esp_timer_get_time() / 1000;
                             if (!s_cam_rojo_desde_ms) s_cam_rojo_desde_ms = ahora;

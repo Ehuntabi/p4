@@ -513,6 +513,22 @@ if grep -q "if (s_cam_corrupta)" $CAM; then
 else
     mal "se sirven fotos de un sensor corrupto: ~350 KB de ruido a la galeria y a la app"
 fi
+# 6) De noche el grano alto NO es corrupcion: si la ganancia del sensor esta
+#    alta (poca luz), el detector no debe marcar "corrupta" ni lanzar la
+#    recuperacion. Sin esto, al quedarse la habitacion a oscuras la camara se
+#    declaraba corrupta y /snapshot quedaba en 503 hasta reiniciar (medido el
+#    01-dic-2026).
+if grep -q "V4L2_CID_GAIN" $CAM && grep -q "CAM_GRANO_GAIN_OSCURO" $CAM \
+   && grep -q "cam_ganancia_indice" $CAM; then
+    ok "la noche (ganancia alta) no se confunde con un sensor corrupto"
+else
+    mal "sin el gate de ganancia, la camara a oscuras se declara corrupta y /snapshot queda en 503"
+fi
+if grep -q "const bool rojo = !oscuro" $CAM; then
+    ok "en poca luz tampoco se avisa de imagen roja (el AWB no es fiable)"
+else
+    mal "en poca luz el aviso de imagen roja salta por ruido y el portal dice 'reiniciando' sin reiniciar"
+fi
 
 AEMODE=$(python3 -c "import json;print(json.load(open('$CAMJSON'))['OV02C10']['agc'].get('mode',''))" 2>/dev/null)
 if [ "$AEMODE" = "low_light_priority" ]; then
