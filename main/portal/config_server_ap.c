@@ -152,6 +152,70 @@ int config_server_ap_clientes(void)
     return n > 0 ? n : 0;
 }
 
+/* ── Señal de la pantalla de cabina (06-dic-2026, pedido por el dueño) ──────
+ * La cabina es un cliente STA de ESTE AP, asi que su RSSI sale de la lista de
+ * asociados. Se MUESTREA en la tarea de trabajos (cada 10 s, la misma vuelta
+ * del vigilante) y se guarda en RAM: esp_wifi_ap_get_sta_list() es un RPC al
+ * C6 y NO se puede llamar desde la tarea de LVGL (congelaria la UI). Ajustes
+ * solo lee el valor cacheado.
+ *
+ * PARA QUE SIRVE la IP del latido: en la lista de asociados hay mas de uno si
+ * hay un movil mirando el portal. Se identifica la cabina por la IP desde la
+ * que llega su latido, cruzandola con las concesiones DHCP. Si la cabina se
+ * puso IP FIJA (192.168.4.200+... cuando el DHCP no responde), el cruce no la
+ * encuentra: en ese caso, con UN solo asociado, ese es la cabina (y el latido
+ * fresco confirma que esta viva). */
+#define CABINA_LATIDO_VIVO_S 15
+
+static volatile int s_cabina_rssi;   /* 0 = sin dato; si no, dBm (negativo) */
+
+int config_server_cabina_rssi(void)
+{
+    int v = s_cabina_rssi;
+    return v < 0 ? v : 0;
+}
+
+/* Corre en la tarea de trabajos: RPC permitido. */
+static void ap_muestrea_cabina(void)
+{
+    udp_latido_info_t lat;
+    udp_latido_estado(&lat);
+    if (!lat.hay_datos || lat.seg_desde_latido < 0 ||
+        lat.seg_desde_latido >= CABINA_LATIDO_VIVO_S) {
+        s_cabina_rssi = 0;   /* cabina apagada o muda: no hay senal que enseñar */
+        return;
+    }
+
+    wifi_sta_list_t stas;
+    memset(&stas, 0, sizeof(stas));
+    if (esp_wifi_ap_get_sta_list(&stas) != ESP_OK || stas.num == 0) {
+        s_cabina_rssi = 0;
+        return;
+    }
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (!netif) { s_cabina_rssi = 0; return; }
+
+    int n = stas.num < 8 ? stas.num : 8;
+    esp_netif_pair_mac_ip_t pares[8];
+    memset(pares, 0, sizeof(pares));
+    for (int i = 0; i < n; i++) memcpy(pares[i].mac, stas.sta[i].mac, 6);
+    /* Las MAC son ENTRADA e IP SALIDA (ver el comentario de ap_concesiones_vivas). */
+    if (esp_netif_dhcps_get_clients_by_mac(netif, n, pares) != ESP_OK) {
+        s_cabina_rssi = 0;
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        if (pares[i].ip.addr == lat.ip_mini) {
+            s_cabina_rssi = stas.sta[i].rssi;
+            return;
+        }
+    }
+    /* IP fija o tabla DHCP vacia: si solo hay un asociado, es la cabina. Con
+     * varios no se adivina (podria ser el movil), mejor "--" que un numero de
+     * otro aparato. */
+    s_cabina_rssi = (stas.num == 1) ? stas.sta[0].rssi : 0;
+}
+
 /* ── Ciclo de vida del portal/AP: UNA cola, UNA tarea ───────────────────────
  *
  * Arrancar y parar el portal se pedia antes desde tres contextos distintos (la
@@ -611,6 +675,11 @@ static void vigila_pon_a_cero(bool placa_ok)
 /* Esto SI corre en la tarea de trabajos, donde bloquearse no rompe nada. */
 static void dhcp_vigila_job(void)
 {
+    /* La senal de la cabina se refresca en CADA vuelta (10 s), antes de los
+     * caminos que salen pronto: si solo se midiera en el camino sano, un dia
+     * con el AP reparandose dejaria Ajustes enseñando "--" sin motivo. */
+    ap_muestrea_cabina();
+
     int asoc = ap_asociados();
     int conc = ap_concesiones_vivas();
     if (asoc < 0 || conc < 0) return;          /* no se pudo mirar: no se actua */

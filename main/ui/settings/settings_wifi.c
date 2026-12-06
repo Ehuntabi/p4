@@ -88,6 +88,10 @@ static lv_obj_t *s_adm_ojito;        /* boton para leerla escrita */
 static lv_obj_t *s_ssid_ta;          /* campo del nombre de la red */
 static lv_obj_t *s_pass_ta;          /* campo de la clave del punto de acceso */
 static lv_obj_t *s_wifi_estado = NULL;   /* respuesta del boton Guardar */
+static lv_obj_t *s_cabina_lbl = NULL;    /* nivel de senal de la pantalla cabina */
+static lv_obj_t *s_wifi_page = NULL;     /* la pagina, para refrescar solo si se ve */
+static lv_timer_t *s_cabina_timer = NULL;
+static ui_state_t *s_wifi_ui = NULL;     /* para saber si el AP esta encendido */
 void password_toggle_btn_event_cb(lv_event_t *e);
 
 /* Pinta la IP del AP donde toca, o "--" si el AP esta apagado. */
@@ -101,6 +105,49 @@ static void wifi_pintar_ip_ap(ui_state_t *ui)
     } else {
         lv_label_set_text(ui->wifi.ap_ip, "IP: -- (AP apagado)");
     }
+}
+
+/* Señal de la pantalla de cabina, que es un cliente de ESTE AP.
+ *
+ * Se pinta desde RAM: el valor lo muestrea config_server_ap.c cada 10 s en su
+ * tarea, porque preguntar a la radio es un RPC al C6 y no se puede hacer desde
+ * LVGL (congelaria la pantalla). El temporizador de abajo solo relee el numero.
+ *
+ * Umbrales orientativos (2,4 GHz): -60 dBm o mejor es buena; hasta -72 regular;
+ * por debajo, floja. */
+static void wifi_pintar_cabina(void)
+{
+    if (!s_cabina_lbl) return;
+    if (s_wifi_ui && s_wifi_ui->wifi.ap_enable &&
+        !lv_obj_has_state(s_wifi_ui->wifi.ap_enable, LV_STATE_CHECKED)) {
+        lv_label_set_text(s_cabina_lbl, "Cabina: -- (AP apagado)");
+        lv_obj_set_style_text_color(s_cabina_lbl, UI_COLOR_TEXT_DIM, 0);
+        return;
+    }
+    int rssi = config_server_cabina_rssi();
+    if (rssi >= 0) {
+        lv_label_set_text(s_cabina_lbl, "Cabina: -- (sin conexion)");
+        lv_obj_set_style_text_color(s_cabina_lbl, UI_COLOR_TEXT_DIM, 0);
+        return;
+    }
+
+    lv_color_t color;
+    const char *calidad;
+    if (rssi >= -60)      { calidad = "buena";   color = UI_COLOR_GREEN;  }
+    else if (rssi >= -72) { calidad = "regular"; color = UI_COLOR_YELLOW; }
+    else                  { calidad = "floja";   color = UI_COLOR_RED;    }
+
+    lv_label_set_text_fmt(s_cabina_lbl, "Cabina: %d dBm (%s)", rssi, calidad);
+    lv_obj_set_style_text_color(s_cabina_lbl, color, 0);
+}
+
+static void cabina_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    /* Solo mientras la pagina se esta viendo: en otra pestaña no hay nada que
+     * refrescar, y este temporizador corre en la tarea de LVGL. */
+    if (!s_wifi_page || !lv_obj_is_visible(s_wifi_page)) return;
+    wifi_pintar_cabina();
 }
 
 static void ap_switch_cb(lv_event_t *e)
@@ -127,6 +174,7 @@ static void ap_switch_cb(lv_event_t *e)
     ui_wifi_set_enabled_cache(checked);   /* el icono de la barra cachea el flag */
     config_server_request_wifi_apply();
     wifi_pintar_ip_ap(ui);   /* encender/apagar cambia la IP del AP (o la deja en --) */
+    wifi_pintar_cabina();    /* con el AP apagado no hay cabina a la que medir */
 }
 
 void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
@@ -135,6 +183,8 @@ void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
                                uint8_t ap_enabled)
 {
     (void)ap_enabled;
+    s_wifi_page = page_wifi;
+    s_wifi_ui = ui;
     style_settings_scrollbar(page_wifi);
     /* Root container: ROW_WRAP + SPACE_BETWEEN para que las 2 primeras
      * cards (Punto de acceso + Pagina inicial portal) queden lado a lado
@@ -190,6 +240,16 @@ void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
     lv_obj_set_style_text_font(ui->wifi.ap_ip, &lv_font_montserrat_20_es, 0);
     lv_obj_set_style_text_color(ui->wifi.ap_ip, UI_COLOR_TEXT_DIM, 0);
     wifi_pintar_ip_ap(ui);   /* que se vea ya al entrar, no solo al tocar el interruptor */
+
+    /* Nivel de senal de la pantalla de cabina (pedido del dueño, 06-dic-2026).
+     * La cabina es un cliente de este AP; el numero sale de la lista de
+     * asociados y se refresca solo mientras esta pagina se ve. */
+    s_cabina_lbl = lv_label_create(card1);
+    lv_obj_set_style_text_font(s_cabina_lbl, &lv_font_montserrat_20_es, 0);
+    lv_obj_set_style_text_color(s_cabina_lbl, UI_COLOR_TEXT_DIM, 0);
+    lv_obj_set_width(s_cabina_lbl, lv_pct(100));
+    lv_label_set_long_mode(s_cabina_lbl, LV_LABEL_LONG_DOT);
+    wifi_pintar_cabina();
 
     /* SSID row: label + input */
     lv_obj_t *ssid_row = lv_obj_create(card1);
@@ -574,6 +634,13 @@ void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
     lv_coord_t h_ap = lv_obj_get_height(card1);
     if (h_ap > lv_obj_get_height(card4)) {
         lv_obj_set_height(card4, h_ap);
+    }
+
+    /* Refresco de la senal de la cabina: cada 2 s y solo si la pagina se ve.
+     * Lee RAM (el RPC al C6 lo hace la tarea del AP, ver config_server_ap.c),
+     * asi que este temporizador no congela la UI. */
+    if (!s_cabina_timer) {
+        s_cabina_timer = lv_timer_create(cabina_timer_cb, 2000, NULL);
     }
 }
 

@@ -17,6 +17,12 @@ esp_err_t wifi_ap_init(void);
 // Es una lectura de RAM (contador de eventos), segura desde la tarea de LVGL.
 int config_server_ap_clientes(void);
 
+// Nivel de senal (dBm, negativo) de la pantalla de cabina asociada a este AP,
+// o 0 si no hay dato (cabina apagada, muda o no identificada). Es una lectura
+// de RAM: la mide la tarea del vigilante del AP cada 10 s (el RPC al C6 no se
+// puede hacer desde LVGL). Segura desde la tarea de LVGL.
+int config_server_cabina_rssi(void);
+
 // Mount SPIFFS and start HTTP config server
 esp_err_t config_server_start(void);
 
