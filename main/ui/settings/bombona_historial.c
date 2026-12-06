@@ -17,6 +17,12 @@
  * resumen ocupa siempre 104 px y las columnas 384, y lo que cambia es solo el
  * contenido que se desplaza dentro de cada columna.
  *
+ * TERCERA VUELTA (06-dic-2026): cada columna es una TABLA con rotulos fijos
+ * (FECHA / DURACION / UD / IMPORTE) y las cifras alineadas a la derecha, para
+ * que los importes queden en columna. Los precios llevan SIEMPRE dos
+ * decimales (19,00 EUR y no 19 EUR) y la barra de scroll se ve cuando la
+ * lista es mas larga que su tarjeta.
+ *
  * La lectura de la SD/NVS NO se hace en el callback del boton: la hace
  * hist_task(), y el pintado se hace al final con el cerrojo de LVGL. Asi la
  * pantalla se abre al instante y una tarjeta lenta no congela la UI.
@@ -68,9 +74,8 @@ static void precio_txt(float precio, const char *moneda, char *out, size_t n)
     char num[24];
     snprintf(num, sizeof num, "%.2f", (double)precio);
     for (char *p = num; *p; p++) if (*p == '.') *p = ',';
-    size_t l = strlen(num);
-    if (l >= 3 && num[l - 3] == ',' && num[l - 2] == '0' && num[l - 1] == '0')
-        num[l - 3] = 0;                       /* 25,00 -> 25 */
+    /* SIEMPRE dos decimales (peticion del dueno): antes 25,00 salia "25" y en
+     * una columna tabulada los importes no quedaban a la misma altura. */
     if (moneda && moneda[0]) snprintf(out, n, "%s %s", num, moneda);
     else                     snprintf(out, n, "%s", num);
 }
@@ -98,33 +103,84 @@ static void texto_vacio(lv_obj_t *padre, const char *txt)
     lv_label_set_text(l, txt);
 }
 
-/* Fila de dato: fecha a la izquierda, resultado a la derecha. */
-static void fila(lv_obj_t *padre, const char *izq, const char *der)
+/* Columnas de cada historico: rotulo, ancho relativo y alineacion. Las dos
+ * listas comparten la idea (fecha a la izquierda, numeros a la derecha) pero
+ * no las mismas columnas: un cambio dura dias y una compra tiene unidades e
+ * importe. Cada campo va en SU etiqueta, con ancho fijo y alineado, para que
+ * los numeros queden tabulados aunque el texto vecino cambie de largo. */
+typedef struct {
+    const char *rot;
+    lv_coord_t  pct;
+    int         alin;   /* LV_TEXT_ALIGN_* */
+} col_t;
+
+static const col_t COLS_CAMBIOS[] = {
+    { "FECHA",    60, LV_TEXT_ALIGN_LEFT  },
+    { "DURACIÓN", 40, LV_TEXT_ALIGN_RIGHT },
+};
+
+static const col_t COLS_COMPRAS[] = {
+    { "FECHA",   46, LV_TEXT_ALIGN_LEFT  },
+    { "UD",      16, LV_TEXT_ALIGN_RIGHT },
+    { "IMPORTE", 38, LV_TEXT_ALIGN_RIGHT },
+};
+
+/* Fila de la tabla: el contenedor. Los hijos se colocan a lo ancho con un
+ * porcentaje del ancho util de la fila, asi las columnas de la cabecera y las
+ * de los datos caen exactamente en el mismo sitio. */
+static lv_obj_t *fila_tabla(lv_obj_t *padre, lv_coord_t alto)
 {
     lv_obj_t *row = lv_obj_create(padre);
     lv_obj_remove_style_all(row);
     lv_obj_set_width(row, lv_pct(100));
-    lv_obj_set_height(row, 36);
+    lv_obj_set_height(row, alto);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_layout(row, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN,
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_hor(row, UI_PAD_4, 0);
+    /* Mas relleno a la derecha que a la izquierda: ahi va la barra de scroll
+     * (8 px + 8 de separacion), que se pinta ENCIMA de la fila. Sin este hueco
+     * la barra tapaba el final de "40 días" y de "19,90 EUR" (visto en el
+     * banco con 12 cambios y 16 compras). */
+    lv_obj_set_style_pad_left(row, UI_PAD_4, 0);
+    lv_obj_set_style_pad_right(row, UI_PAD_20, 0);
+    return row;
+}
+
+/* Cabecera de la tabla (los rotulos): una vez por columna, no se desplaza. */
+static void tabla_cabecera(lv_obj_t *card, const col_t *cols, int n)
+{
+    lv_obj_t *row = fila_tabla(card, 20);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *l = lv_label_create(row);
+        lv_obj_set_width(l, lv_pct(cols[i].pct));
+        lv_obj_set_style_text_font(l, UI_FONT_SMALL, 0);
+        lv_obj_set_style_text_color(l, UI_COLOR_TEXT_DIM, 0);
+        lv_obj_set_style_text_align(l, cols[i].alin, 0);
+        lv_label_set_text(l, cols[i].rot);
+    }
+}
+
+/* Fila de datos. val[] tiene un texto por columna; si una viene vacia se
+ * deja en blanco. La primera columna (fecha) va suave y el resto destacado. */
+static void tabla_dato(lv_obj_t *padre, const col_t *cols, int n,
+                       const char *const *val)
+{
+    lv_obj_t *row = fila_tabla(padre, 36);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_color(row, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_border_width(row, 1, 0);
     lv_obj_set_style_border_opa(row, LV_OPA_60, 0);
 
-    lv_obj_t *l = lv_label_create(row);
-    lv_obj_set_style_text_font(l, UI_FONT_TEXT, 0);
-    lv_obj_set_style_text_color(l, UI_COLOR_TEXT_SOFT, 0);
-    lv_label_set_text(l, izq);
-
-    lv_obj_t *r = lv_label_create(row);
-    lv_obj_set_style_text_font(r, UI_FONT_TEXT_SB, 0);
-    lv_obj_set_style_text_color(r, UI_COLOR_TEXT, 0);
-    lv_label_set_text(r, der);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *l = lv_label_create(row);
+        lv_obj_set_width(l, lv_pct(cols[i].pct));
+        lv_obj_set_style_text_font(l, i == 0 ? UI_FONT_TEXT : UI_FONT_TEXT_SB, 0);
+        lv_obj_set_style_text_color(l, i == 0 ? UI_COLOR_TEXT_SOFT : UI_COLOR_TEXT, 0);
+        lv_obj_set_style_text_align(l, cols[i].alin, 0);
+        lv_label_set_text(l, val[i] ? val[i] : "");
+    }
 }
 
 /* Lista desplazable dentro de una tarjeta. */
@@ -139,6 +195,15 @@ static lv_obj_t *lista(lv_obj_t *card, lv_coord_t alto)
     lv_obj_set_style_pad_gap(l, 0, 0);
     lv_obj_set_scroll_dir(l, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(l, LV_SCROLLBAR_MODE_AUTO);
+    /* lv_obj_remove_style_all() se lleva TAMBIEN el estilo de la barra: sin
+     * ancho ni color, LV_SCROLLBAR_MODE_AUTO la activa pero no se ve, y con
+     * muchas filas nadie sabria que la lista sigue hacia abajo. Mismo aspecto
+     * que la barra de Ajustes (settings_panel.c). */
+    lv_obj_set_style_bg_color(l, UI_COLOR_ORANGE, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(l, LV_OPA_80, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(l, 8, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(l, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(l, 8, LV_PART_SCROLLBAR);
     return l;
 }
 
@@ -222,31 +287,37 @@ static void tarjeta_resumen(void)
     }
 }
 
-/* ── Una columna: tarjeta con cabecera y lista desplazable ───────────────── */
+/* ── Una columna: tarjeta con cabecera, rotulos y lista desplazable ──────── */
 
 static lv_obj_t *columna(lv_obj_t *padre, const char *titulo,
-                         lv_coord_t ancho_pct, lv_color_t acento)
+                         const col_t *cols, int ncols, lv_color_t acento)
 {
     lv_obj_t *card = ui_card_create(padre, acento);
-    lv_obj_set_width(card, lv_pct(ancho_pct));
+    lv_obj_set_width(card, lv_pct(49));
     lv_obj_set_height(card, 384);
     lv_obj_t *hdr = ui_card_set_title(card, "", titulo, acento);
 
+    /* Los rotulos van FUERA de la lista: si se desplazaran con los datos, al
+     * bajar dejarian de verse y los numeros quedarian sin referencia. */
+    tabla_cabecera(card, cols, ncols);
+
     /* La lista ocupa lo que queda: alto fijo de la tarjeta menos su relleno,
-     * la cabecera y el hueco de la cabecera. Asi vale con cualquier titulo. */
+     * la cabecera, los rotulos y los tres huecos. Asi vale con cualquier
+     * titulo y el total sigue sumando 384 px (la maqueta no se mueve). */
     lv_obj_update_layout(card);
     lv_coord_t hh = lv_obj_get_height(hdr);
     if (hh <= 0 || hh > 80) hh = 40;   /* medida creible o la tipica de la cabecera */
-    lv_coord_t alto = 384 - (UI_PAD_CARD * 2) - hh - UI_GAP_CARD;
+    lv_coord_t alto = 384 - (UI_PAD_CARD * 2) - hh - (UI_GAP_CARD * 2) - 20;
     if (alto < 80) alto = 80;
     return lista(card, alto);
 }
 
 static void tarjeta_cambios(lv_obj_t *padre)
 {
+    enum { NC = (int)(sizeof COLS_CAMBIOS / sizeof COLS_CAMBIOS[0]) };
     char titulo[40];
     snprintf(titulo, sizeof titulo, "CAMBIOS (%d)", (int)s_cambios.n);
-    lv_obj_t *body = columna(padre, titulo, 49, UI_COLOR_ORANGE);
+    lv_obj_t *body = columna(padre, titulo, COLS_CAMBIOS, NC, UI_COLOR_ORANGE);
 
     if (s_cambios.n == 0) {
         texto_vacio(body, "Sin cambios apuntados.");
@@ -264,15 +335,17 @@ static void tarjeta_cambios(lv_obj_t *padre)
             if (d == 0) snprintf(dur, sizeof dur, "< 1 día");
             else        snprintf(dur, sizeof dur, "%d día%s", d, d == 1 ? "" : "s");
         }
-        fila(body, fecha, dur);
+        const char *val[NC] = { fecha, dur };
+        tabla_dato(body, COLS_CAMBIOS, NC, val);
     }
 }
 
 static void tarjeta_compras(lv_obj_t *padre)
 {
+    enum { NC = (int)(sizeof COLS_COMPRAS / sizeof COLS_COMPRAS[0]) };
     char titulo[40];
     snprintf(titulo, sizeof titulo, "COMPRAS (%d)", (int)s_compras.n);
-    lv_obj_t *body = columna(padre, titulo, 49, UI_COLOR_ORANGE);
+    lv_obj_t *body = columna(padre, titulo, COLS_COMPRAS, NC, UI_COLOR_ORANGE);
 
     if (s_compras.n == 0) {
         if (!s_compras.sd_ok) {
@@ -284,17 +357,13 @@ static void tarjeta_compras(lv_obj_t *padre)
     }
     for (int i = 0; i < s_compras.n; i++) {
         const bombona_compra_t *c = &s_compras.v[i];
-        char fecha[24], det[64], precio[32];
+        char fecha[24], ud[8], imp[32];
         fecha_txt(c->epoch, fecha, sizeof fecha, true);
-        precio_txt(c->precio, c->moneda, precio, sizeof precio);
-        if (precio[0]) {
-            snprintf(det, sizeof det, "%u ud%s - %s", (unsigned)c->cuantas,
-                     c->cuantas == 1 ? "" : "s", precio);
-        } else {
-            snprintf(det, sizeof det, "%u ud%s", (unsigned)c->cuantas,
-                     c->cuantas == 1 ? "" : "s");
-        }
-        fila(body, fecha, det);
+        snprintf(ud, sizeof ud, "%u", (unsigned)c->cuantas);
+        precio_txt(c->precio, c->moneda, imp, sizeof imp);
+        if (!imp[0]) snprintf(imp, sizeof imp, "--");   /* sin precio no se inventa un 0 */
+        const char *val[NC] = { fecha, ud, imp };
+        tabla_dato(body, COLS_COMPRAS, NC, val);
     }
 }
 
