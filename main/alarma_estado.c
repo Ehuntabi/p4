@@ -449,8 +449,16 @@ void alarma_alternar_silencio(alarma_tipo_t t)
     const int ni = nivel_idx(t);
     if (ni >= 0) {
         if (!alarma_nivel_activa(&s_nivel[ni])) return;
+        const bool estaba_silenciada = alarma_nivel_silenciada(&s_nivel[ni]);
         alarma_nivel_alternar(&s_nivel[ni]);
         s_al[t].silenciada = alarma_nivel_silenciada(&s_nivel[ni]);
+        /* Al callar desde el icono del altavoz, cortar el pitido en el acto,
+         * igual que al tocar la tarjeta: si no, el patron que ya estaba sonando
+         * seguia hasta ~4,4 s. Es justo el defecto que se arreglo el
+         * 14-sep-2026 para alarma_silenciar(), y el icono llama a esta. */
+        if (!estaba_silenciada && s_al[t].silenciada) {
+            audio_cancel_playback();
+        }
     } else if (s_al[t].silenciada) {
         s_al[t].silenciada = false;
         s_al[t].ultimo_pitido_ms = 0;   /* vuelve a sonar ya, no en 5 min */
