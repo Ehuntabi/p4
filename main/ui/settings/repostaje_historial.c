@@ -13,8 +13,8 @@
  *
  *   FECHA | KM | PRECIO/L | LITROS | TOTAL
  *
- * Arriba un RESUMEN FIJO de 104 px (no crece con los datos) y debajo la tabla
- * de 384 px con su cabecera fija y la lista desplazable. El aspecto es el mismo
+ * Arriba un RESUMEN FIJO de 112 px (no crece con los datos) y debajo la tabla
+ * de 376 px con su cabecera fija y la lista desplazable. El aspecto es el mismo
  * con 1 repostaje que con 80: lo unico que cambia es lo que se desplaza dentro
  * de la lista. Los numeros van alineados a la derecha (tabulados) y el importe
  * y los litros SIEMPRE con dos decimales; el precio por litro, con tres, que es
@@ -202,7 +202,7 @@ static void texto_vacio(lv_obj_t *padre, const char *txt)
 static void tarjeta_resumen(void)
 {
     lv_obj_t *card = ui_card_create(s_content, UI_COLOR_GREEN);
-    lv_obj_set_height(card, 104);
+    lv_obj_set_height(card, 112);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -252,26 +252,12 @@ static void tarjeta_resumen(void)
     lv_obj_set_style_text_color(rot, UI_COLOR_GREEN, 0);
     lv_label_set_text(rot, "REPOSTAJES");
 
-    lv_obj_t *fila_num = lv_obj_create(izq);
-    lv_obj_remove_style_all(fila_num);
-    lv_obj_set_width(fila_num, LV_SIZE_CONTENT);
-    lv_obj_set_height(fila_num, LV_SIZE_CONTENT);
-    lv_obj_clear_flag(fila_num, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_layout(fila_num, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(fila_num, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(fila_num, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    lv_obj_set_style_pad_gap(fila_num, UI_PAD_8, 0);
-
-    lv_obj_t *num = lv_label_create(fila_num);
+    /* La cifra va sola: el rotulo de arriba ya dice de que cuenta es, y el
+     * "repostajes" detras del numero sobraba (visto por el dueno en el banco). */
+    lv_obj_t *num = lv_label_create(izq);
     lv_obj_set_style_text_font(num, UI_FONT_DISPLAY, 0);
     lv_obj_set_style_text_color(num, UI_COLOR_GREEN, 0);
     lv_label_set_text_fmt(num, "%d", s_rep.n);
-
-    lv_obj_t *uso = lv_label_create(fila_num);
-    lv_obj_set_style_text_font(uso, UI_FONT_TEXT_SB, 0);
-    lv_obj_set_style_text_color(uso, UI_COLOR_TEXT, 0);
-    lv_label_set_text(uso, s_rep.n == 1 ? "repostaje" : "repostajes");
 
     /* Derecha: gasto, litros y media; y el recorrido (o la ultima fecha). */
     lv_obj_t *der = lv_obj_create(card);
@@ -290,7 +276,7 @@ static void tarjeta_resumen(void)
         num_txt(imp, 2, num_g, sizeof num_g);
         snprintf(g, sizeof g, "Gastado: %s %s", num_g, moneda);
         lv_obj_t *l1 = lv_label_create(der);
-        lv_obj_set_style_text_font(l1, UI_FONT_TEXT_SB, 0);
+        lv_obj_set_style_text_font(l1, UI_FONT_VALUE_SB, 0);
         lv_obj_set_style_text_color(l1, UI_COLOR_TEXT, 0);
         lv_label_set_text(l1, g);
     }
@@ -302,7 +288,7 @@ static void tarjeta_resumen(void)
         num_txt(imp / lit, 3, num_p, sizeof num_p);
         snprintf(l, sizeof l, "%s L   -   %s %s/L", num_l, num_p, moneda);
         lv_obj_t *l2 = lv_label_create(der);
-        lv_obj_set_style_text_font(l2, UI_FONT_SMALL, 0);
+        lv_obj_set_style_text_font(l2, UI_FONT_TEXT, 0);
         lv_obj_set_style_text_color(l2, UI_COLOR_TEXT_SOFT, 0);
         lv_label_set_text(l2, l);
     }
@@ -317,8 +303,8 @@ static void tarjeta_resumen(void)
         snprintf(pie, sizeof pie, "Último: %s", fecha);
     }
     lv_obj_t *l3 = lv_label_create(der);
-    lv_obj_set_style_text_font(l3, UI_FONT_SMALL, 0);
-    lv_obj_set_style_text_color(l3, UI_COLOR_TEXT_DIM, 0);
+    lv_obj_set_style_text_font(l3, UI_FONT_TEXT, 0);
+    lv_obj_set_style_text_color(l3, UI_COLOR_TEXT_SOFT, 0);
     lv_label_set_text(l3, pie);
 }
 
@@ -330,7 +316,7 @@ static void tarjeta_tabla(void)
     snprintf(titulo, sizeof titulo, "REPOSTAJES (%d)", s_rep.n);
     lv_obj_t *card = ui_card_create(s_content, UI_COLOR_GREEN);
     lv_obj_set_width(card, lv_pct(100));
-    lv_obj_set_height(card, 384);
+    lv_obj_set_height(card, 376);
     lv_obj_t *hdr = ui_card_set_title(card, "", titulo, UI_COLOR_GREEN);
 
     tabla_cabecera(card);
@@ -340,7 +326,7 @@ static void tarjeta_tabla(void)
     lv_obj_update_layout(card);
     lv_coord_t hh = lv_obj_get_height(hdr);
     if (hh <= 0 || hh > 80) hh = 40;
-    lv_coord_t alto = 384 - (UI_PAD_CARD * 2) - hh - (UI_GAP_CARD * 2) - 20;
+    lv_coord_t alto = 376 - (UI_PAD_CARD * 2) - hh - (UI_GAP_CARD * 2) - 20;
     if (alto < 80) alto = 80;
     lv_obj_t *body = lista(card, alto);
 
@@ -454,7 +440,7 @@ void ui_show_repostaje_historial(ui_state_t *ui)
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cerrar_cb, LV_EVENT_CLICKED, NULL);
 
-    /* Cuerpo fijo: cabecera (84) + resumen (104) + hueco (16) + tabla (384)
+    /* Cuerpo fijo: cabecera (84) + resumen (112) + hueco (16) + tabla (376)
      * = 588, con 12 px de margen inferior. */
     s_content = lv_obj_create(s_scr);
     lv_obj_remove_style_all(s_content);
