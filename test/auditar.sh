@@ -1010,6 +1010,21 @@ grep -q 'bombona_csv_fila' main/data/bombonas.c \
 grep -q 'test_bombona_csv' test/run.sh \
     && ok "la prueba del parser de bombonas.csv sigue en test/run.sh" \
     || mal "la prueba test_bombona_csv.c no esta registrada en test/run.sh"
+# Los dos historicos van a la NVS (pedido del dueno, 06-dic-2026): los cambios
+# ya estaban; las compras se apuntan al recibir el apunte y se importan una vez
+# de la tarjeta. Y el cambio se anota tambien en el diario del viaje.
+grep -q 'bombonas_compra_apuntar' main/portal/config_server_viaje.c \
+    && ok "las compras se apuntan en la NVS al recibir el apunte" \
+    || mal "el portal NO apunta las compras en la NVS (solo quedarian en la SD)"
+grep -q 'NVS_KEY_COMPRAS' main/data/bombonas.c \
+    && ok "la NVS de bombonas guarda tambien las compras" \
+    || mal "bombonas.c no guarda las compras en la NVS"
+grep -q 'viaje_apunta_evento' main/data/bombonas.c \
+    && ok "el cambio de bombona se anota en el diario del viaje" \
+    || mal "el cambio de bombona NO se anota en el diario del viaje"
+grep -q 'cambio_bombona' main/data/bombonas.c \
+    && ok "el evento del diario se llama cambio_bombona" \
+    || mal "el evento del diario del cambio no tiene nombre"
 
 echo
 if [ "$fallos" -eq 0 ]; then

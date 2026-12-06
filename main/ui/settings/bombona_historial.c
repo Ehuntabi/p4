@@ -5,9 +5,10 @@
  *
  *   - CAMBIOS: cuando se puso cada bombona y cuanto duro la anterior. Sale de
  *     la NVS (data/bombonas.c), o sea que se ve aunque la tarjeta falle.
- *   - COMPRAS: cuando se compro cada bombona, cuantas y por cuanto. Sale de
- *     los bombonas.csv que deja el cuaderno de la cabina en la SD (la carpeta
- *     de cada viaje y el historial del vehiculo). Si no hay tarjeta, se dice.
+ *   - COMPRAS: cuando se compro cada bombona, cuantas y por cuanto. Desde el
+ *     06-dic-2026 sale de la NVS (cada compra se apunta alli al recibir el
+ *     apunte); la primera vez se importan los bombonas.csv que ya hubiera en
+ *     la SD. Asi el historico no depende de la tarjeta.
  *
  * La lectura de la SD NO se hace en el callback del boton: la hace
  * hist_task(), y el pintado se hace al final con el cerrojo de LVGL. Asi la
@@ -163,12 +164,14 @@ static void hist_pintar(void)
         }
     }
 
-    /* ── Compras (de la mas nueva a la mas vieja) ───────────────────────── */
+    /* ── Compras (de la mas nueva a la mas vieja; ya vienen de la NVS) ───── */
     seccion("COMPRAS");
-    if (!s_compras.sd_ok) {
-        fila("No se pudo leer la tarjeta", "solo se ven los cambios");
-    } else if (s_compras.n == 0) {
-        fila("No hay compras apuntadas", "se apuntan en el cuaderno");
+    if (s_compras.n == 0) {
+        if (!s_compras.sd_ok) {
+            fila("No hay compras guardadas", "no se pudo leer la tarjeta");
+        } else {
+            fila("No hay compras apuntadas", "se apuntan en el cuaderno");
+        }
     } else {
         for (int i = 0; i < s_compras.n; i++) {
             const bombona_compra_t *c = &s_compras.v[i];
@@ -183,14 +186,6 @@ static void hist_pintar(void)
                          c->cuantas == 1 ? "" : "s");
             }
             fila(fecha, det);
-        }
-        if (s_compras.total > s_compras.n) {
-            separador();
-            lv_obj_t *l = lv_label_create(s_list);
-            lv_obj_set_style_text_font(l, &lv_font_montserrat_14_es, 0);
-            lv_obj_set_style_text_color(l, UI_COLOR_TEXT_DIM, 0);
-            lv_label_set_text_fmt(l, "Se ven las %d compras mas recientes de %d.",
-                                  s_compras.n, s_compras.total);
         }
     }
 }

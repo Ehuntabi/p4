@@ -39,6 +39,13 @@ bool viaje_abierto_nombre(char *out, size_t n);
  * .tar lo rechaza con 409 y lo dice. */
 bool viaje_es_el_abierto(const char *nombre);
 
+/* Deja anotado un evento de la P4 en el diario (eventos.csv) del viaje ABIERTO,
+ * con la hora de ahora. Lo usa el cambio de bombona de Ajustes: antes solo
+ * quedaba en la NVS y en su CSV del vehiculo, no en el viaje. No hace nada si
+ * no hay viaje abierto. Devuelve false si no habia viaje o no se pudo escribir;
+ * es best-effort: el dato principal (NVS) no depende de esto. */
+bool viaje_apunta_evento(const char *evento, const char *detalle);
+
 /* Escribe <carpeta>/viaje.gpx con el recorrido (ruta.csv) y una chincheta por
  * apunte con posicion (puntos.csv). Se llama al cerrar el viaje y al servirlo
  * por /data/viaje.tar (para los viajes de antes de esta version). Requiere el

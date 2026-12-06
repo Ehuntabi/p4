@@ -58,30 +58,34 @@ float bombonas_media_dias(void);
 /* ── Historial de COMPRAS ──────────────────────────────────────────────────
  * Las compras las apunta el cuaderno de la cabina y llegan a la P4 como un
  * apunte "bombona", que se escribe en <carpeta>/bombonas.csv (la carpeta del
- * viaje, o /sdcard/vehiculo si llega sin viaje abierto). Aqui se LEEN todos
- * esos CSV para poder enseñar el historico en la P4.
+ * viaje, o /sdcard/vehiculo si llega sin viaje abierto).
  *
- * Se guardan las MAX mas recientes, ordenadas de la mas nueva a la mas vieja.
- * 'total' cuenta TODAS las encontradas, aunque no quepan, para que la pantalla
- * pueda decir "se ven las N mas recientes de M".
+ * DESDE EL 06-DIC-2026 LA FUENTE ES LA NVS, no la tarjeta: cada compra que el
+ * portal da por guardada se apunta tambien aqui (bombonas_compra_apuntar()), y
+ * asi el historico sobrevive a cambiar la tarjeta. La primera vez que se abre
+ * el historico tras actualizar se leen los CSV una sola vez y se vuelcan a la
+ * NVS; a partir de ahi ya no se toca la tarjeta.
  *
- * OJO: hasta el 06-dic-2026 /sdcard/vehiculo/bombonas.csv lo compartian las
- * compras y el diario de CAMBIOS (bombonas_cambio), que ahora escribe
- * bombonas_cambios.csv. El lector sigue descartando la cabecera vieja por si la
- * tarjeta trae el fichero mezclado: ver bombona_csv.h. */
+ * Se guardan las MAX mas recientes, ordenadas de la mas nueva a la mas vieja. */
 #define BOMBONAS_COMPRAS_MAX 40
 
 typedef struct {
     bombona_compra_t v[BOMBONAS_COMPRAS_MAX];   /* de la mas nueva a la mas vieja */
     int  n;        /* cuantas hay en v */
-    int  total;    /* cuantas se encontraron (>= n) */
-    bool sd_ok;    /* false si no habia tarjeta o el bus estaba ocupado */
+    int  total;    /* = n; se conserva por compatibilidad con la pantalla */
+    bool sd_ok;    /* false si fallo la importacion inicial de la tarjeta */
 } bombonas_compras_t;
 
-/* Lee el historico de compras de la SD. Tarda poco (unos pocos ficheros
- * pequenos) pero NO se debe llamar desde un callback de LVGL: toma el cerrojo
- * de la SD y, con la tarjeta mala, puede esperar. La pantalla lo llama desde
- * su tarea. */
+/* Apunta una COMPRA en la NVS. La llama el portal cuando el apunte "bombona"
+ * ya esta guardado (tarjeta + totales). 'epoch' es la hora LOCAL del apunte,
+ * la misma que la del CSV. Silenciosa si la fecha no es creible. */
+void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
+                             const char *moneda);
+
+/* Devuelve el historico de compras de la NVS. Si es la primera vez, importa
+ * antes los CSV de la tarjeta. NO se debe llamar desde un callback de LVGL: la
+ * importacion inicial toma el cerrojo de la SD y puede esperar. La pantalla lo
+ * llama desde su tarea. */
 void bombonas_compras_cargar(bombonas_compras_t *out);
 
 #ifdef __cplusplus

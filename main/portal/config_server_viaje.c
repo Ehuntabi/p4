@@ -1457,6 +1457,29 @@ static bool diario(const char *carpeta, const char *que, const char *detalle)
     return diario_en(carpeta, cuando, que, detalle);
 }
 
+/* Evento suelto de la P4 (no de la cabina) en el diario del viaje abierto.
+ * El primer uso es el cambio de bombona de Ajustes (06-dic-2026). Toma el
+ * cerrojo de la SD; si esta ocupada NO se insiste: el cambio ya esta en la NVS
+ * y en su propio CSV, esto es solo para que el viaje lo cuente. */
+bool viaje_apunta_evento(const char *evento, const char *detalle)
+{
+    if (!evento || !evento[0]) return false;
+    char carpeta[CARPETA_MAX];
+    if (!viaje_abierto(carpeta, sizeof(carpeta))) return false;
+    if (!camera_sd_bus_lock(2000)) {
+        ESP_LOGW(TAG, "SD ocupada: no anoto '%s' en el diario del viaje", evento);
+        return false;
+    }
+    bool ok = diario(carpeta, evento, detalle ? detalle : "");
+    camera_sd_bus_unlock();
+    if (ok) {
+        ESP_LOGI(TAG, "diario del viaje: %s%s%s", evento,
+                 (detalle && detalle[0]) ? " - " : "",
+                 (detalle && detalle[0]) ? detalle : "");
+    }
+    return ok;
+}
+
 /* ¿LA ULTIMA FILA CON DATOS DEL DIARIO ES YA ESTE EVENTO? (auditoria del
  * 27-oct-2026, M4).
  *
@@ -4520,6 +4543,42 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
         return ESP_OK;
     }
     camera_sd_bus_unlock();   /* se tenia desde la marca: ver el comentario de B3 */
+
+    /* COMPRA DE BOMBONA: tambien a la NVS (pedido del dueno, 06-dic-2026). La
+     * tarjeta ya tiene el bombonas.csv del viaje/historial y el diario; aqui
+     * queda una copia que sobrevive a cambiar la tarjeta. Se hace con el apunte
+     * YA confirmado: si algo de arriba fallo, el satelite reintenta y esta linea
+     * se ejecuta una sola vez (el id aplicado hace salir antes al reintento). */
+    if (!strcmp(tipo, "bombona")) {
+        uint32_t ep = 0;
+        if (bombona_csv_hora(cuando, &ep)) {
+            long cuantas = 1;
+            const cJSON *jc = cJSON_GetObjectItem(jd, "cuantas");
+            if (cJSON_IsNumber(jc)) {
+                double v = jc->valuedouble;
+                if (v >= 1.0 && v <= 99.0) cuantas = (long)v;
+            } else if (cJSON_IsString(jc)) {
+                long v = strtol(jc->valuestring, NULL, 10);
+                if (v >= 1 && v <= 99) cuantas = v;
+            }
+            double precio = numero_de(jd, "precio", NULL);
+            if (precio < 0.0) precio = 0.0;
+            char moneda[8] = "";
+            const cJSON *jm = cJSON_GetObjectItem(jd, "moneda");
+            if (cJSON_IsString(jm)) {
+                size_t k = 0;
+                for (const char *p = jm->valuestring;
+                     *p && k < sizeof(moneda) - 1; p++) {
+                    char ch = *p;
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9')) moneda[k++] = ch;
+                }
+                moneda[k] = 0;
+            }
+            bombonas_compra_apuntar(ep, (unsigned)cuantas, (float)precio, moneda);
+        }
+    }
+
     ESP_LOGI(TAG, "apunte '%s' guardado en %s", tipo, carpeta);
     responde_con_hueco(req, "ok");
     return ESP_OK;
