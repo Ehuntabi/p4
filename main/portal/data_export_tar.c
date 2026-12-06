@@ -120,9 +120,21 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
     while (1) {
         /* readdir lee sectores de dir: serializar con el GDMA de la camara */
         if (!camera_sd_bus_lock(3000)) { ok = false; break; }
+        errno = 0;
         de = readdir(dp);
+        int e_rd = errno;
         camera_sd_bus_unlock();
-        if (de == NULL) break;
+        if (de == NULL) {
+            /* FIN DE DIRECTORIO no es ERROR (la tarjeta que se cae devuelve
+             * NULL con EIO). Antes se remataba el .tar como si estuviera
+             * entero y faltaban ficheros: el analizador se lo tragaba. */
+            if (e_rd != 0) {
+                ESP_LOGW(TAG, "error leyendo el directorio %s (%s): corto el .tar",
+                         src_dir, strerror(e_rd));
+                ok = false;
+            }
+            break;
+        }
         if (de->d_type == DT_DIR) continue;
 
         /* El campo "name" del ustar son 100 bytes, y con prefijo la entrada es
@@ -212,6 +224,81 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
     return ok;
 }
 
+/* Preflight de TODAS las carpetas que van al .tar, ANTES de anunciar nada.
+ *
+ * POR QUE (fallo real de la app, 06-dic-2026): "Connection closed before full
+ * header was received" al bajar /data/historico.tar. El handler se iba por un
+ * fallo de la tarjeta (opendir/readdir con EIO, o SD sin montar) ANTES del
+ * primer chunk: URL y tipo de respuesta se habian puesto, pero las cabeceras
+ * HTTP solo salen con el primer chunk, y al devolver ESP_FAIL httpd cerraba la
+ * conexion sin contestar. El movil no puede distinguir eso de un servidor
+ * caido. Ahora se abre (y se lee un directorio) antes: si la SD no responde,
+ * se contesta un 503 con el motivo, que la app SI puede enseñar.
+ *
+ * Devuelve ESP_OK para seguir, o ESP_FAIL habiendo contestado ya. */
+static esp_err_t tar_preflight_dirs(httpd_req_t *req,
+                                    const char *const *dirs, int n)
+{
+    if (!camera_sd_bus_lock(3000)) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_sendstr(req, "La tarjeta esta ocupada. Prueba otra vez en unos segundos.");
+        return ESP_FAIL;
+    }
+
+    const char *mal = NULL;
+    int mal_errno = 0;
+    bool sin_montar = !datalogger_sd_montada();
+    for (int i = 0; i < n && !mal; i++) {
+        errno = 0;
+        DIR *dp = opendir(dirs[i]);
+        int e = errno;
+        if (!dp) {
+            /* Carpeta ausente con la tarjeta montada NO es un fallo: aporta
+             * cero entradas y el .tar sigue siendo bueno. */
+            if (e == ENOENT && !sin_montar) continue;
+            mal = dirs[i];
+            mal_errno = e;
+            break;
+        }
+        /* Una lectura de verdad: una tarjeta que abre pero no lista (el caso
+         * de la tarjeta que se esta cayendo) se caza aqui. */
+        errno = 0;
+        struct dirent *de = readdir(dp);
+        int e2 = errno;
+        closedir(dp);
+        if (!de && e2 != 0) {
+            mal = dirs[i];
+            mal_errno = e2;
+        }
+    }
+    if (!mal && sin_montar) {
+        /* Sin tarjeta no hay paquete, ni con cero carpetas. */
+        mal = (n > 0) ? dirs[0] : "el paquete";
+        mal_errno = ENOENT;
+    }
+    camera_sd_bus_unlock();
+
+    if (!mal) return ESP_OK;
+
+    char msg[224];
+    if (sin_montar) {
+        snprintf(msg, sizeof msg, "No hay tarjeta montada: no se puede preparar el .tar.");
+    } else if (mal_errno == EIO) {
+        snprintf(msg, sizeof msg,
+                 "La tarjeta no responde al leer %s (error de E/S).\n"
+                 "Puede estar fallando: prueba otra vez o cambiala.", mal);
+    } else {
+        snprintf(msg, sizeof msg, "No se pudo leer %s de la tarjeta (%s).",
+                 mal, mal_errno ? strerror(mal_errno) : "error desconocido");
+    }
+    ESP_LOGE(TAG, "%s", msg);
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(req, msg);
+    return ESP_FAIL;
+}
+
 /* Empaqueta N carpetas en un solo .tar. prefixes puede ser NULL: entonces las
  * entradas van sin carpeta, que es como se han servido siempre los paquetes por
  * tema. */
@@ -219,16 +306,10 @@ static esp_err_t tar_send_dirs(httpd_req_t *req, const char *attach_name,
                                const char *const *dirs, const char *const *prefixes,
                                int n)
 {
-    /* Se tantea el cerrojo ANTES de anunciar nada para poder contestar un 503
-     * legible. Una vez empezado el .tar ya no hay forma de decirlo: lo unico que
-     * queda es cortar la conexion. 2026-07-26. */
-    if (!camera_sd_bus_lock(3000)) {
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        httpd_resp_set_type(req, "text/plain; charset=utf-8");
-        httpd_resp_sendstr(req, "La tarjeta esta ocupada. Prueba otra vez en unos segundos.");
-        return ESP_OK;
-    }
-    camera_sd_bus_unlock();
+    /* Preflight ANTES de anunciar nada, para poder contestar un 503 legible.
+     * Una vez empezado el .tar ya no hay forma de decirlo: lo unico que queda
+     * es cortar la conexion. 2026-07-26. */
+    if (tar_preflight_dirs(req, dirs, n) != ESP_OK) return ESP_FAIL;
 
     httpd_resp_set_type(req, "application/x-tar");
     char disp[160];

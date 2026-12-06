@@ -1026,6 +1026,23 @@ grep -q 'cambio_bombona' main/data/bombonas.c \
     && ok "el evento del diario se llama cambio_bombona" \
     || mal "el evento del diario del cambio no tiene nombre"
 
+echo "=== 18. Un .tar que no puede leer la SD avisa (no cierra la conexion) ==="
+# 06-dic-2026: la app daba "Connection closed before full header was received"
+# al bajar /data/historico.tar. El handler ponia URL y tipo, y al fallar el
+# opendir/readdir (tarjeta que se cae) devolvia ESP_FAIL ANTES del primer chunk:
+# httpd cerraba sin cabeceras y el movil no podia distinguirlo de un servidor
+# caido. Ahora se abre y se lee un directorio ANTES de anunciar nada y se
+# contesta un 503 con el motivo.
+grep -q 'tar_preflight_dirs' main/portal/data_export_tar.c \
+    && ok "el .tar comprueba la SD antes de anunciar las cabeceras" \
+    || mal "falta el preflight del .tar: un fallo de SD volveria a cerrar la conexion sin respuesta"
+grep -q 'e_rd != 0' main/portal/data_export_tar.c \
+    && ok "un error de readdir corta el .tar (no lo da por terminado)" \
+    || mal "readdir NULL se sigue tratando como fin de directorio: un .tar parcial pareceria bueno"
+grep -q 'tar_send_dirs(req, attach_name, dirs, prefixes, n)' main/portal/data_export_tar.c \
+    && ok "tar_send_dirs es el unico camino de empaquetado" \
+    || mal "ha cambiado la llamada de tar_send_dirs: revisa el preflight"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"
