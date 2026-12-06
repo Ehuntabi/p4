@@ -2,6 +2,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "data/bombona_csv.h"   /* bombona_compra_t: parser puro, probado en host */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +54,35 @@ bool bombonas_pasada(void);
 /* Duracion media en dias de las bombonas YA terminadas, o -1 si aun no hay
  * ninguna terminada (hacen falta dos cambios para saber cuanto duro una). */
 float bombonas_media_dias(void);
+
+/* ── Historial de COMPRAS ──────────────────────────────────────────────────
+ * Las compras las apunta el cuaderno de la cabina y llegan a la P4 como un
+ * apunte "bombona", que se escribe en <carpeta>/bombonas.csv (la carpeta del
+ * viaje, o /sdcard/vehiculo si llega sin viaje abierto). Aqui se LEEN todos
+ * esos CSV para poder enseñar el historico en la P4.
+ *
+ * Se guardan las MAX mas recientes, ordenadas de la mas nueva a la mas vieja.
+ * 'total' cuenta TODAS las encontradas, aunque no quepan, para que la pantalla
+ * pueda decir "se ven las N mas recientes de M".
+ *
+ * OJO: hasta el 06-dic-2026 /sdcard/vehiculo/bombonas.csv lo compartian las
+ * compras y el diario de CAMBIOS (bombonas_cambio), que ahora escribe
+ * bombonas_cambios.csv. El lector sigue descartando la cabecera vieja por si la
+ * tarjeta trae el fichero mezclado: ver bombona_csv.h. */
+#define BOMBONAS_COMPRAS_MAX 40
+
+typedef struct {
+    bombona_compra_t v[BOMBONAS_COMPRAS_MAX];   /* de la mas nueva a la mas vieja */
+    int  n;        /* cuantas hay en v */
+    int  total;    /* cuantas se encontraron (>= n) */
+    bool sd_ok;    /* false si no habia tarjeta o el bus estaba ocupado */
+} bombonas_compras_t;
+
+/* Lee el historico de compras de la SD. Tarda poco (unos pocos ficheros
+ * pequenos) pero NO se debe llamar desde un callback de LVGL: toma el cerrojo
+ * de la SD y, con la tarjeta mala, puede esperar. La pantalla lo llama desde
+ * su tarea. */
+void bombonas_compras_cargar(bombonas_compras_t *out);
 
 #ifdef __cplusplus
 }

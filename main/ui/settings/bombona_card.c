@@ -12,6 +12,7 @@
  */
 #include "settings_panel.h"
 #include "settings_common.h"
+#include "ui.h"                   /* ui_get_state() / ui_show_bombona_historial() */
 #include "ui/widgets/ui_card.h"   /* paleta compartida (UI_COLOR_CARD) */
 #include "fonts/fonts_es.h"
 #include "data/bombonas.h"
@@ -126,6 +127,14 @@ static void deshacer_cb(lv_event_t *e)
         "Borrar", do_deshacer);
 }
 
+/* Historial: cambios y compras. La pantalla se construye en su propio fichero
+ * (bombona_historial.c); aqui solo se pide. */
+static void historial_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_show_bombona_historial(ui_get_state());
+}
+
 lv_obj_t *create_bombona_card(lv_obj_t *cont)
 {
     lv_obj_t *card = lv_obj_create(cont);
@@ -167,6 +176,18 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_center(l1);
     lv_obj_add_event_cb(b1, cambio_cb, LV_EVENT_CLICKED, NULL);
 
+    /* Historial: cambios de bombona (los que apunta esta pantalla) y compras
+     * (las que apunta el cuaderno de la cabina y llegan a la SD). */
+    lv_obj_t *b3 = lv_btn_create(btns);
+    lv_obj_set_size(b3, 130, 44);
+    lv_obj_set_style_bg_color(b3, UI_COLOR_CARD_BORDER, 0);
+    lv_obj_set_style_radius(b3, 8, 0);
+    lv_obj_t *l3 = lv_label_create(b3);
+    lv_label_set_text(l3, "Historial");
+    lv_obj_set_style_text_font(l3, &lv_font_montserrat_20_es, 0);
+    lv_obj_center(l3);
+    lv_obj_add_event_cb(b3, historial_cb, LV_EVENT_CLICKED, NULL);
+
     lv_obj_t *b2 = lv_btn_create(btns);
     lv_obj_set_size(b2, 120, 44);
     lv_obj_set_style_bg_color(b2, UI_COLOR_CARD_BORDER, 0);
@@ -175,7 +196,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_label_set_text(l2, "Deshacer");
     lv_obj_set_style_text_font(l2, &lv_font_montserrat_20_es, 0);
     lv_obj_center(l2);
-    /* El titulo, SOLO: los dos botones van debajo (peticion del usuario,
+    /* El titulo, SOLO: los botones van debajo (peticion del usuario,
      * 25-sep-2026). En la cabecera compartida se apretaban contra el titulo y el
      * titulo dejaba de estar centrado en la tarjeta. La tarjeta es una columna
      * con el contenido repartido (SPACE_EVENLY) y el cruce centrado, asi que los

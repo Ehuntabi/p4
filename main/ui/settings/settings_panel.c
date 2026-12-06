@@ -1195,10 +1195,12 @@ static void screensaver_wake(ui_state_t *ui)
                 ui->screensaver.rotate_timer = NULL;
             }
             /* En modo rotación: al despertar, cerrar TODOS los overlays
-             * (chart frigo, histórico batería) y volver a la pestaña Live. */
+             * (chart frigo, histórico batería, historico de bombonas) y volver
+             * a la pestaña Live. */
             if (was_rotating) {
                 ui_close_chart_screen();
                 ui_close_battery_history_screen();
+                ui_close_bombona_historial();
                 if (ui->tabview &&
                     lv_tabview_get_tab_act(ui->tabview) != 0) {
                     lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);

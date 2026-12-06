@@ -992,6 +992,25 @@ grep -q 'test_alarma_logica' test/run.sh \
     && ok "la prueba de host de la alarma de nivel sigue en test/run.sh" \
     || mal "la prueba test_alarma_logica.c no esta registrada en test/run.sh"
 
+echo "=== 17. El historico de bombonas no se cae de la pantalla ==="
+# Pedido por el dueno (06-dic-2026): en Ajustes -> Autocaravana -> Bombonas, un
+# boton que lleve al historico de cambios y de compras. Los cambios salen de la
+# NVS y las compras de los bombonas.csv de la SD; el parser puro de esas filas
+# esta en data/bombona_csv.c. Estas reglas vigilan que la cadena siga entera:
+# boton -> pantalla -> lectura de compras -> prueba de host.
+grep -q 'ui_show_bombona_historial' main/ui/settings/bombona_card.c \
+    && ok "la tarjeta de la bombona abre el historico" \
+    || mal "la tarjeta de la bombona NO abre el historico (falta el boton o el callback)"
+grep -q 'bombonas_compras_cargar' main/data/bombonas.c \
+    && ok "las compras se leen de la SD (bombonas_compras_cargar)" \
+    || mal "no hay lector de compras en bombonas.c: la pantalla solo veria los cambios"
+grep -q 'bombona_csv_fila' main/data/bombonas.c \
+    && ok "las compras se leen con el parser probado en host" \
+    || mal "bombonas.c no usa bombona_csv_fila(): lo probado en host no seria lo que corre"
+grep -q 'test_bombona_csv' test/run.sh \
+    && ok "la prueba del parser de bombonas.csv sigue en test/run.sh" \
+    || mal "la prueba test_bombona_csv.c no esta registrada en test/run.sh"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

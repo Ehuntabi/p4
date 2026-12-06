@@ -64,6 +64,10 @@ bool ui_get_freezer_alarm(void);
 void ui_show_chart_screen(ui_state_t *ui);
 void ui_show_battery_history_screen(ui_state_t *ui);
 
+/* Historico de bombonas: cambios (NVS) y compras (CSV de la SD). Se abre
+ * desde Ajustes -> Autocaravana -> Bombonas -> Historial. */
+void ui_show_bombona_historial(ui_state_t *ui);
+
 /* Abre a pantalla completa la vista de detalle de una card del Overview
  * (Solar / Bateria / DC-DC). `category` es el tipo de record; para DC-DC se
  * resuelve al Orion concreto (Tr 0x04 u XS 0x0F) segun el ultimo dato recibido.
@@ -107,6 +111,7 @@ void ui_global_click_beep_cb(lv_event_t *e);
 ui_state_t *ui_get_state(void);
 void ui_close_chart_screen(void);
 void ui_close_battery_history_screen(void);
+void ui_close_bombona_historial(void);
 void ui_show_solar_history_screen(ui_state_t *ui);
 void ui_close_solar_history_screen(void);
 

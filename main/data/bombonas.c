@@ -4,20 +4,34 @@
 #include <time.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include "esp_log.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
+#include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
 
 static const char *TAG = "bombonas";
 static const char *NVS_NS  = "bombonas";
 static const char *NVS_KEY = "cambios";
 
 /* El log en la tarjeta va con el resto de cosas del VEHICULO (no de un viaje):
- * una bombona no pertenece a ningun viaje concreto. */
-#define CSV_DIR  "/sdcard/vehiculo"
-#define CSV_RUTA CSV_DIR "/bombonas.csv"
+ * una bombona no pertenece a ningun viaje concreto.
+ *
+ * OJO CON EL NOMBRE (06-dic-2026): el portal escribe las COMPRAS que manda la
+ * cabina en /sdcard/vehiculo/bombonas.csv (el nombre sale de <tipo>s.csv). El
+ * diario de CAMBIOS se llamaba igual y compartia fichero, con otra cabecera:
+ * si en la misma tarjeta habia una compra sin viaje y luego un cambio, las
+ * filas quedaban mezcladas y una fila de cambio podia leerse como una compra
+ * (62 "bombonas" en vez de 62 dias). Desde hoy los cambios van a
+ * bombonas_cambios.csv. La verdad de los cambios sigue en la NVS; este CSV es
+ * solo para llevarselo al ordenador. El lector de compras descarta la cabecera
+ * vieja, por si la tarjeta trae el fichero mezclado. */
+#define CSV_DIR     "/sdcard/vehiculo"
+#define CSV_RUTA    CSV_DIR "/bombonas.csv"          /* compras (lo escribe el portal) */
+#define CSV_CAMBIOS CSV_DIR "/bombonas_cambios.csv"  /* cambios (los escribe Ajustes) */
+#define VIAJES_DIR  "/sdcard/viajes"                 /* <fecha>_<destino>/bombonas.csv */
 
 static bombonas_t s;
 static SemaphoreHandle_t s_mtx;
@@ -84,8 +98,8 @@ bool bombonas_cambio(void)
     if (camera_sd_bus_lock(1000)) {
         struct stat st;
         mkdir(CSV_DIR, 0777);
-        bool nuevo = !(stat(CSV_RUTA, &st) == 0 && st.st_size > 0);
-        FILE *f = fopen(CSV_RUTA, "a");
+        bool nuevo = !(stat(CSV_CAMBIOS, &st) == 0 && st.st_size > 0);
+        FILE *f = fopen(CSV_CAMBIOS, "a");
         if (f) {
             if (nuevo) fprintf(f, "fecha_hora,dias_de_la_anterior\n");
             struct tm tm_l;
@@ -169,4 +183,107 @@ float bombonas_media_dias(void)
     }
     if (cuenta == 0) return -1.0f;
     return (float)(suma / cuenta);
+}
+
+/* ── Historial de COMPRAS (lectura de los CSV de la SD) ─────────────────────
+ * Las compras NO se guardan en la NVS: ya las tiene la tarjeta, una por viaje
+ * mas la red de seguridad de /sdcard/vehiculo. Duplicarlas aqui seria tener
+ * dos verdades que se pueden desincronizar (y la NVS es chica). Se leen cada
+ * vez que se abre el historico; son ficheros de unas pocas lineas. */
+
+/* Pone una compra en el array ordenado, de la mas nueva a la mas vieja. Si ya
+ * estan las MAX, solo entra si es mas nueva que la ultima (la mas vieja
+ * guardada). 'total' cuenta todas, quepan o no. */
+static void compra_poner(bombonas_compras_t *o, const bombona_compra_t *c)
+{
+    o->total++;
+    int pos;
+    if (o->n < BOMBONAS_COMPRAS_MAX)        pos = o->n++;
+    else if (c->epoch > o->v[o->n - 1].epoch) pos = o->n - 1;
+    else return;
+    o->v[pos] = *c;
+    while (pos > 0 && o->v[pos].epoch > o->v[pos - 1].epoch) {
+        bombona_compra_t t = o->v[pos];
+        o->v[pos]     = o->v[pos - 1];
+        o->v[pos - 1] = t;
+        pos--;
+    }
+}
+
+/* Lee un bombonas.csv y añade sus compras. Devuelve las filas validas.
+ *
+ * Tope de 400 lineas por fichero: un viaje normal tiene una o dos compras, y
+ * con este tope un fichero corrupto (o el CSV de cambios, que puede ser mas
+ * largo) no nos deja leyendo la tarjeta sin fin. El CSV de cambios se
+ * descarta por la CABECERA (bombona_csv_cabecera), no por el nombre. */
+static int compras_de_csv(const char *ruta, bombonas_compras_t *o)
+{
+    FILE *f = fopen(ruta, "r");
+    if (!f) return 0;   /* no hay compras en esa carpeta: no es un error */
+
+    char linea[256];
+    bombona_csv_cabecera_t cab;
+    bool hay_cab = false;
+    int leidas = 0, nlineas = 0;
+
+    while (fgets(linea, sizeof linea, f) && nlineas++ < 400) {
+        /* Cabecera al principio o en medio (csv_por_tipo la reescribe si la
+         * cabina cambia los campos): se vuelve a leer y se sigue. */
+        if (!strncmp(linea, "fecha_hora", 10)) {
+            hay_cab = bombona_csv_cabecera(linea, &cab);
+            continue;
+        }
+        if (!hay_cab) continue;
+        bombona_compra_t c;
+        if (bombona_csv_fila(linea, &cab, &c)) {
+            compra_poner(o, &c);
+            leidas++;
+        }
+    }
+    fclose(f);
+    return leidas;
+}
+
+void bombonas_compras_cargar(bombonas_compras_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+
+    const datalogger_sd_estado_t est = datalogger_sd_estado();
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) {
+        out->sd_ok = false;   /* sin tarjeta: la pantalla solo enseña cambios */
+        return;
+    }
+    if (!camera_sd_bus_lock(3000)) {
+        /* La camara esta usando el bus: mejor decir que falta que enseñar un
+         * historico a medias como si fuera todo. */
+        out->sd_ok = false;
+        ESP_LOGW(TAG, "SD ocupada: no leo el historico de compras");
+        return;
+    }
+    sd_reader_abrir();   /* que "Soltar tarjeta" no la desmonte a mitad */
+
+    out->sd_ok = true;
+    compras_de_csv(CSV_RUTA, out);
+
+    DIR *d = opendir(VIAJES_DIR);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            char ruta[320];
+            snprintf(ruta, sizeof ruta, VIAJES_DIR "/%s/bombonas.csv", e->d_name);
+            struct stat st;
+            if (stat(ruta, &st) == 0 && S_ISREG(st.st_mode)) {
+                compras_de_csv(ruta, out);
+            }
+        }
+        closedir(d);
+    }
+
+    sd_reader_cerrar();
+    camera_sd_bus_unlock();
+
+    ESP_LOGI(TAG, "compras de bombona en la SD: %d (se guardan las %d mas nuevas)",
+             out->total, out->n);
 }

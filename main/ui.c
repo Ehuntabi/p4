@@ -963,9 +963,11 @@ static void idle_to_live_timer_cb(lv_timer_t *t)
     if (lv_tabview_get_tab_act(ui->tabview) != 0) {
         lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);
     }
-    /* Cerrar overlays si quedaran abiertos (chart frigo, histórico batería) */
+    /* Cerrar overlays si quedaran abiertos (chart frigo, histórico batería,
+     * historico de bombonas) */
     ui_close_chart_screen();
     ui_close_battery_history_screen();
+    ui_close_bombona_historial();
     ui_close_solar_history_screen();
     /* Detalle de card abierto -> volver a la principal tras 1 min sin tocar. */
     ui_close_card_detail();

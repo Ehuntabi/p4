@@ -24,6 +24,9 @@ gcc -std=gnu11 -Wall -Wextra -o /tmp/test_night_window test/test_night_window.c 
 echo "=== test de la alarma de nivel (histeresis 60 s / 10 min y acuse por episodio) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_logica.c main/alarma_logica.c
 /tmp/test_alarma_logica
+echo "=== test del parser de bombonas.csv (compras: cabecera por nombre y fechas) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_csv.c main/data/bombona_csv.c
+/tmp/test_bombona_csv
 echo "=== test de la validacion del firmware de las pantallas (OTA) ==="
 bash test/test_pantalla_fw.sh
 echo "=== test de la actividad del portal (quien cuenta como cliente) ==="
