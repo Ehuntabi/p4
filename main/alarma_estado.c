@@ -1,10 +1,19 @@
 /* alarma_estado.c - Estado de las cuatro alarmas y su pitido. Ver el .h.
  *
  * Aqui vive lo que antes estaba repartido por view_overview.c: la temporizacion
- * de las condiciones (los rebotes de agua y grises, y la subida del
- * congelador), el silencio por alarma, y el pitido de 5 s cada 5 minutos.
+ * de las condiciones (la subida del congelador), el silencio por alarma, y el
+ * pitido de 5 s cada 5 minutos.
+ *
+ * OJO (02-dic-2026): las alarmas de NIVEL (agua y grises) YA NO se evaluan aqui
+ * con el rebote simple; su maquina de estados esta en alarma_logica.c
+ * (histeresis de 60 s de entrada / 10 min de salida, acuse por episodio y capa
+ * de noche) y se prueba en el PC con test/test_alarma_logica.c. Este fichero
+ * solo la ejecuta en cada tick y copia su resultado a s_al[], que es lo que leen
+ * la pantalla, la telemetria y la cabina.
  */
 #include "alarma_estado.h"
+#include "alarma_logica.h"       /* maquina pura de la alarma de nivel (agua/grises) */
+#include "night_window.h"        /* capa de noche: calla el pitido de nivel de noche */
 #include "ui/widgets/ui_card.h"   /* paleta: colores por nombre */
 #include "net/mini_proto.h"      /* MINI_ALARM_*, el bitmask que viaja */
 #include "ui.h"                  /* ui_get_freezer_alarm() */
@@ -32,15 +41,27 @@ static const char *TAG = "alarma";
 typedef struct {
     volatile bool activa;      /* la condicion se cumple (suene o no) */
     volatile bool silenciada;  /* el usuario la ha callado */
-    /* Cuando empezo a cumplirse la condicion CRUDA, para los rebotes. 0 = no se
-     * cumple. Lo lleva evaluar_todo() (no evaluar(), que recibe la condicion ya
-     * rebotada); que nadie mas lo toque -- ver el comentario de evaluar(). */
-    uint32_t      desde_ms;
-    /* Ultimo pitido, para el intervalo de 5 min. 0 = no ha sonado todavia. */
+    /* Ultimo pitido, para el intervalo de 5 min. 0 = no ha sonado todavia.
+     * Solo lo lleva evaluar() (bateria y congelador); el de agua/grises vive en
+     * su propia maquina, alarma_nivel_t.ultimo_pitido_ms. */
     uint32_t      ultimo_pitido_ms;
 } alarma_est_t;
 
 static alarma_est_t s_al[ALARMA_CUANTAS];
+
+/* Maquina de estados de las dos alarmas de NIVEL. Indice 0 = agua, 1 = grises.
+ * Los uint32 sobreviven a los volteos de lv_tick_get() porque las restas son
+ * sin signo; los dos booleanos se escriben desde tareas distintas (la del portal
+ * al silenciar) pero son de un byte, igual que los de s_al[]. */
+static alarma_nivel_t s_nivel[2];
+
+/* Indice en s_nivel[] o -1 si esa alarma no es de nivel. */
+static int nivel_idx(alarma_tipo_t t)
+{
+    if (t == ALARMA_AGUA)   return 0;
+    if (t == ALARMA_GRISES) return 1;
+    return -1;
+}
 
 /* Mascara de bits del protocolo, en el mismo orden que el enum. */
 static const uint8_t s_bit[ALARMA_CUANTAS] = {
@@ -110,25 +131,21 @@ static void evaluar(const alarma_tipo_t t, const bool condicion, const uint32_t 
          * El rearme va AQUI y no en el flanco de bajada, y eso es a proposito:
          * el estado se rearma solo mientras la condicion NO se cumple, asi que
          * no puede envenenar a las alarmas que nunca han estado activas (el
-         * fallo que se arreglo auditando el 13-sep-2026). */
-        /* Al recuperarse, cortar el pitido en curso: si estaba activa, el
-         * patron seguia sonando hasta ~4,4 s despues de recuperada. */
+         * fallo que se arreglo auditando el 13-sep-2026).
+         *
+         * ESTA RAMA ES SOLO PARA BATERIA Y CONGELADOR. Agua y grises tienen su
+         * propia maquina (alarma_logica.c) porque aqui el despeje y el rearme
+         * eran inmediatos: con el deposito justo en el limite, el chapoteo
+         * despejaba la alarma y borraba el silencio del usuario en cada
+         * vaiven (el ruido nocturno del 01-dic-2026). */
         bool estaba_activa = a->activa;
         if (estaba_activa) {
+            /* Al recuperarse, cortar el pitido en curso: si estaba activa, el
+             * patron seguia sonando hasta ~4,4 s despues de recuperada. */
             audio_cancel_playback();
         }
         a->activa     = false;
         a->silenciada = false;
-        /* OJO: aqui NO se toca a->desde_ms. Es el reloj del REBOTE y lo lleva
-         * evaluar_todo() a partir de la condicion CRUDA (lo pone cuando empieza
-         * a cumplirse y lo limpia cuando deja de cumplirse). Ponerlo a 0 aqui
-         * -- y esta funcion recibe la condicion YA REBOTADA, que es false
-         * durante todo el rebote -- reiniciaba el rebote en cada vuelta del
-         * tick (500 ms), asi que la alarma de agua y la de grises NO PODIAN
-         * DISPARARSE NUNCA. Visto en el banco el 24-sep-2026: 2,5 h inyectando
-         * "agua limpia vacia" y "grises llenas" con datos frescos y los bits
-         * 0x01/0x02 no aparecieron ni una vez (bateria y congelador, que no
-         * tienen rebote, si). */
         a->ultimo_pitido_ms = 0;
         return;
     }
@@ -163,33 +180,70 @@ static void evaluar(const alarma_tipo_t t, const bool condicion, const uint32_t 
     }
 }
 
-/* Tiempo que tiene que mantenerse una condicion antes de considerarse alarma.
- * El agua chapotea en marcha y el sensor lee "vacio" un instante; sin esto
- * sonaba en cada curva. El congelador ademas tiene que estar SUBIENDO ese rato
- * (ver main.c::frigo_update_cb, que es quien lleva esa cuenta). */
-#define REBOTE_AGUA_MS     (60u * 1000u)
-#define REBOTE_GRISES_MS   (60u * 1000u)
+/* Vuelca el resultado de la maquina de nivel a s_al[], que es lo que leen la
+ * pantalla, la telemetria y la cabina, y encola el pitido cuando toca.
+ *
+ * El pitido que devuelve alarma_nivel_eval() YA respeta el intervalo de 5 min,
+ * el acuse del usuario y la capa de noche; aqui solo se entrega a la tarea de
+ * audio. La senal visual no se toca nunca: activa es activa aunque el sonido
+ * este callado. */
+static void sincronizar_nivel(const alarma_tipo_t t, const bool activa,
+                              const bool silenciada, const bool pitido)
+{
+    alarma_est_t *a = &s_al[t];
+    const bool estaba = a->activa;
+
+    a->activa     = activa;
+    a->silenciada = silenciada;
+
+    if (estaba && !activa) {
+        /* Fin del episodio (10 min sin condicion): por si quedaba patron
+         * sonando, cortarlo. */
+        audio_cancel_playback();
+    }
+    if (activa && !estaba) {
+        ESP_LOGW(TAG, "alarma de %s activa (episodio de nivel)", s_nombre[t]);
+    }
+    if (pitido && s_cola_pitido) {
+        uint8_t v = 1;
+        xQueueSend(s_cola_pitido, &v, 0);
+    }
+}
+
+/* ¿Estamos dentro de la franja del modo nocturno? La capa de noche apaga SOLO
+ * el pitido de las alarmas de nivel; el aviso visual sigue (decision del
+ * 02-dic-2026). Bateria y congelador NO se callan de noche: son avisos que no
+ * se pueden posponer. */
+static bool es_noche(void)
+{
+    const ui_state_t *st = ui_get_state();
+    if (!st) return false;
+    return night_is_now(st->night_mode.enabled,
+                        st->night_mode.start_h,
+                        st->night_mode.end_h);
+}
 
 static void evaluar_todo(uint32_t ahora_ms)
 {
     /* ── Aguas (NE185 por RS-485) ─────────────────────────────────────────── */
     ne185_data_t cd;
     ne185_get(&cd);
-    /* Limpio en reserva: nivel 0 sostenido un minuto. */
-    bool raw_agua = cd.fresh && cd.s1 == 0;
-    if (!raw_agua || s_al[ALARMA_AGUA].desde_ms == 0) {
-        if (raw_agua) s_al[ALARMA_AGUA].desde_ms = ahora_ms ? ahora_ms : 1;
-        else          s_al[ALARMA_AGUA].desde_ms = 0;
-    }
-    bool agua = raw_agua && (ahora_ms - s_al[ALARMA_AGUA].desde_ms) >= REBOTE_AGUA_MS;
 
-    /* Grises lleno (NE185 real: 0=vacio, 1=lleno), mismo rebote de un minuto. */
-    bool raw_grises = cd.fresh && cd.r1 == 1;
-    if (!raw_grises || s_al[ALARMA_GRISES].desde_ms == 0) {
-        if (raw_grises) s_al[ALARMA_GRISES].desde_ms = ahora_ms ? ahora_ms : 1;
-        else            s_al[ALARMA_GRISES].desde_ms = 0;
-    }
-    bool grises = raw_grises && (ahora_ms - s_al[ALARMA_GRISES].desde_ms) >= REBOTE_GRISES_MS;
+    /* Agua limpia en reserva y grises llenas: condicion CRUDA. La histeresis
+     * (60 s para entrar, 10 min para salir), el acuse pegado al episodio y la
+     * capa de noche los lleva alarma_nivel_eval(); ver alarma_logica.h. Asi un
+     * vaiven 0 -> 1/4 -> 0 del deposito no despeja la alarma ni borra el
+     * silencio del usuario, que es lo que hacia sonar el pitido toda la noche. */
+    const bool noche = es_noche();
+    bool act, sil, pit;
+    alarma_nivel_eval(&s_nivel[0], cd.fresh && cd.s1 == 0, noche, ahora_ms,
+                      &act, &sil, &pit);
+    sincronizar_nivel(ALARMA_AGUA, act, sil, pit);
+
+    /* Grises lleno (NE185 real: 0=vacio, 1=lleno). */
+    alarma_nivel_eval(&s_nivel[1], cd.fresh && cd.r1 == 1, noche, ahora_ms,
+                      &act, &sil, &pit);
+    sincronizar_nivel(ALARMA_GRISES, act, sil, pit);
 
     /* ── Bateria: umbral critico configurable (NVS, por defecto 30 %) ─────── */
     /* El dato tiene que ser FRESCO. Antes esto se miraba con 'has_data', que se
@@ -207,8 +261,9 @@ static void evaluar_todo(uint32_t ahora_ms)
      * el criterio robusto del frigo; aqui solo se lee el resultado. */
     bool congelador = ui_get_freezer_alarm();
 
-    evaluar(ALARMA_AGUA,       agua,       ahora_ms);
-    evaluar(ALARMA_GRISES,     grises,     ahora_ms);
+    /* Agua y grises ya se han volcado arriba, con su maquina de nivel. Las dos
+     * que quedan no tienen histeresis: su condicion ya llega filtrada (el
+     * congelador por main.c, la bateria por la frescura del dato). */
     evaluar(ALARMA_BATERIA,    bateria,    ahora_ms);
     evaluar(ALARMA_CONGELADOR, congelador, ahora_ms);
 }
@@ -235,9 +290,20 @@ static const char *alarm_hint_text(void)
 {
     /* Se enseña SIEMPRE que la alarma este activa, silenciada o no: silenciar
      * corta el sonido, no la señal visual (decidido el 13-sep-2026). Si esta
-     * silenciada, el texto lo dice, para que se sepa que sigue pasando. */
-    if (alarma_activa(ALARMA_AGUA))  return alarma_silenciada(ALARMA_AGUA)  ? "Agua limpia en reserva (silenciada)" : "Agua limpia en reserva: toca el depósito";
-    if (alarma_activa(ALARMA_GRISES)) return alarma_silenciada(ALARMA_GRISES) ? "Aguas grises llenas (silenciada)" : "Aguas grises llenas: toca el depósito";
+     * silenciada, el texto lo dice, para que se sepa que sigue pasando. Con el
+     * silencio nocturno, igual: se avisa de que esta callada a proposito y no
+     * de que se haya roto. Solo afecta a agua y grises. */
+    const bool noche = es_noche();
+    if (alarma_activa(ALARMA_AGUA)) {
+        if (alarma_silenciada(ALARMA_AGUA)) return "Agua limpia en reserva (silenciada)";
+        if (noche)                          return "Agua limpia en reserva (silencio nocturno)";
+        return "Agua limpia en reserva: toca el depósito";
+    }
+    if (alarma_activa(ALARMA_GRISES)) {
+        if (alarma_silenciada(ALARMA_GRISES)) return "Aguas grises llenas (silenciada)";
+        if (noche)                            return "Aguas grises llenas (silencio nocturno)";
+        return "Aguas grises llenas: toca el depósito";
+    }
     if (alarma_activa(ALARMA_BATERIA)) return alarma_silenciada(ALARMA_BATERIA) ? "Batería baja (silenciada)" : "Batería baja: toca la batería";
     if (alarma_activa(ALARMA_CONGELADOR)) return alarma_silenciada(ALARMA_CONGELADOR) ? "Congelador fuera de temperatura (silenciada)" : "Congelador fuera de temperatura: toca su temperatura";
     return NULL;
@@ -308,6 +374,10 @@ static void tick_cb(lv_timer_t *t)
 void alarma_estado_init(void)
 {
     if (s_cola_pitido) return;   /* ya arrancado */
+    /* Estado limpio de las alarmas de nivel. Idempotente y sin efectos: la
+     * histeresis y el acuse empiezan de cero en cada arranque. */
+    alarma_nivel_init(&s_nivel[0]);
+    alarma_nivel_init(&s_nivel[1]);
     s_cola_pitido = xQueueCreate(1, sizeof(uint8_t));
     if (!s_cola_pitido) {
         ESP_LOGE(TAG, "sin cola para el pitido: las alarmas no sonaran");
@@ -340,8 +410,21 @@ bool alarma_silenciada(alarma_tipo_t t)
 void alarma_silenciar(alarma_tipo_t t)
 {
     if (t < 0 || t >= ALARMA_CUANTAS) return;
-    if (s_al[t].silenciada) return;
-    s_al[t].silenciada = true;
+
+    const int ni = nivel_idx(t);
+    if (ni >= 0) {
+        /* El acuse se guarda en la maquina de nivel para que dure TODO el
+         * episodio: un vaiven 0 -> 1/4 -> 0 ya no lo borra (era el fallo que
+         * hacia volver a pitar a los 5 min y podia estar sonando toda la
+         * noche). Solo se puede acusar un episodio activo. */
+        if (!alarma_nivel_activa(&s_nivel[ni]) ||
+            alarma_nivel_silenciada(&s_nivel[ni])) return;
+        alarma_nivel_silenciar(&s_nivel[ni]);
+        s_al[t].silenciada = true;   /* espejo para pantalla/telemetria/cabina */
+    } else {
+        if (s_al[t].silenciada) return;
+        s_al[t].silenciada = true;
+    }
     ESP_LOGI(TAG, "alarma de %s silenciada (la senal visual sigue)", s_nombre[t]);
 
     /* El corte del pitido va AQUI, en la tarea que pide el silencio, y no en la
@@ -362,13 +445,21 @@ void alarma_silenciar(alarma_tipo_t t)
 void alarma_alternar_silencio(alarma_tipo_t t)
 {
     if (t < 0 || t >= ALARMA_CUANTAS) return;
-    if (s_al[t].silenciada) {
+
+    const int ni = nivel_idx(t);
+    if (ni >= 0) {
+        if (!alarma_nivel_activa(&s_nivel[ni])) return;
+        alarma_nivel_alternar(&s_nivel[ni]);
+        s_al[t].silenciada = alarma_nivel_silenciada(&s_nivel[ni]);
+    } else if (s_al[t].silenciada) {
         s_al[t].silenciada = false;
         s_al[t].ultimo_pitido_ms = 0;   /* vuelve a sonar ya, no en 5 min */
-        ESP_LOGI(TAG, "alarma de %s vuelve a sonar", s_nombre[t]);
     } else {
         alarma_silenciar(t);
+        return;
     }
+    ESP_LOGI(TAG, "alarma de %s %s", s_nombre[t],
+             alarma_silenciada(t) ? "silenciada" : "vuelve a sonar");
 }
 
 uint8_t alarma_estado_bits(void)

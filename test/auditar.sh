@@ -948,6 +948,50 @@ else
     printf '%s' "$resucitados" | sed 's/^/        /'
 fi
 
+echo "=== 16. La alarma de nivel: histeresis y acuse por episodio ==="
+# 01-dic-2026, reportado por el dueno: con el deposito justo en el limite de
+# reserva el chapoteo hace 0 -> 1/4 -> 0. El codigo viejo despejaba la alarma con
+# el primer 1/4 (sin histeresis) y ADEMAS borraba el silencio del usuario, asi
+# que el pitido volvia a los 5 min y podia estar sonando toda la noche. La
+# maquina vive en main/alarma_logica.c y su prueba en test/test_alarma_logica.c.
+# Estas reglas vigilan lo que no puede volver:
+#   (a) que AGUA y GRISES se evaluen con la maquina y no con evaluar(),
+#   (b) que la salida siga siendo MAS LARGA que la entrada (la histeresis),
+#   (c) que la prueba siga registrada en test/run.sh.
+AE=main/alarma_estado.c
+ALH=main/alarma_logica.h
+if grep -q 'alarma_nivel_eval(&s_nivel\[0\]' "$AE" && grep -q 'alarma_nivel_eval(&s_nivel\[1\]' "$AE"; then
+    ok "agua y grises se evaluan con la maquina de nivel"
+else
+    mal "agua/grises no pasan por alarma_nivel_eval(): volveria el despeje por rebote simple"
+fi
+if grep -qE 'evaluar\(ALARMA_(AGUA|GRISES)' "$AE"; then
+    mal "agua/grises vuelven a pasar por evaluar(): el despeje inmediato borraria el acuse"
+else
+    ok "evaluar() ya no toca agua ni grises (solo bateria y congelador)"
+fi
+if grep -qE 'REBOTE_(AGUA|GRISES)_MS' "$AE"; then
+    mal "ha vuelto el rebote viejo (REBOTE_AGUA/GRISES) a alarma_estado.c: la histeresis esta en alarma_logica.c"
+else
+    ok "sin el rebote viejo en alarma_estado.c"
+fi
+if python3 -c "
+import re
+h = open('$ALH', encoding='utf-8').read()
+def val(nombre):
+    m = re.search(r'#define\s+' + nombre + r'\s+\(([^)]*)\)', h)
+    return eval(m.group(1).replace('u', '')) if m else None
+entrada, salida = val('ALARMA_NIVEL_ENTRADA_MS'), val('ALARMA_NIVEL_SALIDA_MS')
+raise SystemExit(0 if entrada and salida and salida > entrada else 1)
+"; then
+    ok "la salida de la alarma es mas larga que la entrada (histeresis)"
+else
+    mal "ALARMA_NIVEL_SALIDA_MS <= ALARMA_NIVEL_ENTRADA_MS: un vaiven despejaria la alarma"
+fi
+grep -q 'test_alarma_logica' test/run.sh \
+    && ok "la prueba de host de la alarma de nivel sigue en test/run.sh" \
+    || mal "la prueba test_alarma_logica.c no esta registrada en test/run.sh"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

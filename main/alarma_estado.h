@@ -18,9 +18,13 @@
  * propio temporizador y no depende de ninguna vista.
  *
  * SE CALLA SOLO EL SONIDO (decision del usuario, 13-sep-2026): silenciar corta
- * el pitido, y el parpadeo, el aviso y el byte de alarmas activas SIGUEN. El
- * silencio se rearma solo cuando la alarma se recupera: si vuelve a pasar,
- * vuelve a sonar.
+ * el pitido, y el parpadeo, el aviso y el byte de alarmas activas SIGUEN.
+ *
+ * Agua y grises son de NIVEL y llevan su propia maquina (alarma_logica.c,
+ * 02-dic-2026): el silencio dura todo el EPISODIO, aunque el nivel rebote entre
+ * "reserva" y "1/4"; solo se rearma cuando la condicion lleva 10 min sin
+ * cumplirse. Bateria y congelador, que no rebotan, siguen rearmandose en cuanto
+ * la condicion desaparece.
  *
  * Hilos: los dos booleanos por alarma son volatile y se escriben con
  * asignaciones de un byte, asi que leerlos desde otra tarea (udp_tx, el portal)
@@ -59,8 +63,9 @@ void alarma_estado_init(void);
 /* La condicion se cumple ahora mismo (sonando o silenciada, da igual). */
 bool alarma_activa(alarma_tipo_t t);
 
-/* Esta silenciada. Solo puede estar a true si la alarma esta activa: al
- * recuperarse la condicion el silencio se rearma solo. */
+/* Esta silenciada. Solo puede estar a true si la alarma esta activa. En agua y
+ * grises el acuse dura todo el episodio (un rebote no lo borra); en bateria y
+ * congelador se rearma en cuanto la condicion desaparece. */
 bool alarma_silenciada(alarma_tipo_t t);
 
 /* Silencia esa alarma (lo que hace tocar la tarjeta en la P4 y lo que ordena la

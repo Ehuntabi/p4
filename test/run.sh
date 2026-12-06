@@ -21,6 +21,9 @@ bash test/entrada_hostil.sh
 echo "=== test de la ventana del modo nocturno (horas, sin placa) ==="
 gcc -std=gnu11 -Wall -Wextra -o /tmp/test_night_window test/test_night_window.c main/night_window.c
 /tmp/test_night_window
+echo "=== test de la alarma de nivel (histeresis 60 s / 10 min y acuse por episodio) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_logica.c main/alarma_logica.c
+/tmp/test_alarma_logica
 echo "=== test de la validacion del firmware de las pantallas (OTA) ==="
 bash test/test_pantalla_fw.sh
 echo "=== test de la actividad del portal (quien cuenta como cliente) ==="
