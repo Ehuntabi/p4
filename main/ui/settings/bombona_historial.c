@@ -1,8 +1,7 @@
 /* bombona_historial.c — pantalla de historico de bombonas.
  *
  * Se abre desde Ajustes -> Autocaravana -> Bombonas con el boton "Historial".
- * Enseña DOS historicos, que son cosas distintas y por eso van en tarjetas
- * separadas:
+ * Enseña DOS historicos, que son cosas distintas y por eso van separados:
  *
  *   - CAMBIOS: cuando se puso cada bombona y cuanto duro la anterior. Sale de
  *     la NVS (data/bombonas.c), o sea que se ve aunque la tarjeta falle.
@@ -11,15 +10,16 @@
  *     apunte); la primera vez se importan los bombonas.csv que ya hubiera en
  *     la SD. Asi el historico no depende de la tarjeta.
  *
+ * MAQUETACION (06-dic-2026, segunda vuelta): con muchos datos una sola lista
+ * larga queda fatal. El cuerpo tiene un RESUMEN FIJO arriba (no crece) y
+ * debajo DOS TARJETAS EN COLUMNA, cada una con su propia lista desplazable y
+ * su contador. El aspecto es el mismo tanto con 0 compras como con 40: el
+ * resumen ocupa siempre 104 px y las columnas 384, y lo que cambia es solo el
+ * contenido que se desplaza dentro de cada columna.
+ *
  * La lectura de la SD/NVS NO se hace en el callback del boton: la hace
  * hist_task(), y el pintado se hace al final con el cerrojo de LVGL. Asi la
  * pantalla se abre al instante y una tarjeta lenta no congela la UI.
- *
- * MAQUETACION (06-dic-2026): el cuerpo son tres tarjetas de ui_card_create
- * (la misma superficie, borde y sombra que el resto de la app): resumen de la
- * bombona en curso, cambios y compras. Las filas van con separador fino y la
- * tipografia de la guia (UI_FONT_*): el dato (fecha) y el resultado (duracion
- * o importe) en dos extremos, para poder recorrerlas de un vistazo.
  */
 #include "ui.h"
 #include "ui/widgets/ui_card.h"
@@ -38,7 +38,7 @@ static const char *TAG = "BOMBONA_HIST";
 
 static lv_obj_t *s_scr     = NULL;   /* pantalla propia, NULL = cerrada */
 static lv_obj_t *s_prev    = NULL;   /* a donde se vuelve al cerrar */
-static lv_obj_t *s_content = NULL;   /* cuerpo desplazable con las tarjetas */
+static lv_obj_t *s_content = NULL;   /* resumen + columnas (sin scroll propio) */
 static TaskHandle_t s_task = NULL;
 
 /* Resultado de la ultima lectura. Lo escribe solo hist_task y se pinta con el
@@ -77,7 +77,6 @@ static void precio_txt(float precio, const char *moneda, char *out, size_t n)
 
 /* ── Piezas de la maqueta ────────────────────────────────────────────────── */
 
-/* Contenedor vertical transparente, para el cuerpo de una tarjeta. */
 static lv_obj_t *caja_columna(lv_obj_t *padre, bool ancho_total)
 {
     lv_obj_t *c = lv_obj_create(padre);
@@ -86,17 +85,9 @@ static lv_obj_t *caja_columna(lv_obj_t *padre, bool ancho_total)
     lv_obj_set_height(c, LV_SIZE_CONTENT);
     lv_obj_set_layout(c, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_gap(c, UI_PAD_8, 0);
+    lv_obj_set_style_pad_gap(c, UI_PAD_4, 0);
     lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     return c;
-}
-
-/* Tarjeta con cabecera centrada (ui_card_set_title) y devuelve su cuerpo. */
-static lv_obj_t *tarjeta(const char *titulo, const char *icono, lv_color_t acento)
-{
-    lv_obj_t *card = ui_card_create(s_content, acento);
-    ui_card_set_title(card, icono, titulo, acento);
-    return caja_columna(card, true);
 }
 
 static void texto_vacio(lv_obj_t *padre, const char *txt)
@@ -107,9 +98,7 @@ static void texto_vacio(lv_obj_t *padre, const char *txt)
     lv_label_set_text(l, txt);
 }
 
-/* Fila de dato: fecha a la izquierda, resultado a la derecha, con un
- * separador fino debajo. El alto (36) deja aire entre filas sin que la
- * tarjeta se estire. */
+/* Fila de dato: fecha a la izquierda, resultado a la derecha. */
 static void fila(lv_obj_t *padre, const char *izq, const char *der)
 {
     lv_obj_t *row = lv_obj_create(padre);
@@ -138,102 +127,152 @@ static void fila(lv_obj_t *padre, const char *izq, const char *der)
     lv_label_set_text(r, der);
 }
 
-/* ── Las tres tarjetas ───────────────────────────────────────────────────── */
+/* Lista desplazable dentro de una tarjeta. */
+static lv_obj_t *lista(lv_obj_t *card, lv_coord_t alto)
+{
+    lv_obj_t *l = lv_obj_create(card);
+    lv_obj_remove_style_all(l);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_obj_set_height(l, alto);
+    lv_obj_set_layout(l, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_gap(l, 0, 0);
+    lv_obj_set_scroll_dir(l, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(l, LV_SCROLLBAR_MODE_AUTO);
+    return l;
+}
+
+/* ── Resumen fijo (no crece con los datos) ───────────────────────────────── */
 
 static void tarjeta_resumen(void)
 {
-    lv_obj_t *body = tarjeta("BOMBONA EN CURSO", LV_SYMBOL_CHARGE, UI_COLOR_ORANGE);
+    lv_obj_t *card = ui_card_create(s_content, UI_COLOR_ORANGE);
+    lv_obj_set_height(card, 104);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     if (s_cambios.n == 0) {
-        lv_obj_t *l = lv_label_create(body);
+        lv_obj_t *col = caja_columna(card, false);
+        lv_obj_t *l = lv_label_create(col);
         lv_obj_set_style_text_font(l, UI_FONT_VALUE, 0);
         lv_obj_set_style_text_color(l, UI_COLOR_TEXT, 0);
         lv_label_set_text(l, "Sin cambios todavía");
-        texto_vacio(body, "Pulsa \"Cambio de bombona\" al poner una nueva.");
+        texto_vacio(col, "Pulsa \"Cambio de bombona\" al poner una nueva.");
         return;
     }
 
-    /* Cifra grande + explicacion, en una fila. */
-    lv_obj_t *fila_res = lv_obj_create(body);
-    lv_obj_remove_style_all(fila_res);
-    lv_obj_set_width(fila_res, lv_pct(100));
-    lv_obj_set_height(fila_res, LV_SIZE_CONTENT);
-    lv_obj_clear_flag(fila_res, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_layout(fila_res, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(fila_res, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(fila_res, LV_FLEX_ALIGN_START,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(fila_res, UI_PAD_16, 0);
+    /* Izquierda: rotulo + cifra grande de dias en uso. */
+    lv_obj_t *izq = caja_columna(card, false);
+    lv_obj_t *rot = lv_label_create(izq);
+    lv_obj_set_style_text_font(rot, UI_FONT_SMALL, 0);
+    lv_obj_set_style_text_color(rot, UI_COLOR_ORANGE, 0);
+    lv_label_set_text(rot, "BOMBONA EN CURSO");
 
-    lv_obj_t *num = lv_label_create(fila_res);
+    lv_obj_t *fila_num = lv_obj_create(izq);
+    lv_obj_remove_style_all(fila_num);
+    lv_obj_set_width(fila_num, LV_SIZE_CONTENT);
+    lv_obj_set_height(fila_num, LV_SIZE_CONTENT);
+    lv_obj_clear_flag(fila_num, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_layout(fila_num, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(fila_num, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(fila_num, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_gap(fila_num, UI_PAD_8, 0);
+
+    lv_obj_t *num = lv_label_create(fila_num);
     lv_obj_set_style_text_font(num, UI_FONT_DISPLAY, 0);
     lv_obj_set_style_text_color(num, s_pasada ? UI_COLOR_YELLOW : UI_COLOR_ORANGE, 0);
     if (s_dias >= 0) lv_label_set_text_fmt(num, "%d", s_dias);
     else             lv_label_set_text(num, "--");
 
-    lv_obj_t *textos = caja_columna(fila_res, false);
-    lv_obj_t *l1 = lv_label_create(textos);
-    lv_obj_set_style_text_font(l1, UI_FONT_TEXT_SB, 0);
-    lv_obj_set_style_text_color(l1, UI_COLOR_TEXT, 0);
-    lv_label_set_text_fmt(l1, "%s en uso", s_dias == 1 ? "día" : "días");
+    lv_obj_t *uso = lv_label_create(fila_num);
+    lv_obj_set_style_text_font(uso, UI_FONT_TEXT_SB, 0);
+    lv_obj_set_style_text_color(uso, UI_COLOR_TEXT, 0);
+    lv_label_set_text(uso, s_dias == 1 ? "día en uso" : "días en uso");
+
+    /* Derecha: fecha, media y aviso. */
+    lv_obj_t *der = caja_columna(card, false);
+    lv_obj_set_flex_align(der, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+                          LV_FLEX_ALIGN_END);
 
     char puesta[24];
     fecha_txt(s_cambios.cambios[s_cambios.n - 1], puesta, sizeof puesta, true);
-    lv_obj_t *l2 = lv_label_create(textos);
-    lv_obj_set_style_text_font(l2, UI_FONT_SMALL, 0);
-    lv_obj_set_style_text_color(l2, UI_COLOR_TEXT_DIM, 0);
-    lv_label_set_text_fmt(l2, "Puesta el %s", puesta);
+    lv_obj_t *l1 = lv_label_create(der);
+    lv_obj_set_style_text_font(l1, UI_FONT_SMALL, 0);
+    lv_obj_set_style_text_color(l1, UI_COLOR_TEXT_SOFT, 0);
+    lv_label_set_text_fmt(l1, "Puesta el %s", puesta);
 
-    /* Media de las anteriores, y el aviso si ya dura mas. */
     if (s_media > 0.0f) {
-        lv_obj_t *lm = lv_label_create(body);
-        lv_obj_set_style_text_font(lm, UI_FONT_TEXT, 0);
-        lv_obj_set_style_text_color(lm, UI_COLOR_TEXT_SOFT, 0);
-        lv_label_set_text_fmt(lm, "Media de las anteriores: %.0f días",
-                              (double)s_media);
+        lv_obj_t *l2 = lv_label_create(der);
+        lv_obj_set_style_text_font(l2, UI_FONT_TEXT, 0);
+        lv_obj_set_style_text_color(l2, UI_COLOR_TEXT_SOFT, 0);
+        lv_label_set_text_fmt(l2, "Media: %.0f días", (double)s_media);
         if (s_pasada) {
-            lv_obj_t *la = lv_label_create(body);
-            lv_obj_set_style_text_font(la, UI_FONT_TEXT, 0);
-            lv_obj_set_style_text_color(la, UI_COLOR_YELLOW, 0);
-            lv_label_set_text(la, "Ya dura más que las anteriores: puede estar al caer.");
+            lv_obj_t *l3 = lv_label_create(der);
+            lv_obj_set_style_text_font(l3, UI_FONT_SMALL, 0);
+            lv_obj_set_style_text_color(l3, UI_COLOR_YELLOW, 0);
+            lv_label_set_text(l3, "Puede estar al caer");
         }
     } else {
-        texto_vacio(body, "Aún no hay media: hacen falta dos cambios.");
+        lv_obj_t *l2 = lv_label_create(der);
+        lv_obj_set_style_text_font(l2, UI_FONT_SMALL, 0);
+        lv_obj_set_style_text_color(l2, UI_COLOR_TEXT_DIM, 0);
+        lv_label_set_text(l2, "Aún no hay media (hacen falta dos cambios)");
     }
 }
 
-static void tarjeta_cambios(void)
+/* ── Una columna: tarjeta con cabecera y lista desplazable ───────────────── */
+
+static lv_obj_t *columna(lv_obj_t *padre, const char *titulo,
+                         lv_coord_t ancho_pct, lv_color_t acento)
 {
-    char titulo[48];
-    snprintf(titulo, sizeof titulo, "CAMBIOS DE BOMBONA (%d)", (int)s_cambios.n);
-    lv_obj_t *body = tarjeta(titulo, "", UI_COLOR_ORANGE);
+    lv_obj_t *card = ui_card_create(padre, acento);
+    lv_obj_set_width(card, lv_pct(ancho_pct));
+    lv_obj_set_height(card, 384);
+    lv_obj_t *hdr = ui_card_set_title(card, "", titulo, acento);
+
+    /* La lista ocupa lo que queda: alto fijo de la tarjeta menos su relleno,
+     * la cabecera y el hueco de la cabecera. Asi vale con cualquier titulo. */
+    lv_obj_update_layout(card);
+    lv_coord_t hh = lv_obj_get_height(hdr);
+    if (hh <= 0 || hh > 80) hh = 40;   /* medida creible o la tipica de la cabecera */
+    lv_coord_t alto = 384 - (UI_PAD_CARD * 2) - hh - UI_GAP_CARD;
+    if (alto < 80) alto = 80;
+    return lista(card, alto);
+}
+
+static void tarjeta_cambios(lv_obj_t *padre)
+{
+    char titulo[40];
+    snprintf(titulo, sizeof titulo, "CAMBIOS (%d)", (int)s_cambios.n);
+    lv_obj_t *body = columna(padre, titulo, 49, UI_COLOR_ORANGE);
 
     if (s_cambios.n == 0) {
         texto_vacio(body, "Sin cambios apuntados.");
         return;
     }
-
     for (int i = s_cambios.n - 1; i >= 0; i--) {
-        char fecha[24], dur[48];
+        char fecha[24], dur[32];
         fecha_txt(s_cambios.cambios[i], fecha, sizeof fecha, true);
         if (i == 0) {
             snprintf(dur, sizeof dur, "primer cambio");
         } else if (s_cambios.cambios[i] <= s_cambios.cambios[i - 1]) {
-            snprintf(dur, sizeof dur, "duración desconocida");
+            snprintf(dur, sizeof dur, "sin dato");
         } else {
             int d = (int)((s_cambios.cambios[i] - s_cambios.cambios[i - 1]) / 86400);
-            if (d == 0) snprintf(dur, sizeof dur, "menos de 1 día");
+            if (d == 0) snprintf(dur, sizeof dur, "< 1 día");
             else        snprintf(dur, sizeof dur, "%d día%s", d, d == 1 ? "" : "s");
         }
         fila(body, fecha, dur);
     }
 }
 
-static void tarjeta_compras(void)
+static void tarjeta_compras(lv_obj_t *padre)
 {
     char titulo[40];
     snprintf(titulo, sizeof titulo, "COMPRAS (%d)", (int)s_compras.n);
-    lv_obj_t *body = tarjeta(titulo, "", UI_COLOR_ORANGE);
+    lv_obj_t *body = columna(padre, titulo, 49, UI_COLOR_ORANGE);
 
     if (s_compras.n == 0) {
         if (!s_compras.sd_ok) {
@@ -243,14 +282,13 @@ static void tarjeta_compras(void)
         }
         return;
     }
-
     for (int i = 0; i < s_compras.n; i++) {
         const bombona_compra_t *c = &s_compras.v[i];
         char fecha[24], det[64], precio[32];
         fecha_txt(c->epoch, fecha, sizeof fecha, true);
         precio_txt(c->precio, c->moneda, precio, sizeof precio);
         if (precio[0]) {
-            snprintf(det, sizeof det, "%u ud%s  -  %s", (unsigned)c->cuantas,
+            snprintf(det, sizeof det, "%u ud%s - %s", (unsigned)c->cuantas,
                      c->cuantas == 1 ? "" : "s", precio);
         } else {
             snprintf(det, sizeof det, "%u ud%s", (unsigned)c->cuantas,
@@ -266,9 +304,22 @@ static void hist_pintar(void)
 {
     if (!s_content) return;
     lv_obj_clean(s_content);
+
     tarjeta_resumen();
-    tarjeta_cambios();
-    tarjeta_compras();
+
+    lv_obj_t *columnas = lv_obj_create(s_content);
+    lv_obj_remove_style_all(columnas);
+    lv_obj_set_width(columnas, lv_pct(100));
+    lv_obj_set_height(columnas, 384);
+    lv_obj_clear_flag(columnas, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_layout(columnas, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(columnas, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(columnas, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_gap(columnas, UI_GAP_CARD, 0);
+
+    tarjeta_cambios(columnas);
+    tarjeta_compras(columnas);
 }
 
 /* ── Tarea de lectura (fuera del hilo de LVGL) ───────────────────────────── */
@@ -354,17 +405,17 @@ void ui_show_bombona_historial(ui_state_t *ui)
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cerrar_cb, LV_EVENT_CLICKED, NULL);
 
-    /* Cuerpo: debajo de la cabecera y con margen lateral de pagina. */
+    /* Cuerpo fijo: cabecera (84) + resumen (104) + hueco (16) + columnas (384)
+     * = 588, con 12 px de margen inferior. No se desplaza entero: cada lista
+     * se desplaza dentro de su columna. */
     s_content = lv_obj_create(s_scr);
     lv_obj_remove_style_all(s_content);
     lv_obj_set_size(s_content, LV_HOR_RES - 24, LV_VER_RES - 96);
     lv_obj_align(s_content, LV_ALIGN_TOP_LEFT, 12, 84);
     lv_obj_set_layout(s_content, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(s_content, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_all(s_content, UI_PAD_4, 0);
     lv_obj_set_style_pad_gap(s_content, UI_GAP_CARD, 0);
-    lv_obj_set_scroll_dir(s_content, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(s_content, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_clear_flag(s_content, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *cargando = lv_label_create(s_content);
     lv_label_set_text(cargando, "Cargando historial...");
