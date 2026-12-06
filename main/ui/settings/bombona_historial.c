@@ -288,7 +288,13 @@ void ui_show_bombona_historial(ui_state_t *ui)
     lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_AUTO);
 
     if (!s_task) {
-        if (xTaskCreate(hist_task, "bombhist", 4096, NULL, 3, &s_task) != pdPASS) {
+        /* 8 KB, no 4: esta tarea hace DOS cosas con pila propia, leer la NVS y
+         * la tarjeta (con buffers de fichero y de NVS) y despues pintar decenas
+         * de filas de LVGL con el cerrojo tomado. Con 4 KB la placa se reiniciaba
+         * al pulsar Historial (pantallazo azul = panic por desbordamiento de
+         * pila). Los otros cargadores de historicos usan 5120; este ademas
+         * pinta, asi que va con margen. */
+        if (xTaskCreate(hist_task, "bombhist", 8192, NULL, 3, &s_task) != pdPASS) {
             ESP_LOGE(TAG, "no puedo crear la tarea del historico");
             s_task = NULL;
         }
