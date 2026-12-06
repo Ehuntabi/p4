@@ -42,7 +42,9 @@ static int parte(const char *linea, char campos[][CAMPO_MAX], int max)
     return n;
 }
 
-bool bombona_csv_hora(const char *texto, uint32_t *epoch)
+/* Una sola implementacion para todos los CSV de apuntes: el formato lo
+ * escribe el portal con strftime() identico para bombonas, repostajes, etc. */
+bool apunte_csv_hora(const char *texto, uint32_t *epoch)
 {
     if (!texto || !epoch) return false;
     int Y = 0, M = 0, D = 0, h = 0, m = 0, s = 0;
@@ -76,6 +78,13 @@ bool bombona_csv_hora(const char *texto, uint32_t *epoch)
     if (t < 1000000000L) return false;
     *epoch = (uint32_t)t;
     return true;
+}
+
+/* Alias historico: el parser de bombonas nacio antes que el generico y sus
+ * pruebas usan este nombre. */
+bool bombona_csv_hora(const char *texto, uint32_t *epoch)
+{
+    return apunte_csv_hora(texto, epoch);
 }
 
 static bool es_nombre(const char *campo, const char *nombre)

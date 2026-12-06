@@ -58,3 +58,8 @@ bool bombona_csv_fila(const char *linea, const bombona_csv_cabecera_t *cab,
 /* "YYYY-MM-DD HH:MM:SS" en hora local -> epoch (>= 2001). false si no es una
  * fecha creible: un apunte con fecha inventada no puede ordenar el historico. */
 bool bombona_csv_hora(const char *texto, uint32_t *epoch);
+
+/* La MISMA funcion, con el nombre generico que usan los demas CSV de apuntes
+ * (repostajes). El formato lo escribe el portal con strftime() igual para
+ * todos, asi que se prueba una vez y sirve para todos. */
+bool apunte_csv_hora(const char *texto, uint32_t *epoch);

@@ -1,0 +1,44 @@
+#pragma once
+/* Historico de REPOSTAJES de la autocaravana, en la NVS.
+ *
+ * Los repostajes los apunta el cuaderno de la cabina y llegan a la P4 como un
+ * apunte "repostaje" (portal/config_server_viaje.c, op_registro): ahi se
+ * escribe su fila en <carpeta>/repostajes.csv (la del viaje o
+ * /sdcard/vehiculo) y ADEMAS, desde el 06-dic-2026, se guarda una copia aqui.
+ * Asi el historico se puede enseñar aunque la tarjeta falle o se cambie, que
+ * es lo mismo que se hizo con las compras de bombona.
+ *
+ * La primera vez tras actualizar se leen los CSV que ya hubiera en la tarjeta
+ * (vehiculo y todos los viajes) y se vuelcan a la NVS. A partir de ahi la
+ * fuente es la NVS y la tarjeta solo se toca para esa importacion inicial.
+ *
+ * Se guardan los MAX mas recientes, ordenados del mas nuevo al mas viejo,
+ * igual que se pintan en la pantalla. MAX es 40 y no 80 por la NVS: la
+ * particion de la P4 son 16 KB (504 entradas, ver la auditoria M8) y el blob
+ * se guarda entero aunque haya menos repostajes, asi que cada entrada de mas
+ * se paga siempre. 40 es lo mismo que guarda el historico de compras de
+ * bombona y cubre varios anos de viajes. */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "repostaje_csv.h"
+
+#define REPOSTAJES_MAX 40
+
+typedef struct {
+    repostaje_t v[REPOSTAJES_MAX];   /* del mas nuevo al mas viejo */
+    int n;                           /* cuantos hay en v */
+    bool sd_ok;                      /* false si fallo la importacion inicial */
+} repostajes_t;
+
+/* Carga lo guardado en NVS. Llamar una vez al arrancar. */
+void repostajes_init(void);
+
+/* Apunta un repostaje en la NVS. La llama el portal cuando el apunte ya esta
+ * guardado en la tarjeta. 'epoch' es la hora LOCAL del apunte (la misma del
+ * CSV). Silenciosa si la fecha no es creible. */
+void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
+                        float importe, const char *moneda);
+
+/* Devuelve el historico (NVS, importando de la SD la primera vez). */
+void repostajes_cargar(repostajes_t *out);

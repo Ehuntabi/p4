@@ -1,0 +1,245 @@
+/* repostajes.c — historico de repostajes en la NVS. Ver repostajes.h.
+ *
+ * Mismo patron que bombonas.c (compras): la NVS es la fuente que se pinta y la
+ * SD se lee UNA vez para importar lo que ya hubiera. Tres cosas que no se
+ * pueden perder de vista:
+ *   - el cerrojo de la SD (camera_sd_bus_lock) y sd_reader_abrir()/cerrar(),
+ *     porque la tarjeta se comparte con la camara y con "Soltar tarjeta";
+ *   - la cabecera de cada fichero se busca POR NOMBRE de columna, y puede
+ *     cambiar a mitad del fichero (csv_por_tipo reescribe la cabecera si la
+ *     cabina manda otros campos), asi que se refresca cuando aparece otra;
+ *   - los duplicados: un apunte reintentado puede estar dos veces en la SD (el
+ *     propio portal tiene un anillo de dedupe, pero la importacion no se fia).
+ *
+ * La importacion lee la tarjeta SIN el cerrojo de la lista y luego fusiona:
+ * asi un apunte que llega por HTTP mientras se abre el historico no se queda
+ * esperando a que termine de recorrer los viajes.
+ */
+#include "repostajes.h"
+
+#include <string.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include "esp_log.h"
+#include "nvs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
+#include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
+
+static const char *TAG = "repostajes";
+static const char *NVS_NS  = "repostajes";
+static const char *NVS_KEY = "datos";
+static const char *NVS_KEY_IMPORT = "importada";
+
+#define CSV_DIR     "/sdcard/vehiculo"
+#define CSV_RUTA    CSV_DIR "/repostajes.csv"   /* los sueltos, sin viaje abierto */
+#define VIAJES_DIR  "/sdcard/viajes"            /* <fecha>_<destino>/repostajes.csv */
+
+/* La linea mas larga que se espera: fecha + numeros + "calculado" (una frase
+ * corta). 512 deja margen para una cabecera con columnas de mas. */
+#define LINEA_MAX 512
+
+static repostajes_t s;
+static SemaphoreHandle_t s_mtx;
+static bool s_importadas;
+
+/* Mismo criterio que bombonas: una fecha por debajo de 2001 es un reloj sin
+ * poner en hora, y no sirve para ordenar nada. */
+static bool hora_buena(uint32_t epoch) { return epoch >= 1000000000u; }
+
+static void guardar_locked(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    /* Blob y no una clave por repostaje: el guardado es atomico y no se queda
+     * a medias con la mitad de las filas nuevas y la mitad viejas. */
+    esp_err_t err = nvs_set_blob(h, NVS_KEY, &s, sizeof(s));
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err != ESP_OK) ESP_LOGW(TAG, "no se ha guardado: %s", esp_err_to_name(err));
+    nvs_close(h);
+}
+
+/* ¿Es el mismo repostaje? La fecha sola no basta: dos repostajes pueden caer
+ * en el mismo segundo si se apuntan seguidos (o si un reintento duplica una
+ * fila). Se comparan los numeros con el margen de un float. */
+static bool mismo(const repostaje_t *a, const repostaje_t *b)
+{
+    if (a->epoch != b->epoch || a->km != b->km) return false;
+    if (!(a->litros > b->litros - 0.001f && a->litros < b->litros + 0.001f)) return false;
+    return a->importe > b->importe - 0.001f && a->importe < b->importe + 0.001f;
+}
+
+/* Pone 'r' en su sitio en la lista (del mas nuevo al mas viejo). false si ya
+ * estaba o si es mas viejo que el ultimo que cabe (no hay nada que hacer). */
+static bool poner_en(repostajes_t *l, repostaje_t r)
+{
+    if (!hora_buena(r.epoch)) return false;
+    if (r.litros < 0.0f)  r.litros = 0.0f;
+    if (r.importe < 0.0f) r.importe = 0.0f;
+
+    for (int i = 0; i < l->n; i++) {
+        if (mismo(&l->v[i], &r)) return false;
+    }
+    if (l->n == REPOSTAJES_MAX && r.epoch <= l->v[l->n - 1].epoch) return false;
+
+    int pos = 0;
+    while (pos < l->n && l->v[pos].epoch > r.epoch) pos++;
+    int fin = l->n;
+    if (fin == REPOSTAJES_MAX) fin--;          /* se tira el mas viejo */
+    for (int i = fin; i > pos; i--) l->v[i] = l->v[i - 1];
+    l->v[pos] = r;
+    if (l->n < REPOSTAJES_MAX) l->n++;
+    return true;
+}
+
+/* Lee un repostajes.csv entero y lo vuelca en 'acc' (que empieza vacio). */
+static void leer_fichero(const char *ruta, repostajes_t *acc)
+{
+    FILE *f = fopen(ruta, "r");
+    if (!f) return;                            /* no existe: no es un error */
+    char linea[LINEA_MAX];
+    repostaje_csv_cabecera_t cab;
+    bool hay_cab = false;
+    while (fgets(linea, sizeof linea, f)) {
+        /* Cabecera: la del principio o una nueva si cambio el formato. Una
+         * fila de datos nunca la confunde (busca litros e importe por nombre). */
+        if (repostaje_csv_cabecera(linea, &cab)) { hay_cab = true; continue; }
+        if (!hay_cab) continue;                /* sin cabecera no se adivina */
+        repostaje_t r;
+        if (repostaje_csv_fila(linea, &cab, &r)) poner_en(acc, r);
+    }
+    fclose(f);
+}
+
+/* Lee la tarjeta UNA vez para volcar a la NVS los repostajes que solo estaban
+ * en los CSV (historial del vehiculo y todos los viajes). */
+static bool importar_de_la_sd(repostajes_t *tmp)
+{
+    const datalogger_sd_estado_t est = datalogger_sd_estado();
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) return false;
+    if (!camera_sd_bus_lock(3000)) {
+        ESP_LOGW(TAG, "SD ocupada: no importo los repostajes de la tarjeta");
+        return false;
+    }
+    sd_reader_abrir();   /* que "Soltar tarjeta" no la desmonte a mitad */
+
+    leer_fichero(CSV_RUTA, tmp);
+
+    DIR *d = opendir(VIAJES_DIR);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (e->d_name[0] == '.') continue;
+            char ruta[384];
+            snprintf(ruta, sizeof ruta, VIAJES_DIR "/%s/repostajes.csv", e->d_name);
+            struct stat st;
+            if (stat(ruta, &st) == 0 && S_ISREG(st.st_mode)) leer_fichero(ruta, tmp);
+        }
+        closedir(d);
+    }
+
+    sd_reader_cerrar();
+    camera_sd_bus_unlock();
+    return true;
+}
+
+void repostajes_init(void)
+{
+    if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
+    memset(&s, 0, sizeof(s));
+    s_importadas = false;
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(s);
+        repostajes_t tmp;
+        if (nvs_get_blob(h, NVS_KEY, &tmp, &len) == ESP_OK && len == sizeof(tmp) &&
+            tmp.n >= 0 && tmp.n <= REPOSTAJES_MAX) {
+            memcpy(&s, &tmp, sizeof(s));
+        }
+        uint8_t imp = 0;
+        if (nvs_get_u8(h, NVS_KEY_IMPORT, &imp) == ESP_OK && imp) s_importadas = true;
+        nvs_close(h);
+    }
+    if (s.n) ESP_LOGI(TAG, "repostajes guardados en la NVS: %d", (int)s.n);
+}
+
+void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
+                        float importe, const char *moneda)
+{
+    if (!hora_buena(epoch)) return;            /* sin fecha no ordena nada */
+    if (!s_mtx) repostajes_init();
+
+    repostaje_t r;
+    memset(&r, 0, sizeof r);
+    r.epoch   = epoch;
+    r.km      = km > 2000000u ? 0u : km;
+    r.litros  = (litros >= 0.0f && litros <= 2000.0f) ? litros : 0.0f;
+    r.importe = (importe >= 0.0f && importe <= 100000.0f) ? importe : 0.0f;
+    if (moneda) {
+        size_t k = 0;
+        for (const char *p = moneda; *p && k < sizeof(r.moneda) - 1; p++) {
+            char ch = *p;
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '0' && ch <= '9')) r.moneda[k++] = ch;
+        }
+        r.moneda[k] = 0;
+    }
+    if (!(r.litros > 0.0f || r.importe > 0.0f || r.km > 0u)) return;
+
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool nuevo = poner_en(&s, r);
+    int en_nvs = s.n;
+    if (nuevo) guardar_locked();
+    xSemaphoreGive(s_mtx);
+
+    if (nuevo) {
+        ESP_LOGI(TAG, "repostaje guardado en NVS: %lu km, %.2f L, %.2f %s (%d en total)",
+                 (unsigned long)r.km, (double)r.litros, (double)r.importe,
+                 r.moneda, en_nvs);
+    }
+}
+
+void repostajes_cargar(repostajes_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!s_mtx) repostajes_init();
+
+    bool sd_ok = true;
+    if (!s_importadas) {
+        repostajes_t tmp;
+        memset(&tmp, 0, sizeof tmp);
+        sd_ok = importar_de_la_sd(&tmp);
+
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        bool nuevas = false;
+        for (int i = 0; i < tmp.n; i++) {
+            if (poner_en(&s, tmp.v[i])) nuevas = true;
+        }
+        int en_nvs = s.n;
+        if (nuevas) guardar_locked();
+        if (sd_ok) {
+            /* Se marca tambien si no habia nada: si no, cada apertura de la
+             * pantalla volveria a recorrer los viajes de la tarjeta. */
+            nvs_handle_t h;
+            if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+                if (nvs_set_u8(h, NVS_KEY_IMPORT, 1) == ESP_OK) nvs_commit(h);
+                nvs_close(h);
+            }
+            s_importadas = true;
+        }
+        xSemaphoreGive(s_mtx);
+
+        if (sd_ok) ESP_LOGI(TAG, "repostajes importados de la tarjeta: %d leidos, %d en la NVS",
+                            tmp.n, en_nvs);
+    }
+
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    out->n = s.n;
+    if (s.n > 0) memcpy(out->v, s.v, sizeof(repostaje_t) * (size_t)s.n);
+    xSemaphoreGive(s_mtx);
+    out->sd_ok = sd_ok;   /* false: no se pudo hacer la importacion inicial */
+}

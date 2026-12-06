@@ -18,23 +18,28 @@
 #include "data/bombonas.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #include <lvgl.h>
 
 static lv_obj_t *s_lbl;
 
+/* La tarjeta comparte fila con la de Repostajes (06-dic-2026), asi que la
+ * etiqueta va a media pantalla: caben DOS lineas cortas. Antes el texto era
+ * largo ("... | lleva N dias" + "(ultimas: ...)") y en el ancho nuevo se
+ * cortaba con puntos; lo que no cabe se ha quitado, no se ha escondido. */
 void bombona_label_refresh(void)
 {
     if (!s_lbl || !lv_obj_is_visible(s_lbl)) return;
 
     bombonas_t b;
     bombonas_get(&b);
-    char buf[288];
+    char buf[192];
 
     if (b.n == 0) {
         snprintf(buf, sizeof(buf),
-                 "Todavia no hay ningun cambio apuntado.\n"
-                 "Pulsa el boton al poner una bombona nueva.");
+                 "Todavía no hay ningún cambio.\n"
+                 "Pulsa el botón al cambiarla.");
         lv_label_set_text(s_lbl, buf);
         return;
     }
@@ -43,47 +48,30 @@ void bombona_label_refresh(void)
     time_t t = (time_t)b.cambios[b.n - 1];
     struct tm tm_l;
     localtime_r(&t, &tm_l);
-    strftime(puesta, sizeof(puesta), "%d/%m/%Y %H:%M", &tm_l);
+    strftime(puesta, sizeof(puesta), "%d/%m/%Y", &tm_l);
 
     int dias = bombonas_dias_actual();
     float media = bombonas_media_dias();
 
-    /* Segunda linea: las ultimas duraciones, de la mas reciente hacia atras.
-     * Ver los numeros sueltos dice mas que la media -- una bombona de invierno
-     * y otra de verano no duran igual, y la media sola lo esconde. */
-    char ultimas[120] = "";
-    size_t u = 0;
-    for (int i = b.n - 1; i >= 1 && u < sizeof(ultimas) - 12; i--) {
-        if (b.cambios[i] <= b.cambios[i - 1]) continue;
-        int d = (int)((b.cambios[i] - b.cambios[i - 1]) / 86400);
-        int w = snprintf(ultimas + u, sizeof(ultimas) - u, "%s%d", u ? ", " : "", d);
-        if (w < 0) break;
-        u += (size_t)w;
-    }
-
-    int n = snprintf(buf, sizeof(buf), "Puesta el %s", puesta);
-    if (dias >= 0) n += snprintf(buf + n, sizeof(buf) - n, "   |   lleva %d dia%s",
-                                 dias, dias == 1 ? "" : "s");
-    if (media > 0.0f) {
-        n += snprintf(buf + n, sizeof(buf) - n,
-                      "\nDuran %.0f dias de media", (double)media);
-        if (u) n += snprintf(buf + n, sizeof(buf) - n, "   (ultimas: %s)", ultimas);
-        /* El aviso: lleva mas de lo que duran normalmente. No es una prediccion
-         * fina -- una de invierno gasta mas que una de verano -- pero es la
-         * unica senal que hay, y sirve para no quedarse sin gas de sorpresa. */
+    snprintf(buf, sizeof(buf), "Puesta el %s", puesta);
+    if (dias >= 0) {
+        size_t u = strlen(buf);
+        u += (size_t)snprintf(buf + u, sizeof(buf) - u, "\nLleva %d día%s",
+                              dias, dias == 1 ? "" : "s");
+        /* Todo lo demas va en la SEGUNDA linea: la etiqueta mide dos lineas
+         * (UI_TAB_H) y una tercera se veria cortada. Si ya dura de mas, el
+         * aviso manda sobre la media -- es lo que hay que mirar. */
         if (bombonas_pasada()) {
-            snprintf(buf + n, sizeof(buf) - n,
-                     "\nYa dura mas que las anteriores: puede estar al caer.");
+            snprintf(buf + u, sizeof(buf) - u, "  -  al caer");
+        } else if (media > 0.0f) {
+            snprintf(buf + u, sizeof(buf) - u, "  -  media %.0f", (double)media);
         }
-    } else {
-        snprintf(buf + n, sizeof(buf) - n,
-                 "\nHace falta un cambio mas para saber cuanto dura una.");
     }
     lv_label_set_text(s_lbl, buf);
     /* En ambar cuando se ha pasado, en gris el resto del tiempo. El color lo
      * ves de reojo; el texto hay que leerlo. */
     lv_obj_set_style_text_color(s_lbl,
-        lv_color_hex(bombonas_pasada() ? 0xFFA726 : 0xDDDDDD), 0);
+        bombonas_pasada() ? UI_COLOR_YELLOW : UI_COLOR_TEXT_DIM, 0);
 }
 
 static void do_cambio(void)
@@ -138,7 +126,7 @@ static void historial_cb(lv_event_t *e)
 lv_obj_t *create_bombona_card(lv_obj_t *cont)
 {
     lv_obj_t *card = lv_obj_create(cont);
-    lv_obj_set_width(card, lv_pct(100));
+    lv_obj_set_width(card, lv_pct(48));
     lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(card, UI_COLOR_CARD, 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
@@ -167,7 +155,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_set_style_pad_column(btns, 8, 0);
 
     lv_obj_t *b1 = lv_btn_create(btns);
-    lv_obj_set_size(b1, 220, 44);
+    lv_obj_set_size(b1, 196, 44);
     lv_obj_set_style_bg_color(b1, UI_COLOR_ORANGE, 0);
     lv_obj_set_style_radius(b1, 8, 0);
     lv_obj_t *l1 = lv_label_create(b1);
@@ -179,7 +167,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     /* Historial: cambios de bombona (los que apunta esta pantalla) y compras
      * (las que apunta el cuaderno de la cabina y llegan a la SD). */
     lv_obj_t *b3 = lv_btn_create(btns);
-    lv_obj_set_size(b3, 130, 44);
+    lv_obj_set_size(b3, 100, 44);
     lv_obj_set_style_bg_color(b3, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(b3, 8, 0);
     lv_obj_t *l3 = lv_label_create(b3);
@@ -189,7 +177,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_add_event_cb(b3, historial_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *b2 = lv_btn_create(btns);
-    lv_obj_set_size(b2, 120, 44);
+    lv_obj_set_size(b2, 90, 44);
     lv_obj_set_style_bg_color(b2, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(b2, 8, 0);
     lv_obj_t *l2 = lv_label_create(b2);

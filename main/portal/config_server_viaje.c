@@ -33,6 +33,7 @@
 #include "data/dashboard_state.h"
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
+#include "data/repostajes.h"
 #include "gps/gps.h"
 #include "frigo.h"
 #include "ne185/ne185.h"
@@ -4095,6 +4096,24 @@ static bool csv_por_tipo(const char *carpeta, const char *tipo,
  * la P4 al recibirlo: un apunte puede haber esperado dias en su cola. Solo si
  * viene marcado como aproximado (el satelite nunca vio la hora) se usa la de
  * recepcion, y queda dicho en la columna 'hora_aprox'. */
+
+/* El codigo de moneda de 'datos', saneado (letras y digitos). Lo comparten los
+ * dos apuntes que se copian a la NVS (bombona y repostaje): la NVS no puede
+ * guardar comas ni nada que luego no se pueda volver a leer. */
+static void moneda_de_datos(const cJSON *jd, char *moneda, size_t n)
+{
+    moneda[0] = 0;
+    const cJSON *jm = cJSON_GetObjectItem(jd, "moneda");
+    if (!cJSON_IsString(jm)) return;
+    size_t k = 0;
+    for (const char *p = jm->valuestring; *p && k + 1 < n; p++) {
+        char ch = *p;
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9')) moneda[k++] = ch;
+    }
+    moneda[k] = 0;
+}
+
 static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
 {
     const cJSON *jt = cJSON_GetObjectItem(j, "tipo");
@@ -4563,19 +4582,27 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
             }
             double precio = numero_de(jd, "precio", NULL);
             if (precio < 0.0) precio = 0.0;
-            char moneda[8] = "";
-            const cJSON *jm = cJSON_GetObjectItem(jd, "moneda");
-            if (cJSON_IsString(jm)) {
-                size_t k = 0;
-                for (const char *p = jm->valuestring;
-                     *p && k < sizeof(moneda) - 1; p++) {
-                    char ch = *p;
-                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9')) moneda[k++] = ch;
-                }
-                moneda[k] = 0;
-            }
+            char moneda[8];
+            moneda_de_datos(jd, moneda, sizeof moneda);
             bombonas_compra_apuntar(ep, (unsigned)cuantas, (float)precio, moneda);
+        }
+    }
+
+    /* REPOSTAJE: tambien a la NVS (pedido del dueno, 06-dic-2026), por el
+     * mismo motivo que la bombona: la tarjeta puede fallar o cambiarse y el
+     * historico de repostajes no puede depender de ella. El apunte ya esta
+     * confirmado en la SD cuando se llega aqui; un reintento sale antes por el
+     * anillo de dedupe y no duplica la fila de la NVS. */
+    if (!strcmp(tipo, "repostaje")) {
+        uint32_t ep = 0;
+        if (apunte_csv_hora(cuando, &ep)) {
+            double litros  = numero_de(jd, "litros", NULL);
+            double importe = numero_de(jd, "importe", NULL);
+            double kmd     = numero_de(jd, "km", NULL);
+            uint32_t km = (kmd > 0.0 && kmd < 2000000.0) ? (uint32_t)(kmd + 0.5) : 0u;
+            char moneda[8];
+            moneda_de_datos(jd, moneda, sizeof moneda);
+            repostajes_apuntar(ep, km, (float)litros, (float)importe, moneda);
         }
     }
 

@@ -27,6 +27,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_
 echo "=== test del parser de bombonas.csv (compras: cabecera por nombre y fechas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_csv.c main/data/bombona_csv.c
 /tmp/test_bombona_csv
+echo "=== test del parser de repostajes.csv (cabecera por nombre, km opcional y fechas) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_repostaje_csv test/test_repostaje_csv.c main/data/repostaje_csv.c main/data/bombona_csv.c
+/tmp/test_repostaje_csv
 echo "=== test de la validacion del firmware de las pantallas (OTA) ==="
 bash test/test_pantalla_fw.sh
 echo "=== test de la actividad del portal (quien cuenta como cliente) ==="

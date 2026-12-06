@@ -68,6 +68,11 @@ void ui_show_battery_history_screen(ui_state_t *ui);
  * desde Ajustes -> Autocaravana -> Bombonas -> Historial. */
 void ui_show_bombona_historial(ui_state_t *ui);
 
+/* Historico de repostajes (NVS; la primera vez se importan los CSV de la SD).
+ * Se abre desde Ajustes -> Autocaravana -> Repostajes -> Historial. */
+void ui_show_repostaje_historial(ui_state_t *ui);
+void ui_close_repostaje_historial(void);
+
 /* Abre a pantalla completa la vista de detalle de una card del Overview
  * (Solar / Bateria / DC-DC). `category` es el tipo de record; para DC-DC se
  * resuelve al Orion concreto (Tr 0x04 u XS 0x0F) segun el ultimo dato recibido.

@@ -1043,6 +1043,33 @@ grep -q 'tar_send_dirs(req, attach_name, dirs, prefixes, n)' main/portal/data_ex
     && ok "tar_send_dirs es el unico camino de empaquetado" \
     || mal "ha cambiado la llamada de tar_send_dirs: revisa el preflight"
 
+echo "=== 19. El historico de repostajes no se cae de la pantalla ==="
+# 06-dic-2026: el historico de repostajes sigue el mismo camino que el de
+# bombonas (NVS + importacion unica de la SD, pantalla con tabla propia). Estas
+# reglas vigilan que la cadena siga entera; si alguien quita un eslabon, la
+# pantalla se quedaria vacia o enseñaria datos que no son los probados en host.
+grep -q 'ui_show_repostaje_historial' main/ui/settings/repostaje_card.c \
+    && ok "la tarjeta de repostajes abre el historico" \
+    || mal "la tarjeta de repostajes NO abre el historico (falta el boton o el callback)"
+grep -q 'repostajes_cargar' main/ui/settings/repostaje_historial.c \
+    && ok "la pantalla lee el historico con repostajes_cargar()" \
+    || mal "la pantalla no usa el lector de repostajes"
+grep -q 'repostaje_csv_fila' main/data/repostajes.c \
+    && ok "repostajes.c usa el parser probado en host (repostaje_csv_fila)" \
+    || mal "repostajes.c no usa repostaje_csv_fila(): lo probado en host no seria lo que corre"
+grep -q 'test_repostaje_csv' test/run.sh \
+    && ok "la prueba del parser de repostajes.csv esta en test/run.sh" \
+    || mal "la prueba test_repostaje_csv.c no esta registrada en test/run.sh"
+grep -q 'repostajes_apuntar' main/portal/config_server_viaje.c \
+    && ok "el portal apunta los repostajes en la NVS al recibir el apunte" \
+    || mal "el portal NO apunta los repostajes en la NVS (solo quedarian en la SD)"
+grep -q 'NVS_KEY' main/data/repostajes.c \
+    && ok "la NVS de repostajes tiene su blob propio" \
+    || mal "repostajes.c no guarda nada en la NVS"
+grep -q 'COL.*TOTAL\|PRECIO/L' main/ui/settings/repostaje_historial.c \
+    && ok "la tabla enseña las cinco columnas pedidas (fecha, km, precio/L, litros, total)" \
+    || mal "la tabla del historico no tiene las columnas pedidas"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

@@ -44,6 +44,7 @@
 #include "data/energy_today.h"
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
+#include "data/repostajes.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
 #include "ui/settings/settings_common.h"   /* ui_show_info_dialog: aviso de NVS borrada (A1-06) */
@@ -943,6 +944,7 @@ static void init_telemetry(void)
     energy_today_init();
     trip_computer_init();
     bombonas_init();      /* registro de cambios de bombona (Ajustes -> Autocaravana) */
+    repostajes_init();    /* historico de repostajes (NVS; se importa de la SD al abrirlo) */
     /* Produccion solar dia a dia (compara temporadas: placa de 125 W vs la de
      * 250/300 W prevista). Despues del montaje de SD: lee su historico de ahi. */
     solar_daily_init();

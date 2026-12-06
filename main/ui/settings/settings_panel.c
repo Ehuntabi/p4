@@ -68,6 +68,7 @@ void password_toggle_btn_event_cb(lv_event_t *e);
 void trip_eject_button_create(lv_obj_t *parent);   /* boton "Soltar tarjeta" */
 lv_obj_t *create_bombona_card(lv_obj_t *cont);
 void bombona_label_refresh(void);
+lv_obj_t *create_repostaje_card(lv_obj_t *cont);
 static void backup_export_cb(lv_event_t *e);
 static void backup_import_cb(lv_event_t *e);
 static void sd_trip_timer_cb(lv_timer_t *t);
@@ -627,14 +628,16 @@ void populate_autocaravana(settings_page_ctx_t *ctx, lv_obj_t *page)
     lv_obj_set_style_pad_row(page, 16, 0);
     lv_obj_set_style_pad_column(page, 12, 0);
     /* Cards del vehiculo bajo las entradas "Opciones Frigo" y "Victron Keys"
-     * (anadidas en el init). Orden: Modo ausente, Bombonas, Auto-encendido.
+     * (anadidas en el init). Orden: Modo ausente, Bombonas, Repostajes,
+     * Auto-encendido.
      * (La card "Energia del viaje" se quito el 24-sep-2026: sus numeros ya
      * estan en Historico solar, en los CSV del viaje y en el portal, y sus dos
      * botones se fueron a su sitio -- "Poner a cero" a Historico solar y
      * "Soltar tarjeta" a Tarjeta SD.) */
-    lv_obj_t *tarjetas[3] = {
+    lv_obj_t *tarjetas[4] = {
         create_ausente_card(page),
         create_bombona_card(page),
+        create_repostaje_card(page),     /* comparte fila con Bombonas */
         create_autostart_card(page),
     };
 
@@ -656,27 +659,34 @@ void populate_autocaravana(settings_page_ctx_t *ctx, lv_obj_t *page)
     lv_coord_t visible = lv_obj_get_content_height(page);
     if (visible < 200) visible = LV_VER_RES - cab - 62 - 12;
 
-    /* Tamano natural de cada tarjeta + un tercio de lo que sobre. */
-    for (int i = 0; i < 3; i++) lv_obj_set_height(tarjetas[i], LV_SIZE_CONTENT);
+    /* Tamano natural de cada tarjeta. Bombonas y Repostajes comparten FILA,
+     * asi que las dos acaban con el alto de la mas alta (y el contenido se
+     * reparte dentro, SPACE_EVENLY). */
+    for (int i = 0; i < 4; i++) lv_obj_set_height(tarjetas[i], LV_SIZE_CONTENT);
     lv_obj_update_layout(page);
-    lv_coord_t natural[3], suma = 0;
-    for (int i = 0; i < 3; i++) { natural[i] = lv_obj_get_height(tarjetas[i]); suma += natural[i]; }
-    /* 58 = fila de entradas (Frigo / Victron Keys); 42 = tres huecos de 14. */
-    lv_coord_t libre = lv_obj_get_content_height(page) - suma - 58 - 42;
-    if (libre > 3) {
-        for (int i = 0; i < 3; i++) {
-            lv_obj_set_height(tarjetas[i], natural[i] + libre / 3);
-        }
-    }
+    lv_coord_t natural[4];
+    for (int i = 0; i < 4; i++) natural[i] = lv_obj_get_height(tarjetas[i]);
+    lv_coord_t pareja = natural[1] > natural[2] ? natural[1] : natural[2];
+
+    /* Filas: entradas (58) + Modo ausente + pareja Bombonas/Repostajes +
+     * Auto-encendido = 4 filas, o sea 3 huecos. */
+    lv_coord_t libre = lv_obj_get_content_height(page)
+                     - natural[0] - pareja - natural[3] - 58 - (3 * 16);
+    lv_coord_t extra = libre > 3 ? libre / 3 : 0;
+    lv_obj_set_height(tarjetas[0], natural[0] + extra);
+    lv_obj_set_height(tarjetas[1], pareja + extra);
+    lv_obj_set_height(tarjetas[2], pareja + extra);
+    lv_obj_set_height(tarjetas[3], natural[3] + extra);
 
     lv_obj_t *padre = lv_obj_get_parent(page);
     ESP_LOGI(TAG_SETTINGS,
              "Autocaravana: visible=%d page=%d content=%d padre=%d cabecera=%d "
-             "natural=[%d,%d,%d] libre=%d",
+             "natural=[%d,%d,%d,%d] pareja=%d libre=%d",
              (int)visible, (int)lv_obj_get_height(page),
              (int)lv_obj_get_content_height(page),
              padre ? (int)lv_obj_get_height(padre) : -1, (int)cab,
-             (int)natural[0], (int)natural[1], (int)natural[2], (int)libre);
+             (int)natural[0], (int)natural[1], (int)natural[2],
+             (int)natural[3], (int)pareja, (int)libre);
 }
 
 void ui_settings_panel_init(ui_state_t *ui,
