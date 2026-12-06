@@ -155,7 +155,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_set_style_pad_column(btns, 8, 0);
 
     lv_obj_t *b1 = lv_btn_create(btns);
-    lv_obj_set_size(b1, 196, 44);
+    lv_obj_set_size(b1, 210, 44);
     lv_obj_set_style_bg_color(b1, UI_COLOR_ORANGE, 0);
     lv_obj_set_style_radius(b1, 8, 0);
     lv_obj_t *l1 = lv_label_create(b1);
@@ -167,7 +167,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     /* Historial: cambios de bombona (los que apunta esta pantalla) y compras
      * (las que apunta el cuaderno de la cabina y llegan a la SD). */
     lv_obj_t *b3 = lv_btn_create(btns);
-    lv_obj_set_size(b3, 100, 44);
+    lv_obj_set_size(b3, 95, 44);
     lv_obj_set_style_bg_color(b3, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(b3, 8, 0);
     lv_obj_t *l3 = lv_label_create(b3);
@@ -177,7 +177,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_add_event_cb(b3, historial_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *b2 = lv_btn_create(btns);
-    lv_obj_set_size(b2, 90, 44);
+    lv_obj_set_size(b2, 85, 44);
     lv_obj_set_style_bg_color(b2, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(b2, 8, 0);
     lv_obj_t *l2 = lv_label_create(b2);

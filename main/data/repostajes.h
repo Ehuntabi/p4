@@ -26,8 +26,11 @@
 #define REPOSTAJES_MAX 40
 
 typedef struct {
-    repostaje_t v[REPOSTAJES_MAX];   /* del mas nuevo al mas viejo */
+    /* 'n' va PRIMERO porque es lo que se guarda en la NVS junto a las filas
+     * usadas (ver repostajes.c): asi el blob crece con el historico y un
+     * cambio futuro de REPOSTAJES_MAX no deja ilegible lo ya guardado. */
     int n;                           /* cuantos hay en v */
+    repostaje_t v[REPOSTAJES_MAX];   /* del mas nuevo al mas viejo */
     bool sd_ok;                      /* false si fallo la importacion inicial */
 } repostajes_t;
 

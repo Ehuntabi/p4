@@ -54,8 +54,12 @@ static void guardar_locked(void)
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
     /* Blob y no una clave por repostaje: el guardado es atomico y no se queda
-     * a medias con la mitad de las filas nuevas y la mitad viejas. */
-    esp_err_t err = nvs_set_blob(h, NVS_KEY, &s, sizeof(s));
+     * a medias con la mitad de las filas nuevas y la mitad viejas. Se guardan
+     * SOLO las filas usadas (n primero, luego v[]): el blob crece con el
+     * historico y un REPOSTAJES_MAX distinto en el futuro no invalida lo ya
+     * guardado. */
+    const size_t len = sizeof(s.n) + (size_t)s.n * sizeof(repostaje_t);
+    esp_err_t err = nvs_set_blob(h, NVS_KEY, &s, len);
     if (err == ESP_OK) err = nvs_commit(h);
     if (err != ESP_OK) ESP_LOGW(TAG, "no se ha guardado: %s", esp_err_to_name(err));
     nvs_close(h);
@@ -151,16 +155,32 @@ void repostajes_init(void)
     memset(&s, 0, sizeof(s));
     s_importadas = false;
 
+    /* blob_ok = la NVS se ha leido bien (o no habia nada). Si el blob existe
+     * pero no encaja (formato viejo, REPOSTAJES_MAX distinto), NO se puede dar
+     * por importado: se vuelve a leer la tarjeta, que es lo unico que puede
+     * recuperar el historico. */
+    bool blob_ok = true;
+
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         size_t len = sizeof(s);
         repostajes_t tmp;
-        if (nvs_get_blob(h, NVS_KEY, &tmp, &len) == ESP_OK && len == sizeof(tmp) &&
+        memset(&tmp, 0, sizeof tmp);
+        esp_err_t e = nvs_get_blob(h, NVS_KEY, &tmp, &len);
+        if (e == ESP_OK && len >= sizeof(tmp.n) &&
+            len == sizeof(tmp.n) + (size_t)tmp.n * sizeof(repostaje_t) &&
             tmp.n >= 0 && tmp.n <= REPOSTAJES_MAX) {
             memcpy(&s, &tmp, sizeof(s));
+        } else if (e != ESP_ERR_NVS_NOT_FOUND) {
+            blob_ok = false;
+            ESP_LOGW(TAG, "la NVS de repostajes no se puede leer (err %s, %u B): "
+                          "se reimportara de la tarjeta",
+                     esp_err_to_name(e), (unsigned)len);
         }
         uint8_t imp = 0;
-        if (nvs_get_u8(h, NVS_KEY_IMPORT, &imp) == ESP_OK && imp) s_importadas = true;
+        if (blob_ok && nvs_get_u8(h, NVS_KEY_IMPORT, &imp) == ESP_OK && imp) {
+            s_importadas = true;
+        }
         nvs_close(h);
     }
     if (s.n) ESP_LOGI(TAG, "repostajes guardados en la NVS: %d", (int)s.n);
