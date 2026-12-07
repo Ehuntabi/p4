@@ -221,7 +221,10 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_obj_set_style_text_align(s_frigo_lbl_gas, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(s_frigo_lbl_gas, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_frigo_lbl_gas, "Gas: --");
-    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_RIGHT, -16, 42);
+    /* -120: el boton Cerrar ocupa la esquina superior derecha (desde x~910);
+     * con -16 la frase larga acababa debajo del boton y salia cortada
+     * ("- exte..."), visto en la captura del banco del 07-dic-2026. */
+    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_RIGHT, -120, 42);
 
     /* Fecha del log mostrado (centrada arriba) */
     s_frigo_lbl_date = lv_label_create(scr);
