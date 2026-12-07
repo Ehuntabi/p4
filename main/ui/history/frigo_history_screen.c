@@ -118,7 +118,7 @@ static void frigo_actualiza_gas(uint32_t fecha)
     if (fecha == 0) {
         gas_frigo_resumen_t g;
         gas_frigo_resumen(&g);
-        if (!g.hay_hoy || !g.hay_sonda) {
+        if (!g.hay_datos) {
             lv_label_set_text(s_frigo_lbl_gas, "Gas hoy: --");
         } else if (g.hay_ext) {
             lv_label_set_text_fmt(s_frigo_lbl_gas,

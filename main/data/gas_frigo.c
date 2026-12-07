@@ -210,6 +210,14 @@ void gas_frigo_resumen(gas_frigo_resumen_t *out)
             if (dias >= 0.0 && dias < 7.0) out->semana_g += gramos_de(s.dias[i].on_seg);
         }
     }
+    /* Hay algo que enseñar si se ha visto la sonda o si ya hay cuenta de
+     * quemador (la de hoy o la de algun dia guardado): asi un dia sin sonda
+     * no borra de la pantalla el historico que si existe. */
+    bool algun_dia = out->hoy_g > 0.0f;
+    for (int i = 0; !algun_dia && i < s.n; i++) {
+        if (s.dias[i].on_seg) algun_dia = true;
+    }
+    out->hay_datos = out->hay_hoy && (out->hay_sonda || algun_dia);
     if (s_mtx) xSemaphoreGive(s_mtx);
 }
 

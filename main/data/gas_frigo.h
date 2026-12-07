@@ -46,6 +46,7 @@ typedef struct {
     bool  hay_ayer;
     bool  hay_ext;
     bool  hay_sonda;                /* se ha visto alguna T_Aletas valida */
+    bool  hay_datos;                /* hay algo que enseñar: sonda o historico */
 } gas_frigo_resumen_t;
 
 void gas_frigo_init(void);

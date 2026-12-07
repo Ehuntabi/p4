@@ -348,7 +348,7 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
             fs.T_Congelador, fs.T_Aletas, fs.T_Exterior,
             (unsigned)fs.fan_percent, (unsigned)fs.mode,
             (unsigned)fs.T_min, (unsigned)fs.T_max,
-            (g.hay_hoy && g.hay_sonda) ? "true" : "false",
+            g.hay_datos ? "true" : "false",
             (double)g.hoy_g, (double)g.ayer_g, (double)g.semana_g,
             (double)g.hoy_h, gas_ext);
         /* snprintf devuelve lo que HABRIA escrito sin el limite: si no cupo,
