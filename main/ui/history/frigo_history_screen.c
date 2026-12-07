@@ -210,21 +210,20 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_label_set_text(s_frigo_lbl_sol, "");
     lv_obj_align(s_frigo_lbl_sol, LV_ALIGN_TOP_LEFT, 16, 42);
 
-    /* Gas estimado: en la MISMA fila que el sol, alineado a la derecha. Antes
-     * iba en y=70 y se montaba encima de la etiqueta de instrucciones (y=84,
-     * visto en el banco al capturar la pantalla el 07-dic-2026). Va en ambar
-     * porque es un aviso/estimacion, no una medida directa. */
+    /* Gas estimado: en la MISMA fila que el sol, a su derecha, no pegado al
+     * boton Cerrar. Antes iba a la derecha (margen 120 px) y el dueño lo vio
+     * "muy pegado al boton Cerrar" el 07-dic-2026. El "Sol" mas largo
+     * ("Sol: 12 h 35 min") mide 149 px y acaba en x~165: con x=200 quedan
+     * 35 px. El texto de gas mas largo ("Gas hoy: 540 g (24.0 h) - exterior
+     * -20 °C") mide 388 px y acaba en x~588, lejos del boton (x~910).
+     * Va en ambar porque es un aviso/estimacion, no una medida directa. */
     s_frigo_lbl_gas = lv_label_create(scr);
     lv_obj_set_style_text_font(s_frigo_lbl_gas, &lv_font_montserrat_20_es, 0);
     lv_obj_set_style_text_color(s_frigo_lbl_gas, UI_COLOR_ORANGE, 0);
-    lv_obj_set_width(s_frigo_lbl_gas, 680);
-    lv_obj_set_style_text_align(s_frigo_lbl_gas, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_width(s_frigo_lbl_gas, 600);
     lv_label_set_long_mode(s_frigo_lbl_gas, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_frigo_lbl_gas, "Gas: --");
-    /* -120: el boton Cerrar ocupa la esquina superior derecha (desde x~910);
-     * con -16 la frase larga acababa debajo del boton y salia cortada
-     * ("- exte..."), visto en la captura del banco del 07-dic-2026. */
-    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_RIGHT, -120, 42);
+    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_LEFT, 200, 42);
 
     /* Fecha del log mostrado (centrada arriba) */
     s_frigo_lbl_date = lv_label_create(scr);
