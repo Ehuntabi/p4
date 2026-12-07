@@ -210,12 +210,10 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_label_set_text(s_frigo_lbl_sol, "");
     lv_obj_align(s_frigo_lbl_sol, LV_ALIGN_TOP_LEFT, 16, 42);
 
-    /* Gas estimado: en la MISMA fila que el sol, a su derecha, no pegado al
-     * boton Cerrar. Antes iba a la derecha (margen 120 px) y el dueño lo vio
-     * "muy pegado al boton Cerrar" el 07-dic-2026. El "Sol" mas largo
-     * ("Sol: 12 h 35 min") mide 149 px y acaba en x~165: con x=200 quedan
-     * 35 px. El texto de gas mas largo ("Gas hoy: 540 g (24.0 h) - exterior
-     * -20 °C") mide 388 px y acaba en x~588, lejos del boton (x~910).
+    /* Gas estimado: DEBAJO del sol, en la columna de la izquierda. Antes
+     * compartia fila con el sol y quedaba lejos de el; el dueño pidio
+     * (07-dic-2026) "gas hoy debajo de Sol". El texto mas largo ("Gas hoy:
+     * 540 g (24.0 h) - exterior -20 °C") mide 388 px y acaba en x~404.
      * Va en ambar porque es un aviso/estimacion, no una medida directa. */
     s_frigo_lbl_gas = lv_label_create(scr);
     lv_obj_set_style_text_font(s_frigo_lbl_gas, &lv_font_montserrat_20_es, 0);
@@ -223,7 +221,7 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_obj_set_width(s_frigo_lbl_gas, 600);
     lv_label_set_long_mode(s_frigo_lbl_gas, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_frigo_lbl_gas, "Gas: --");
-    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_LEFT, 200, 42);
+    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_LEFT, 16, 70);
 
     /* Fecha del log mostrado (centrada arriba) */
     s_frigo_lbl_date = lv_label_create(scr);
@@ -323,14 +321,17 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_label_set_text(s_frigo_lbl_zoom, "1x");
     lv_obj_align(s_frigo_lbl_zoom, LV_ALIGN_TOP_RIGHT, -16, 80);
 
-    /* Pista de uso tactil (zoom/pan sin botones) */
+    /* Pista de uso tactil (zoom/pan sin botones): en la fila del gas, a la
+     * derecha del texto de gas y antes del "1x". Antes estaba a la izquierda
+     * y el dueño la queria "al centro derecha" (07-dic-2026). El texto mide
+     * 321 px y acaba en x~844, sin llegar a Cerrar (x~910). */
     {
         lv_obj_t *hint = lv_label_create(scr);
         lv_obj_set_style_text_color(hint, UI_COLOR_TEXT_SOFT, 0);
         lv_obj_set_style_text_font(hint, &lv_font_montserrat_14_es, 0);
         lv_label_set_text(hint,
             "Arrastra: mover  -  2 toques: zoom  -  manten: 1x");
-        lv_obj_align(hint, LV_ALIGN_TOP_LEFT, 16, 84);
+        lv_obj_align(hint, LV_ALIGN_TOP_RIGHT, -180, 74);
     }
 
     /* Gráfica */

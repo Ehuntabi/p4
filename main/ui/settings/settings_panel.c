@@ -828,7 +828,7 @@ void ui_settings_panel_init(ui_state_t *ui,
         "Opciones Frigo", "Sensores, ventilador y umbrales",
         LV_SYMBOL_REFRESH,    0x00C851, NULL);
     settings_menu_add_entry(ui, main_page, menu, page_logs,
-        "Historial en gráficos", "Histórico SD: batería, nevera y placa solar",
+        "Historial en gráficos", "Histórico SD: batería, frigorífico y placa solar",
         LV_SYMBOL_SAVE,       0x9C27B0, populate_logs);
     settings_page_ctx_t *ctx_wifi = settings_menu_add_entry(
         ui, main_page, menu, page_wifi,
@@ -1746,7 +1746,7 @@ static void create_logs_settings_page(ui_state_t *ui, lv_obj_t *page)
     lv_obj_set_style_pad_gap(cont, UI_PAD_4, 0);   /* 5-oct: menos aire vertical, la pagina tiene que caber */
 
     lv_obj_t *btn_frigo = settings_card_btn(cont,
-        "Nevera",  "Histórico de temperaturas y ventilador",
+        "Frigorífico",  "Histórico de temperaturas y ventilador",
         LV_SYMBOL_REFRESH,       0xFFAA00,
         logs_btn_frigo_cb, ui);
     lv_obj_set_width(btn_frigo, 500);
