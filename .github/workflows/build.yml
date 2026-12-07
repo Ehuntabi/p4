@@ -100,10 +100,15 @@ jobs:
           if grep -qE '^[[:space:]]*idf\.py +-p.*flash' "$r"; then
             echo "$r: ha vuelto 'idf.py -p ... flash' a la salida del script"; fallo=1
           fi
-          # bin_con_version.sh no puede borrar de ~/joint-releases una version mas
-          # nueva que la del build (paso el 16-oct con un checkout de un tag viejo)
-          grep -q 'version_mayor' scripts/bin_con_version.sh \
-            || { echo "scripts/bin_con_version.sh: le falta el guard de version mayor"; fallo=1; }
+          # A6-01 (auditoria del 07-dic-2026): bin_con_version.sh NO puede
+          # escribir ni borrar en ~/joint-releases; solo release.sh publica ahi.
+          # Antes este script copiaba y borraba versiones en cada build de un
+          # tag limpio, y dejaba la carpeta con un .bin que no era el asset.
+          grep -q 'joint-releases no se toca' scripts/bin_con_version.sh \
+            || { echo "scripts/bin_con_version.sh: le falta el aviso de que no toca ~/joint-releases"; fallo=1; }
+          if grep -q 'RELDIR' scripts/bin_con_version.sh; then
+            echo "scripts/bin_con_version.sh: ha vuelto a escribir en ~/joint-releases (RELDIR)"; fallo=1
+          fi
           [ "$fallo" = 0 ] || { echo "Se han perdido guardas en los scripts de publicar/grabar"; exit 1; }
           echo "guardas presentes"
 
