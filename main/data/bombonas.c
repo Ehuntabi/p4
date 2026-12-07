@@ -3,6 +3,7 @@
 #include <string.h>
 #include <time.h>
 #include <stdio.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include "esp_log.h"
@@ -54,16 +55,27 @@ static bool s_compras_importadas;
 /* El reloj vale a partir de 2001; por debajo de eso aun no se ha puesto en hora. */
 static bool hora_buena(time_t t) { return t >= 1000000000L; }
 
-static void guardar_nvs_locked(void)
+/* Guarda 'b' en la NVS. DEVUELVE el resultado (A2-05, auditoria del
+ * 07-dic-2026): antes era void y solo dejaba un LOGW; bombonas_cambio() y
+ * bombonas_deshacer() devolvian true igualmente y la pantalla daba por guardado
+ * lo que la NVS habia rechazado. Se mira el nvs_set_blob, no solo el commit:
+ * en IDF 5.5.6 nvs_commit() es un no-op (la entrada se escribe ya en el set,
+ * mismo aviso que en trip_computer.c). */
+static esp_err_t guardar_nvs_locked(const bombonas_t *b)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "no se ha guardado: %s", esp_err_to_name(err));
+        return err;
+    }
     /* Blob y no una clave por cambio: asi el guardado es atomico y no puede
      * quedarse a medias con la mitad de las fechas nuevas y la mitad viejas. */
-    esp_err_t err = nvs_set_blob(h, NVS_KEY, &s, sizeof(s));
+    err = nvs_set_blob(h, NVS_KEY, b, sizeof(*b));
     if (err == ESP_OK) err = nvs_commit(h);
     if (err != ESP_OK) ESP_LOGW(TAG, "no se ha guardado: %s", esp_err_to_name(err));
     nvs_close(h);
+    return err;
 }
 
 void bombonas_init(void)
@@ -107,16 +119,23 @@ bool bombonas_cambio(void)
         ESP_LOGW(TAG, "el reloj no esta en hora, no apunto el cambio");
         return false;
     }
-
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    if (s.n == BOMBONAS_MAX) {
+    /* Se prepara el estado nuevo en una COPIA y solo se adopta si la NVS lo
+     * acepta (A2-05, auditoria del 07-dic-2026). Si falla, en RAM sigue el
+     * registro anterior -- la NVS es la verdad -- y no se escribe ni el CSV ni
+     * el diario, que dirian lo contrario de lo que la pantalla contesta. */
+    bombonas_t s_nuevo = s;
+    if (s_nuevo.n == BOMBONAS_MAX) {
         /* Lleno: se va la mas antigua. Se pierde historia vieja, no la reciente. */
-        memmove(&s.cambios[0], &s.cambios[1], sizeof(s.cambios[0]) * (BOMBONAS_MAX - 1));
-        s.n--;
+        memmove(&s_nuevo.cambios[0], &s_nuevo.cambios[1],
+                sizeof(s_nuevo.cambios[0]) * (BOMBONAS_MAX - 1));
+        s_nuevo.n--;
     }
-    s.cambios[s.n++] = (uint32_t)ahora;
-    guardar_nvs_locked();
+    s_nuevo.cambios[s_nuevo.n++] = (uint32_t)ahora;
+    const esp_err_t guardado = guardar_nvs_locked(&s_nuevo);
+    if (guardado == ESP_OK) s = s_nuevo;
     xSemaphoreGive(s_mtx);
+    if (guardado != ESP_OK) return false;
 
     /* Copia en la tarjeta, para poder llevarselo al ordenador. Es un extra: si
      * la SD esta ocupada o llena NO se deshace el apunte, que ya esta a salvo
@@ -172,9 +191,13 @@ bool bombonas_deshacer(void)
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool ok = (s.n > 0);
     if (ok) {
-        s.n--;
-        s.cambios[s.n] = 0;
-        guardar_nvs_locked();
+        /* Igual que en bombonas_cambio(): se adopta el cambio solo si la NVS lo
+         * acepta (A2-05). Si no, el cambio sigue apuntado y se devuelve false. */
+        bombonas_t s_nuevo = s;
+        s_nuevo.n--;
+        s_nuevo.cambios[s_nuevo.n] = 0;
+        ok = (guardar_nvs_locked(&s_nuevo) == ESP_OK);
+        if (ok) s = s_nuevo;
     }
     xSemaphoreGive(s_mtx);
     /* A proposito NO se toca el csv de la tarjeta: es un diario de lo que se
@@ -228,11 +251,19 @@ float bombonas_media_dias(void)
     return (float)(suma / cuenta);
 }
 
-/* ── Historial de COMPRAS (lectura de los CSV de la SD) ─────────────────────
- * Las compras NO se guardan en la NVS: ya las tiene la tarjeta, una por viaje
- * mas la red de seguridad de /sdcard/vehiculo. Duplicarlas aqui seria tener
- * dos verdades que se pueden desincronizar (y la NVS es chica). Se leen cada
- * vez que se abre el historico; son ficheros de unas pocas lineas. */
+/* ── Historial de COMPRAS (NVS + lectura UNA vez de los CSV de la SD) ───────
+ * DESDE EL 06-DIC-2026 LAS COMPRAS TAMBIEN VIVEN EN LA NVS, igual que los
+ * cambios: la tarjeta puede fallar o cambiarse y el historico no puede depender
+ * de ella. Se guardan las BOMBONAS_COMPRAS_MAX mas recientes, de la mas nueva a
+ * la mas vieja, y la primera vez tras actualizar se leen los CSV de la SD (el
+ * del vehiculo y un bombonas.csv por viaje) para volcarlas a la NVS. A partir de
+ * ahi la fuente es la NVS y la tarjeta solo se vuelve a leer si aquella
+ * importacion no llego a completarse.
+ *
+ * OJO CON EL BLOB (A2-07, auditoria del 07-dic-2026): se guarda el struct
+ * ENTERO con su tope, asi que tocar BOMBONAS_COMPRAS_MAX deja ilegible lo ya
+ * guardado. Hoy no duele (40 filas, ~1 KB de los 16 KB de la NVS), pero quien
+ * cambie el tope tiene que migrar o reimportar, no dar el historico por vacio. */
 
 /* Pone una compra en el array ordenado, de la mas nueva a la mas vieja. Si ya
  * estan las MAX, solo entra si es mas nueva que la ultima (la mas vieja
@@ -253,21 +284,33 @@ static void compra_poner(bombonas_compras_t *o, const bombona_compra_t *c)
     }
 }
 
-/* Lee un bombonas.csv y añade sus compras. Devuelve las filas validas.
+/* Lee un bombonas.csv y añade sus compras. Devuelve false si hubo un error REAL
+ * de tarjeta (errno != ENOENT al abrir, o fallo a mitad de lectura); un fichero
+ * que no esta NO es un error: aporta cero filas y se sigue.
+ *
+ * A2-01 (auditoria del 07-dic-2026): antes esto devolvia las filas leidas sin
+ * distinguir "no hay fichero" de "no se ha podido leer", asi que una sola
+ * lectura fallida marcaba la importacion como hecha PARA SIEMPRE y el historico
+ * anterior a la actualizacion no llegaba nunca a la NVS.
  *
  * Tope de 400 lineas por fichero: un viaje normal tiene una o dos compras, y
  * con este tope un fichero corrupto (o el CSV de cambios, que puede ser mas
  * largo) no nos deja leyendo la tarjeta sin fin. El CSV de cambios se
  * descarta por la CABECERA (bombona_csv_cabecera), no por el nombre. */
-static int compras_de_csv(const char *ruta, bombonas_compras_t *o)
+static bool compras_de_csv(const char *ruta, bombonas_compras_t *o)
 {
     FILE *f = fopen(ruta, "r");
-    if (!f) return 0;   /* no hay compras en esa carpeta: no es un error */
+    if (!f) {
+        if (errno == ENOENT) return true;   /* no hay compras en esa carpeta */
+        ESP_LOGW(TAG, "no puedo abrir %s (%s): la importacion no se da por hecha",
+                 ruta, strerror(errno));
+        return false;
+    }
 
     char linea[256];
     bombona_csv_cabecera_t cab;
     bool hay_cab = false;
-    int leidas = 0, nlineas = 0;
+    int nlineas = 0;
 
     while (fgets(linea, sizeof linea, f) && nlineas++ < 400) {
         /* Cabecera al principio o en medio (csv_por_tipo la reescribe si la
@@ -280,11 +323,16 @@ static int compras_de_csv(const char *ruta, bombonas_compras_t *o)
         bombona_compra_t c;
         if (bombona_csv_fila(linea, &cab, &c)) {
             compra_poner(o, &c);
-            leidas++;
         }
     }
-    fclose(f);
-    return leidas;
+    /* Una lectura cortada a mitad tampoco es "no habia compras": si la tarjeta
+     * se cae, fgets devuelve NULL igual que en el fin de fichero. */
+    bool ok = !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        ESP_LOGW(TAG, "error leyendo %s: la importacion no se da por hecha", ruta);
+    }
+    return ok;
 }
 
 /* ── Compras en la NVS ───────────────────────────────────────────────────── */
@@ -369,30 +417,61 @@ void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
 }
 
 /* Lee la tarjeta UNA vez, para pasar a la NVS las compras que solo estaban en
- * los CSV (viajes e historial del vehiculo). Devuelve true si se pudo leer;
- * 'tmp' recibe lo encontrado. */
+ * los CSV (viajes e historial del vehiculo). Devuelve true si TODA la lectura
+ * salio bien; 'tmp' recibe lo encontrado (aunque sea a medias: lo leido se
+ * volca igual, la marca de "importada" es lo que no se pone). */
 static bool importar_compras_de_la_sd(bombonas_compras_t *tmp)
 {
     const datalogger_sd_estado_t est = datalogger_sd_estado();
-    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) return false;
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA ||
+        est == DL_SD_FALLOS) return false;   /* A2-01: tarjeta que falla, no se marca */
     if (!camera_sd_bus_lock(3000)) {
         ESP_LOGW(TAG, "SD ocupada: no importo las compras de la tarjeta");
         return false;
     }
     sd_reader_abrir();   /* que "Soltar tarjeta" no la desmonte a mitad */
 
-    compras_de_csv(CSV_RUTA, tmp);
+    bool ok = compras_de_csv(CSV_RUTA, tmp);
 
     DIR *d = opendir(VIAJES_DIR);
-    if (d) {
+    if (!d) {
+        /* "no hay viajes" (ENOENT) no es un error; que la tarjeta no deje ni
+         * abrir el directorio, si: con la marca puesta no se reintentaria. */
+        if (errno != ENOENT) {
+            ESP_LOGW(TAG, "no puedo abrir %s (%s): la importacion no se da por hecha",
+                     VIAJES_DIR, strerror(errno));
+            ok = false;
+        }
+    } else {
         struct dirent *e;
-        while ((e = readdir(d)) != NULL) {
+        for (;;) {
+            errno = 0;
+            e = readdir(d);
+            const int e_rd = errno;
+            if (!e) {
+                if (e_rd != 0) {
+                    ESP_LOGW(TAG, "error leyendo %s (%s): la importacion no se da por hecha",
+                             VIAJES_DIR, strerror(e_rd));
+                    ok = false;
+                }
+                break;
+            }
             if (e->d_name[0] == '.') continue;
             char ruta[320];
             snprintf(ruta, sizeof ruta, VIAJES_DIR "/%s/bombonas.csv", e->d_name);
             struct stat st;
-            if (stat(ruta, &st) == 0 && S_ISREG(st.st_mode)) {
-                compras_de_csv(ruta, tmp);
+            if (stat(ruta, &st) != 0) {
+                /* que el fichero desaparezca entre readdir y stat es normal;
+                 * un EIO de la tarjeta no, y antes se saltaba en silencio. */
+                if (errno != ENOENT) {
+                    ESP_LOGW(TAG, "no puedo mirar %s (%s): la importacion no se da por hecha",
+                             ruta, strerror(errno));
+                    ok = false;
+                }
+                continue;
+            }
+            if (S_ISREG(st.st_mode)) {
+                if (!compras_de_csv(ruta, tmp)) ok = false;
             }
         }
         closedir(d);
@@ -400,7 +479,7 @@ static bool importar_compras_de_la_sd(bombonas_compras_t *tmp)
 
     sd_reader_cerrar();
     camera_sd_bus_unlock();
-    return true;
+    return ok;
 }
 
 void bombonas_compras_cargar(bombonas_compras_t *out)
@@ -438,6 +517,13 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
         if (sd_ok) {
             ESP_LOGI(TAG, "compras importadas de la tarjeta a la NVS: %d leidas, "
                      "%d en la NVS", tmp.n, en_nvs);
+        } else {
+            /* Lo leido ya esta en la NVS, pero la marca NO se pone: la proxima
+             * apertura del historico vuelve a intentarlo (los duplicados los
+             * filtra compra_nvs_poner). */
+            ESP_LOGW(TAG, "importacion de compras NO marcada: la tarjeta no se ha "
+                     "podido leer entera (%d leidas, %d en la NVS); se reintenta al "
+                     "abrir el historico", tmp.n, en_nvs);
         }
     }
 

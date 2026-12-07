@@ -37,19 +37,35 @@ typedef struct {
     double pv, ld, ypv, yld;
 } energy_snap_t;
 
+/* Persiste el snapshot. A2-04 (auditoria del 07-dic-2026): antes se miraba SOLO
+ * nvs_commit, que en IDF 5.5.6 es un no-op (la entrada se escribe ya en el
+ * nvs_set_*; ver trip_computer.c, mismo arreglo). Con la NVS llena o gastada
+ * los seis set fallaban, el commit decia ESP_OK y el kWh del dia se perdia sin
+ * rastro. Ahora se acumula el retorno de cada set con la misma macro APUNTA que
+ * usa trip_computer.c y se avisa si no se pudo guardar. */
 static void write_nvs(const energy_snap_t *snap)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i32(h, NVS_KEY_DAY,  snap->day);
-    nvs_set_i32(h, NVS_KEY_YEAR, snap->year);
-    nvs_set_i32(h, NVS_KEY_PV,  (int32_t)snap->pv);
-    nvs_set_i32(h, NVS_KEY_LD,  (int32_t)snap->ld);
-    nvs_set_i32(h, NVS_KEY_YPV, (int32_t)snap->ypv);
-    nvs_set_i32(h, NVS_KEY_YLD, (int32_t)snap->yld);
-    esp_err_t err = nvs_commit(h);
-    if (err != ESP_OK) ESP_LOGW(TAG, "snapshot de energia no persistio: %s", esp_err_to_name(err));
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "snapshot de energia no persistio: no puedo abrir la NVS (%s)",
+                 esp_err_to_name(err));
+        return;
+    }
+    err = nvs_set_i32(h, NVS_KEY_DAY,  snap->day);
+    #define APUNTA(e) do { esp_err_t _e = (e); if (err == ESP_OK) err = _e; } while (0)
+    APUNTA(nvs_set_i32(h, NVS_KEY_YEAR, snap->year));
+    APUNTA(nvs_set_i32(h, NVS_KEY_PV,  (int32_t)snap->pv));
+    APUNTA(nvs_set_i32(h, NVS_KEY_LD,  (int32_t)snap->ld));
+    APUNTA(nvs_set_i32(h, NVS_KEY_YPV, (int32_t)snap->ypv));
+    APUNTA(nvs_set_i32(h, NVS_KEY_YLD, (int32_t)snap->yld));
+    APUNTA(nvs_commit(h));   /* en IDF 5.5.6 es no-op, pero se mira igual */
+    #undef APUNTA
     nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "snapshot de energia no persistio (%s): el kWh del dia se "
+                      "queda solo en RAM", esp_err_to_name(err));
+    }
 }
 
 static void load_nvs(int today_yday, int today_year)

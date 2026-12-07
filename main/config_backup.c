@@ -5,8 +5,10 @@
 #include "cJSON.h"
 
 #include <stdio.h>
-#include <unistd.h>   /* unlink(): borrar el respaldo a medias */
+#include <unistd.h>   /* unlink(), fsync(): publicar el respaldo sin dejarlo a medias */
+#include <errno.h>
 #include <string.h>
+#include <sys/stat.h>   /* stat(): saber si ya hay un respaldo antes de publicar */
 #include <strings.h>   /* strcasecmp: casar MACs al recuperar la clave AES de NVS */
 #include <stdlib.h>
 #include <stdint.h>
@@ -144,28 +146,91 @@ esp_err_t config_backup_export(const char *path)
         ESP_LOGW(TAG, "tarjeta ocupada por la camara: no se exporta");
         return ESP_ERR_TIMEOUT;
     }
-    FILE *fp = fopen(path, "w");
-    if (!fp) { camera_sd_bus_unlock(); free(json); ESP_LOGE(TAG, "fopen %s", path); return ESP_FAIL; }
+
+    /* ARB-A2-N1 (auditoria del 07-dic-2026): antes se abria el destino con "w"
+     * y, si el fwrite/fclose no cuadraba, se hacia unlink(path). O sea: un
+     * export fallido (tarjeta llena, SD que se cae) se llevaba por delante el
+     * UNICO respaldo bueno que habia y dejaba cero respaldos. Ahora se escribe
+     * en "<path>.tmp" y solo se publica cuando esta entero (fflush + fsync +
+     * fclose, como config_server_viaje.c con el resumen del viaje). El respaldo
+     * anterior no se toca hasta ese momento; si algo falla, se borra el .tmp y
+     * el bueno sigue ahi. Vale tambien para /data/config.tar, que sirve
+     * CONFIG_BACKUP_PATH: por el nombre bueno nunca aparece un fichero a medias
+     * (el .tmp no se sirve). */
+    char tmp[160], bak[160];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp ||
+        snprintf(bak, sizeof bak, "%s.bak", path) >= (int)sizeof bak) {
+        camera_sd_bus_unlock();
+        free(json);
+        ESP_LOGE(TAG, "ruta de respaldo demasiado larga: %s", path);
+        return ESP_FAIL;
+    }
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) {
+        camera_sd_bus_unlock();
+        free(json);
+        ESP_LOGE(TAG, "fopen %s", tmp);
+        return ESP_FAIL;
+    }
     size_t len = strlen(json);
     size_t wrote = fwrite(json, 1, len, fp);
     /* EL fclose SE MIRA (auditoria del 25-nov-2026, H-25): con stdio el error real
      * (tarjeta llena, extraida, E/S que no responde) sale al cerrar, no en el
-     * fwrite. Antes se decia "Exportado" en verde con el fichero a medias -- y
-     * como se abre con "w", el respaldo ANTERIOR ya estaba truncado. Mismo
-     * criterio que ya usa log_capture.c. */
+     * fwrite. Y el fsync va ANTES del fclose (fflush primero: el fsync es sobre
+     * el descriptor y lo que siga en el buffer de stdio no llegaria). */
+    bool sinc = (fflush(fp) == 0);
+    if (sinc && fsync(fileno(fp)) != 0) sinc = false;
     const int cierre = fclose(fp);
-    if (cierre != 0 || wrote != len) {
-        ESP_LOGE(TAG, "NO se ha exportado: %s (%u de %u bytes, fclose=%d)",
-                 path, (unsigned)wrote, (unsigned)len, cierre);
-        /* A8-01 (auditoria del 29-nov-2026): este unlink era CODIGO MUERTO. El
-         * cerrojo del bus YA esta tomado desde arriba y camera_sd_bus_lock() se
-         * niega a si mismo (el mutex no es recursivo), asi que el re-lock de
-         * aqui fallaba SIEMPRE y el respaldo a medias se quedaba en la tarjeta.
-         * Se borra directo: seguimos bajo el cerrojo. */
-        unlink(path);          /* que no quede un respaldo a medias */
+    if (!sinc || cierre != 0 || wrote != len) {
+        ESP_LOGE(TAG, "NO se ha exportado: %s (%u de %u bytes, fflush/fsync=%d, fclose=%d)",
+                 tmp, (unsigned)wrote, (unsigned)len, sinc ? 1 : 0, cierre);
+        unlink(tmp);   /* solo el temporal: el respaldo ANTERIOR no se toca */
         camera_sd_bus_unlock();
         free(json);
         return ESP_FAIL;
+    }
+
+    /* Publicar el .tmp con el nombre bueno. En FatFs rename() NO pisa el
+     * destino (FR_EXIST), asi que si ya hay respaldo se aparta a .bak, se pone
+     * el nuevo y solo entonces se borra el .bak; si el segundo rename falla se
+     * devuelve el viejo a su sitio. En ningun momento se queda sin respaldo. */
+    struct stat st;
+    const int hay = (stat(path, &st) == 0);
+    if (!hay && errno != ENOENT) {
+        ESP_LOGE(TAG, "no puedo mirar el respaldo anterior %s (%s): no publico el nuevo",
+                 path, strerror(errno));
+        unlink(tmp);
+        camera_sd_bus_unlock();
+        free(json);
+        return ESP_FAIL;
+    }
+    if (!hay) {
+        if (rename(tmp, path) != 0) {
+            ESP_LOGE(TAG, "no he podido renombrar %s a %s", tmp, path);
+            unlink(tmp);
+            camera_sd_bus_unlock();
+            free(json);
+            return ESP_FAIL;
+        }
+    } else {
+        unlink(bak);                          /* resto de un intento anterior */
+        if (rename(path, bak) != 0) {         /* 1) apartar el bueno */
+            ESP_LOGE(TAG, "no he podido apartar %s: el respaldo anterior se queda como estaba", path);
+            unlink(tmp);
+            camera_sd_bus_unlock();
+            free(json);
+            return ESP_FAIL;
+        }
+        if (rename(tmp, path) != 0) {         /* 2) poner el nuevo */
+            ESP_LOGE(TAG, "no he podido poner el respaldo nuevo en %s", path);
+            if (rename(bak, path) != 0)
+                ESP_LOGE(TAG, "OJO: el respaldo anterior se ha quedado en %s", bak);
+            unlink(tmp);
+            camera_sd_bus_unlock();
+            free(json);
+            return ESP_FAIL;
+        }
+        if (unlink(bak) != 0) ESP_LOGW(TAG, "no he podido borrar %s (sobra)", bak);
     }
     camera_sd_bus_unlock();
     free(json);

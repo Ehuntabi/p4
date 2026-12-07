@@ -335,12 +335,19 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
         char gas_ext[16];
         if (g.hay_ext) snprintf(gas_ext, sizeof gas_ext, "%.1f", (double)g.ext_media);
         else           snprintf(gas_ext, sizeof gas_ext, "null");
+        /* 'ayer_has' (ARB-A2-N2, auditoria del 07-dic-2026): 'ayer_g' solo
+         * significa algo si hay un dia de AYER en el historico. Con has=true y
+         * sin ese dia (primer dia del estimador, P4 apagada todo el dia
+         * anterior, dia no cerrado) ayer_g vale 0 y el panel pintaba "Ayer: 0 g"
+         * como si no se hubiera gastado nada. El portal pinta '--' cuando es
+         * false; la app lo usara en su pase. Campo NUEVO, no se quita ninguno:
+         * el JSON sigue siendo compatible. */
         int added = snprintf(buf + base, maxlen - (size_t)base,
             ",\"camper\":{\"luz_int\":%s,\"luz_ext\":%s,\"bomba\":%s,\"shore\":%s,"
             "\"tank_limpia\":%u,\"tank_grises\":%u,\"bat_servicio_v\":%.2f,\"fresh\":%s}"
             ",\"frigo\":{\"temp_c\":%.1f,\"temp_aletas_c\":%.1f,\"temp_exterior_c\":%.1f,"
             "\"fan_pct\":%u,\"mode\":%u,\"t_min\":%u,\"t_max\":%u}"
-            ",\"gas\":{\"has\":%s,\"hoy_g\":%.0f,\"ayer_g\":%.0f,\"semana_g\":%.0f,"
+            ",\"gas\":{\"has\":%s,\"ayer_has\":%s,\"hoy_g\":%.0f,\"ayer_g\":%.0f,\"semana_g\":%.0f,"
             "\"hoy_h\":%.2f,\"ext_media\":%s}}",
             cd.light_in ? "true" : "false", cd.light_out ? "true" : "false",
             cd.pump ? "true" : "false", cd.shore ? "true" : "false",
@@ -348,7 +355,7 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
             fs.T_Congelador, fs.T_Aletas, fs.T_Exterior,
             (unsigned)fs.fan_percent, (unsigned)fs.mode,
             (unsigned)fs.T_min, (unsigned)fs.T_max,
-            g.hay_datos ? "true" : "false",
+            g.hay_datos ? "true" : "false", g.hay_ayer ? "true" : "false",
             (double)g.hoy_g, (double)g.ayer_g, (double)g.semana_g,
             (double)g.hoy_h, gas_ext);
         /* snprintf devuelve lo que HABRIA escrito sin el limite: si no cupo,

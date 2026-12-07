@@ -19,8 +19,12 @@ echo "=== test de ENTRADA HOSTIL (lo que se teclea no es lo que se espera) ==="
 # ~/.espressif/esp-idf-5.5.
 bash test/entrada_hostil.sh
 echo "=== test de la ventana del modo nocturno (horas, sin placa) ==="
-gcc -std=gnu11 -Wall -Wextra -o /tmp/test_night_window test/test_night_window.c main/night_window.c
+# Con alarma_logica.c dentro: la capa de noche de las alarmas (A1-N4).
+gcc -std=gnu11 -Wall -Wextra -o /tmp/test_night_window test/test_night_window.c main/night_window.c main/alarma_logica.c
 /tmp/test_night_window
+echo "=== test de la ganancia del sensor (se lee de ctrl.value, no de p_u8) ==="
+gcc -std=gnu11 -Wall -Wextra -o /tmp/test_cam_ganancia test/test_cam_ganancia.c components/camera/cam_ganancia.c
+/tmp/test_cam_ganancia
 echo "=== test de la alarma de nivel (histeresis 60 s / 10 min y acuse por episodio) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_logica.c main/alarma_logica.c
 /tmp/test_alarma_logica

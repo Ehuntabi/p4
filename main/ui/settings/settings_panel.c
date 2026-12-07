@@ -1162,6 +1162,12 @@ static void screensaver_timer_cb(lv_timer_t *timer)
          * no se ve nunca. Se cierra aqui, que es el unico sitio donde la rotacion
          * empieza. */
         ui_close_solar_history_screen();
+        /* Y LOS DOS HISTORICOS NUEVOS (A3-02, auditoria del 07-dic-2026):
+         * tambien son pantallas propias (lv_obj_create(NULL) + lv_scr_load), asi
+         * que si se quedan abiertas la rotacion arranca encima y la fase Live
+         * no se ve nunca. Mismo motivo que Placa Solar. */
+        ui_close_bombona_historial();
+        ui_close_repostaje_historial();
         if (ui->tabview && lv_tabview_get_tab_act(ui->tabview) != 0) {
             lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);
         }
@@ -1205,12 +1211,13 @@ static void screensaver_wake(ui_state_t *ui)
                 ui->screensaver.rotate_timer = NULL;
             }
             /* En modo rotación: al despertar, cerrar TODOS los overlays
-             * (chart frigo, histórico batería, historico de bombonas) y volver
-             * a la pestaña Live. */
+             * (chart frigo, histórico batería, historicos de bombonas y
+             * repostajes) y volver a la pestaña Live. */
             if (was_rotating) {
                 ui_close_chart_screen();
                 ui_close_battery_history_screen();
                 ui_close_bombona_historial();
+                ui_close_repostaje_historial();   /* A3-01/A8-11 */
                 if (ui->tabview &&
                     lv_tabview_get_tab_act(ui->tabview) != 0) {
                     lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);

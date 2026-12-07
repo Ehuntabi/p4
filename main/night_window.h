@@ -22,3 +22,9 @@ bool night_window_contains(int now_h, uint8_t start_h, uint8_t end_h);
 /* ¿Es de noche AHORA con esa configuracion? false si el modo nocturno esta
  * apagado o si el RTC todavia no tiene hora valida (epoch anterior a 2001). */
 bool night_is_now(bool enabled, uint8_t start_h, uint8_t end_h);
+
+/* La misma pregunta para la CAPA DE NOCHE DE LAS ALARMAS, que no comparte el
+ * caso extremo del brillo: aqui inicio==fin = "sin franja nocturna", NO 24 h.
+ * Con las 24 h, las alarmas de nivel no pitarian nunca (A1-N4, 07-dic-2026). */
+bool night_window_contains_alarma(int now_h, uint8_t start_h, uint8_t end_h);
+bool night_is_now_alarma(bool enabled, uint8_t start_h, uint8_t end_h);

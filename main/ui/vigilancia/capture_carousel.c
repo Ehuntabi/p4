@@ -159,6 +159,10 @@ static void capture_carousel_task(void *arg)
         ui_close_chart_screen();
         ui_close_battery_history_screen();
         ui_close_solar_history_screen();
+        /* A3-N3/A3-01: los dos historicos nuevos tambien son pantallas propias;
+         * sin cerrarlas, la restauracion del tour se queda encima de Live. */
+        ui_close_bombona_historial();
+        ui_close_repostaje_historial();
         ui_gallery_close();
         ui_close_card_detail();
         ui->view_selection.mode = saved_mode;
@@ -257,6 +261,8 @@ const char *ui_tour_goto_screen(int idx)
         ui_close_chart_screen();
         ui_close_battery_history_screen();
         ui_close_solar_history_screen();
+        ui_close_bombona_historial();       /* A3-N3 */
+        ui_close_repostaje_historial();     /* A3-01/A3-N3 */
         ui_gallery_close();
         ui_close_card_detail();
         lvgl_port_unlock();

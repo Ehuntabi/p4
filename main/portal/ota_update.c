@@ -31,6 +31,7 @@
 #include "display.h"   /* bsp_display_brightness_set/get */
 #include "config_server_internal.h"
 #include "config_server_viaje.h"
+#include "victron_ble.h"          /* victron_ble_escanear(): no subir con el BLE escaneando */
 #include "data/trip_computer.h"   /* trip_computer_flush(): contadores del viaje */   /* viaje_flush_antes_de_reiniciar() */
 
 static const char *TAG = "ota";
@@ -404,6 +405,13 @@ esp_err_t ota_update_receive(httpd_req_t *req)
      * esp_ota_write, justo antes de escribirlo: el corte pasa de decenas de
      * segundos a ~30-50 ms por sector, repartidos por toda la subida. El
      * firmware que queda escrito es el mismo y esp_ota_end lo valida igual. */
+    /* EL BLE SE PARA TAMBIEN EN LA SUBIDA (A1-N3, auditoria del 07-dic-2026):
+     * el C6 lleva Wi-Fi y BLE a la vez y el escaneo de Victron estrangula el
+     * TCP, igual que en la descarga del .bin (ota_pantalla.c). Se para aqui,
+     * con cabecera y tamano ya validados y antes del primer httpd_req_recv, y
+     * se reanuda en TODAS las salidas de aqui en adelante. */
+    victron_ble_escanear(false);
+
     esp_ota_handle_t ota = 0;
     esp_err_t err = esp_ota_begin(destino, OTA_WITH_SEQUENTIAL_WRITES, &ota);
     if (err != ESP_OK) {
@@ -411,6 +419,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
         ota_ui_descongelar();
         ui_ota_overlay_hide();
         ota_wdt_suspend(false);
+        victron_ble_escanear(true);   /* A1-N3: reanudar en esta salida */
         ESP_LOGE(TAG, "esp_ota_begin: %s", esp_err_to_name(err));
         httpd_resp_set_status(req, "500 Internal Server Error");
         httpd_resp_sendstr(req, "No se pudo preparar la actualizacion.");
@@ -424,6 +433,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
         ota_ui_descongelar();
         ui_ota_overlay_hide();
         ota_wdt_suspend(false);
+        victron_ble_escanear(true);   /* A1-N3 */
         httpd_resp_set_status(req, "500 Internal Server Error");
         httpd_resp_sendstr(req, "Sin memoria para la actualizacion.");
         return ESP_OK;
@@ -514,6 +524,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
         ota_ui_descongelar();
         ui_ota_overlay_hide();
         ota_wdt_suspend(false);
+        victron_ble_escanear(true);   /* A1-N3 */
         httpd_resp_set_status(req, "500 Internal Server Error");
         httpd_resp_sendstr(req,
             "La subida se ha cortado. NO se ha tocado el firmware actual: "
@@ -528,6 +539,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
         ota_ui_descongelar();
         ui_ota_overlay_hide();
         ota_wdt_suspend(false);
+        victron_ble_escanear(true);   /* A1-N3 */
         ESP_LOGE(TAG, "esp_ota_end: %s", esp_err_to_name(err));
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_sendstr(req,
@@ -560,6 +572,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
          * unica de las siete que no reanudaba el Task WDT, asi que un cuelgue de
          * la UI en los 10 min siguientes ya no reiniciaba el aparato. */
         ota_wdt_suspend(false);
+        victron_ble_escanear(true);   /* A1-N3 */
         ESP_LOGE(TAG, "no pude leer la descripcion del .bin: no se marca para arrancar");
         httpd_resp_set_status(req, "400 Bad Request");
         httpd_resp_sendstr(req,
@@ -588,6 +601,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
             ota_ui_descongelar();
             ui_ota_overlay_hide();
             ota_wdt_suspend(false);
+            victron_ble_escanear(true);   /* A1-N3 */
             ESP_LOGW(TAG, "OTA RECHAZADA: el .bin es '%s' y esta placa es '%s'. "
                           "No se toca la particion de arranque.",
                      nueva.project_name, proyecto_actual);
@@ -609,6 +623,7 @@ esp_err_t ota_update_receive(httpd_req_t *req)
      * framebuffer --, que se revirtio en a946366 y dejo de pasar. Lo cazo la
      * revision adversarial del 09-nov.) */
     ota_wdt_suspend(false);
+    victron_ble_escanear(true);   /* A1-N3: exito y fallo de set_boot_partition */
     if (err != ESP_OK) {
         ota_pantalla_restaurar();
         ota_ui_descongelar();

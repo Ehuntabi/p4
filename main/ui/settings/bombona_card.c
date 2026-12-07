@@ -79,13 +79,14 @@ static void do_cambio(void)
     if (bombonas_cambio()) {
         bombona_label_refresh();
     } else {
-        /* El unico motivo de fallo es el reloj sin poner en hora. Se dice, en
-         * vez de apuntar una fecha inventada que luego daria una duracion
-         * falsa y creible. */
+        /* Dos motivos posibles y distintos (A2-05, auditoria del 07-dic-2026):
+         * el reloj sin poner en hora o una NVS que no acepta el apunte. Antes
+         * solo se hablaba del reloj y, si fallaba la NVS, el texto mentia. En
+         * ninguno de los dos casos el cambio se ha guardado. */
         ui_show_info_dialog(LV_SYMBOL_WARNING "  No he podido apuntarlo",
-            "La pantalla todavia no tiene la hora en hora.\n\n"
-            "Espera a que se ponga (con el GPS o la red)\n"
-            "y vuelve a pulsar.");
+            "La pantalla no ha guardado el cambio.\n\n"
+            "O no tiene la hora en hora (espera al GPS o a la\n"
+            "red), o la memoria interna no lo ha aceptado.");
     }
 }
 
@@ -101,8 +102,17 @@ static void cambio_cb(lv_event_t *e)
 
 static void do_deshacer(void)
 {
-    bombonas_deshacer();
-    bombona_label_refresh();
+    /* Si la NVS no acepta el borrado, bombonas_deshacer() devuelve false y el
+     * cambio sigue apuntado: la pantalla lo dice en vez de refrescar como si se
+     * hubiera deshecho (A2-05, auditoria del 07-dic-2026). */
+    if (bombonas_deshacer()) {
+        bombona_label_refresh();
+    } else {
+        ui_show_info_dialog(LV_SYMBOL_WARNING "  No he podido deshacerlo",
+            "O no hay ningún cambio que deshacer, o la memoria\n"
+            "interna no ha aceptado el borrado. El ultimo cambio\n"
+            "sigue apuntado como estaba.");
+    }
 }
 
 static void deshacer_cb(lv_event_t *e)

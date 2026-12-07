@@ -518,9 +518,20 @@ fi
 #    recuperacion. Sin esto, al quedarse la habitacion a oscuras la camara se
 #    declaraba corrupta y /snapshot quedaba en 503 hasta reiniciar (medido el
 #    01-dic-2026).
-if grep -q "V4L2_CID_GAIN" $CAM && grep -q "CAM_GRANO_GAIN_OSCURO" $CAM \
-   && grep -q "cam_ganancia_indice" $CAM; then
-    ok "la noche (ganancia alta) no se confunde con un sensor corrupto"
+#    OJO CON LA LECTURA (A1-N1, auditoria del 07-dic-2026): esp_video escribe
+#    el valor de V4L2_CID_GAIN en ctrl.value, NO por el puntero (.p_u8 y value
+#    son la misma union). Con .p_u8 la ganancia salia -1 SIEMPRE y el gate no
+#    existia; el grep de antes no lo podia ver. Ahora la lectura vive en
+#    cam_ganancia.c y la vigila un test de host con un doble de ioctl
+#    (test/test_cam_ganancia.c, en test/run.sh). Aqui, ademas, se prohibe .p_u8.
+CAMGAN=components/camera/cam_ganancia.c
+if grep -q "cam_ganancia_indice" $CAM && grep -q "V4L2_CID_GAIN" $CAMGAN \
+   && grep -q "CAM_GRANO_GAIN_OSCURO" $CAM; then
+    if grep -q '\.p_u8[[:space:]]*=' "$CAMGAN"; then
+        mal "la ganancia se pide con .p_u8: esp_video escribe en ctrl.value y el gate de noche se queda en -1 SIEMPRE (usa .value)"
+    else
+        ok "la noche (ganancia alta) no se confunde con un sensor corrupto"
+    fi
 else
     mal "sin el gate de ganancia, la camara a oscuras se declara corrupta y /snapshot queda en 503"
 fi

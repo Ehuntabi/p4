@@ -19,6 +19,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #include "esp_log.h"
@@ -98,11 +99,19 @@ static bool poner_en(repostajes_t *l, repostaje_t r)
     return true;
 }
 
-/* Lee un repostajes.csv entero y lo vuelca en 'acc' (que empieza vacio). */
-static void leer_fichero(const char *ruta, repostajes_t *acc)
+/* Lee un repostajes.csv entero y lo vuelca en 'acc' (que empieza vacio).
+ * Devuelve false si hubo un error REAL de tarjeta (errno != ENOENT al abrir, o
+ * lectura cortada); un fichero que no existe no es un error (A2-01, auditoria
+ * del 07-dic-2026: mismo fallo que en bombonas.c). */
+static bool leer_fichero(const char *ruta, repostajes_t *acc)
 {
     FILE *f = fopen(ruta, "r");
-    if (!f) return;                            /* no existe: no es un error */
+    if (!f) {
+        if (errno == ENOENT) return true;      /* no existe: no es un error */
+        ESP_LOGW(TAG, "no puedo abrir %s (%s): la importacion no se da por hecha",
+                 ruta, strerror(errno));
+        return false;
+    }
     char linea[LINEA_MAX];
     repostaje_csv_cabecera_t cab;
     bool hay_cab = false;
@@ -114,39 +123,73 @@ static void leer_fichero(const char *ruta, repostajes_t *acc)
         repostaje_t r;
         if (repostaje_csv_fila(linea, &cab, &r)) poner_en(acc, r);
     }
-    fclose(f);
+    bool ok = !ferror(f);
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        ESP_LOGW(TAG, "error leyendo %s: la importacion no se da por hecha", ruta);
+    }
+    return ok;
 }
 
 /* Lee la tarjeta UNA vez para volcar a la NVS los repostajes que solo estaban
- * en los CSV (historial del vehiculo y todos los viajes). */
+ * en los CSV (historial del vehiculo y todos los viajes). Devuelve true solo si
+ * TODA la lectura salio bien; si no, lo leido se volca igual pero NO se marca la
+ * importacion (A2-01, auditoria del 07-dic-2026). */
 static bool importar_de_la_sd(repostajes_t *tmp)
 {
     const datalogger_sd_estado_t est = datalogger_sd_estado();
-    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) return false;
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA ||
+        est == DL_SD_FALLOS) return false;   /* A2-01: tarjeta que falla, no se marca */
     if (!camera_sd_bus_lock(3000)) {
         ESP_LOGW(TAG, "SD ocupada: no importo los repostajes de la tarjeta");
         return false;
     }
     sd_reader_abrir();   /* que "Soltar tarjeta" no la desmonte a mitad */
 
-    leer_fichero(CSV_RUTA, tmp);
+    bool ok = leer_fichero(CSV_RUTA, tmp);
 
     DIR *d = opendir(VIAJES_DIR);
-    if (d) {
+    if (!d) {
+        /* "no hay viajes" (ENOENT) no es un error; un fallo de tarjeta SI. */
+        if (errno != ENOENT) {
+            ESP_LOGW(TAG, "no puedo abrir %s (%s): la importacion no se da por hecha",
+                     VIAJES_DIR, strerror(errno));
+            ok = false;
+        }
+    } else {
         struct dirent *e;
-        while ((e = readdir(d)) != NULL) {
+        for (;;) {
+            errno = 0;
+            e = readdir(d);
+            const int e_rd = errno;
+            if (!e) {
+                if (e_rd != 0) {
+                    ESP_LOGW(TAG, "error leyendo %s (%s): la importacion no se da por hecha",
+                             VIAJES_DIR, strerror(e_rd));
+                    ok = false;
+                }
+                break;
+            }
             if (e->d_name[0] == '.') continue;
             char ruta[384];
             snprintf(ruta, sizeof ruta, VIAJES_DIR "/%s/repostajes.csv", e->d_name);
             struct stat st;
-            if (stat(ruta, &st) == 0 && S_ISREG(st.st_mode)) leer_fichero(ruta, tmp);
+            if (stat(ruta, &st) != 0) {
+                if (errno != ENOENT) {
+                    ESP_LOGW(TAG, "no puedo mirar %s (%s): la importacion no se da por hecha",
+                             ruta, strerror(errno));
+                    ok = false;
+                }
+                continue;
+            }
+            if (S_ISREG(st.st_mode) && !leer_fichero(ruta, tmp)) ok = false;
         }
         closedir(d);
     }
 
     sd_reader_cerrar();
     camera_sd_bus_unlock();
-    return true;
+    return ok;
 }
 
 void repostajes_init(void)
@@ -255,6 +298,9 @@ void repostajes_cargar(repostajes_t *out)
 
         if (sd_ok) ESP_LOGI(TAG, "repostajes importados de la tarjeta: %d leidos, %d en la NVS",
                             tmp.n, en_nvs);
+        else ESP_LOGW(TAG, "importacion de repostajes NO marcada: la tarjeta no se ha "
+                           "podido leer entera (%d leidos, %d en la NVS); se reintenta",
+                      tmp.n, en_nvs);
     }
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);

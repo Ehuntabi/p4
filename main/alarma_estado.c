@@ -213,14 +213,19 @@ static void sincronizar_nivel(const alarma_tipo_t t, const bool activa,
 /* ¿Estamos dentro de la franja del modo nocturno? La capa de noche apaga SOLO
  * el pitido de las alarmas de nivel; el aviso visual sigue (decision del
  * 02-dic-2026). Bateria y congelador NO se callan de noche: son avisos que no
- * se pueden posponer. */
+ * se pueden posponer.
+ *
+ * OJO con la variante: es night_is_now_alarma(), no night_is_now(). El brillo
+ * mantiene la decision del 09-sep (inicio==fin = las 24 h), pero para callar
+ * una alarma eso la dejaria muda a todas horas; aqui inicio==fin = sin franja
+ * (A1-N4, auditoria del 07-dic-2026). */
 static bool es_noche(void)
 {
     const ui_state_t *st = ui_get_state();
     if (!st) return false;
-    return night_is_now(st->night_mode.enabled,
-                        st->night_mode.start_h,
-                        st->night_mode.end_h);
+    return night_is_now_alarma(st->night_mode.enabled,
+                               st->night_mode.start_h,
+                               st->night_mode.end_h);
 }
 
 static void evaluar_todo(uint32_t ahora_ms)

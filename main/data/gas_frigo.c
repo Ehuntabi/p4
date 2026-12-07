@@ -81,8 +81,9 @@ static void cerrar_dia_locked(uint32_t fecha_nueva)
     memset(&s.hoy, 0, sizeof s.hoy);
     s.hoy.fecha = fecha_nueva;
     s_hoy_ms = 0;
-    s_det.on = false;
-    s_det.min = s_det.max = 0.0f;
+    /* Tambien tira el tramo ON sin cerrar: al cambiar de dia no hay bajada que
+     * lo confirme y no se puede sumar a medias (A8-N1). */
+    gas_detector_init(&s_det, 0.0f);
 }
 
 static void sumar_exterior_locked(float t_exterior)
@@ -122,8 +123,7 @@ void gas_frigo_init(void)
     } else {
         s_hoy_ms = (uint64_t)s.hoy.on_seg * 1000u;
     }
-    s_det.on = false;
-    s_det.min = s_det.max = 0.0f;
+    gas_detector_init(&s_det, 0.0f);
     s_ultimo_us = 0;
     s_ultimo_guardado_us = esp_timer_get_time();
     s_primer = true;
@@ -155,8 +155,12 @@ void gas_frigo_update(float t_aletas, float t_exterior, bool electrico)
         s_primer = false;
     }
     if (t_aletas >= -120.0f && t_aletas <= 125.0f) s_hay_sonda = true;
-    bool on = gas_detector_paso(&s_det, t_aletas, electrico);
-    if (on && dt_ms > 0) s_hoy_ms += (uint64_t)dt_ms;
+    /* El detector solo CONFIRMA un tramo cuando lo cierra una bajada real; lo
+     * que devuelve aqui es el estado instantaneo. Se suma lo confirmado, no lo
+     * que lleva encendido: con la nevera apagada el ambiente tambien sube (y
+     * alguna vez baja), y antes eso sumaba gas falso (A8-N1, 07-dic-2026). */
+    gas_detector_paso(&s_det, t_aletas, (uint32_t)dt_ms, electrico);
+    s_hoy_ms += gas_detector_confirmado_ms(&s_det);
     sumar_exterior_locked(t_exterior);
     if (ahora - s_ultimo_guardado_us >= (int64_t)GAS_SAVE_MS * 1000) {
         guardar_locked();

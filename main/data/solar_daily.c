@@ -146,7 +146,17 @@ static bool anadir_csv(const solar_day_t *d)
  * de alli). */
 static void cerrar_dia(const solar_day_t *d)
 {
-    if (d->kwh <= 0.0f || d->day_id <= 0) return;
+    /* ARB-A2-N3 (auditoria del 07-dic-2026): antes salia con "kwh <= 0" y un
+     * dia de produccion CERO se tiraba ENTERO, tambien su consumo medido del
+     * BMV y su pico: desaparecia del anillo y no llegaba a produccion.csv. La
+     * produccion solo entra si el SmartSolar habla por BLE, asi que un dia sin
+     * ese enlace (o con la placa apagada parte del dia) se perdia sin rastro.
+     * Ahora se guarda el dia si hubo CUALQUIER medida (consumo o pico), y solo
+     * se descarta el dia del todo vacio, que no aporta nada al anillo ni a las
+     * medias. Sin fecha (day_id <= 0) no entra nunca: un dia inventado
+     * descolocaria el historico. */
+    if (d->day_id <= 0) return;
+    if (d->kwh <= 0.0f && d->kwh_consumo <= 0.0f && d->pico_w <= 0) return;
     if (s_n_dias < SOLAR_DAILY_MAX_DAYS) {
         s_dias[s_n_dias++] = *d;
     } else {

@@ -39,7 +39,9 @@ bool bombonas_cambio(void);
 void bombonas_get(bombonas_t *out);
 
 /* Deshace el ultimo cambio apuntado. Para el dedazo: si no se puede corregir,
- * un toque accidental estropea la estadistica para siempre. */
+ * un toque accidental estropea la estadistica para siempre. Devuelve false si
+ * no habia ningun cambio que deshacer o si la NVS no acepta el borrado (en ese
+ * caso el cambio SIGUE apuntado). */
 bool bombonas_deshacer(void);
 
 /* Dias que lleva puesta la bombona actual, o -1 si no hay ningun cambio

@@ -1,4 +1,5 @@
 #include "camera.h"
+#include "cam_ganancia.h"   /* V4L2_CID_GAIN, con la union correcta (A1-N1) */
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"   /* VIDIOC_S_DQBUF_TIMEOUT (que DQBUF no bloquee infinito) */
 #include "esp_cam_sensor_detect.h"
@@ -268,26 +269,6 @@ static uint8_t frame_luma(const uint8_t *p, uint32_t bytes)
             cnt++;
         }
     return cnt ? (uint8_t)(sum / cnt) : 0;
-}
-
-/* Indice de ganancia del sensor (V4L2_CID_GAIN, menu 0..191): -1 si el driver
- * no lo expone (entonces el gate queda desactivado y todo sigue como antes).
- * Es una lectura cacheada del driver, sin I2C. Ver CAM_GRANO_GAIN_OSCURO. */
-static int cam_ganancia_indice(int fd)
-{
-    int32_t idx = -1;
-    struct v4l2_ext_control ctrl = {
-        .id   = V4L2_CID_GAIN,
-        .size = sizeof(idx),
-        .p_u8 = (uint8_t *)&idx,
-    };
-    struct v4l2_ext_controls ctrls = {
-        .ctrl_class = V4L2_CID_USER_CLASS,
-        .count      = 1,
-        .controls   = &ctrl,
-    };
-    if (ioctl(fd, VIDIOC_G_EXT_CTRLS, &ctrls) != 0) return -1;
-    return (int)idx;
 }
 
 /* RGB565 1920x1080 -> RGB888 960x540 usando el PPA (acelerador de imagen del P4).

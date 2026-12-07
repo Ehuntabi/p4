@@ -878,7 +878,7 @@ static const char DASHBOARD_HTML[] =
     "    const ok=j.gas.has;"
     "    document.getElementById('gh').textContent=ok?fmt(j.gas.hoy_g,0):'--';"
     "    document.getElementById('ghh').textContent=ok?fmt(j.gas.hoy_h,1):'--';"
-    "    document.getElementById('ga').textContent=ok?fmt(j.gas.ayer_g,0):'--';"
+    "    document.getElementById('ga').textContent=(ok&&j.gas.ayer_has)?fmt(j.gas.ayer_g,0):'--';"
     "    document.getElementById('gs').textContent=ok?fmt(j.gas.semana_g,0):'--';"
     "    document.getElementById('ge').textContent=(ok&&j.gas.ext_media!==null)?fmt(j.gas.ext_media,1):'--';"
     "  }"

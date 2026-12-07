@@ -964,10 +964,11 @@ static void idle_to_live_timer_cb(lv_timer_t *t)
         lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);
     }
     /* Cerrar overlays si quedaran abiertos (chart frigo, histórico batería,
-     * historico de bombonas) */
+     * historicos de bombonas y repostajes) */
     ui_close_chart_screen();
     ui_close_battery_history_screen();
     ui_close_bombona_historial();
+    ui_close_repostaje_historial();   /* A3-01/A8-11: faltaba y se quedaba encima de Live */
     ui_close_solar_history_screen();
     /* Detalle de card abierto -> volver a la principal tras 1 min sin tocar. */
     ui_close_card_detail();

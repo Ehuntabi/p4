@@ -607,11 +607,46 @@ esp_err_t log_capture_autosave_now(int keep)
  * que el ring buffer en RAM (arriba) NO puede: ese buffer se pierde en el
  * reset porque nadie llega a volcarlo a tiempo. Aqui solo LEEMOS lo que el
  * hardware ya dejo grabado, en el arranque siguiente. */
+/* ¿El ultimo reset fue un crash de los que dejan coredump? Sirve para no
+ * tratar igual "no habia volcado" que "habia un crash y el volcado no cupo":
+ * una particion en la que no se escribio nada se lee igual de vacia, asi que
+ * el motivo del reset es lo unico que los distingue (A1-N2, 07-dic-2026). */
+static bool reset_fue_crash(esp_reset_reason_t r)
+{
+    switch (r) {
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+        case ESP_RST_CPU_LOCKUP:
+            return true;
+        default:
+            return false;
+    }
+}
+
 esp_err_t log_capture_export_coredump(int keep)
 {
     static const char *TAG = "coredump";
-    if (esp_core_dump_image_check() != ESP_OK) {
-        return ESP_ERR_NOT_FOUND;   /* no habia coredump pendiente */
+    esp_reset_reason_t rr = esp_reset_reason();
+    const char *rr_name = reset_reason_name(rr);
+    esp_err_t chk = esp_core_dump_image_check();
+    if (chk != ESP_OK) {
+        /* NO callar el motivo: "no habia volcado" y "el volcado no cupo" son
+         * averias distintas y antes las dos se iban en silencio como
+         * NOT_FOUND. La particion es de 64 KB y el volcado completo pide
+         * bastantes mas (partitions.csv): si el reset fue un crash, aqui esta
+         * la linea que lo dice. */
+        if (chk == ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(TAG, "no hay particion coredump: el volcado de un crash no se guardaria");
+        } else if (reset_fue_crash(rr)) {
+            ESP_LOGW(TAG, "HABIA un crash (%s) pero el volcado no esta (%s): "
+                          "no cupo en la particion de 64 KB o no se pudo escribir; "
+                          "revisa partitions.csv", rr_name, esp_err_to_name(chk));
+        } else {
+            ESP_LOGI(TAG, "no habia volcado pendiente (ultimo reset: %s)", rr_name);
+        }
+        return ESP_ERR_NOT_FOUND;
     }
 
     esp_core_dump_summary_t *sum = heap_caps_malloc(sizeof(*sum), MALLOC_CAP_SPIRAM);

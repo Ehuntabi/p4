@@ -1362,6 +1362,12 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
     int esperas = 0;
     const int64_t t0 = esp_timer_get_time();
 
+    /* EL BLE SE PARA TAMBIEN EN LA SUBIDA (A1-N3, auditoria del 07-dic-2026):
+     * el .bin de la pantalla sube por el mismo C6 y el mismo servidor pesado
+     * que la descarga, y con el escaneo de Victron encendido el TCP se
+     * estrangula. Se para antes del primer httpd_req_recv y se reanuda al
+     * salir del bucle; todas las salidas de despues pasan por ese punto. */
+    victron_ble_escanear(false);
     while (restante > 0) {
         if (esp_timer_get_time() - t0 > PANTALLA_PLAZO_US) {
             ESP_LOGE(TAG, "subida %s: plazo agotado con %u bytes por recibir",
@@ -1409,6 +1415,7 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
          * prioridad y sin esto la UI se queda sin latido mientras sube un .bin. */
         vTaskDelay(1);
     }
+    victron_ble_escanear(true);   /* A1-N3: la subida ha terminado */
 
     /* Cierre con volcado real. Si se corto la subida no se hace fsync: no hay
      * nada bueno que asegurar y el .tmp se borra igual. */

@@ -86,10 +86,11 @@ static void tar_build_header(uint8_t *hdr, const char *name, size_t size, time_t
  * paquete de viaje traiga ya las carpetas dentro.
  *
  * Devuelve false si hubo que CORTAR el paquete a medias (envio fallido, lectura
- * corta, tarjeta ocupada, SD sin montar, o un error de verdad al abrir la
- * carpeta). El llamante no debe mandar entonces el bloque final: un .tar al que
- * le falta contenido SIGUE pareciendo valido si lleva su cierre, y el analizador
- * del PC se traga un viaje incompleto creyendo que esta entero.
+ * corta, tarjeta ocupada, SD sin montar, un error de verdad al abrir la carpeta,
+ * o un fichero que EXISTE y no se puede abrir). El llamante no debe mandar
+ * entonces el bloque final: un .tar al que le falta contenido SIGUE pareciendo
+ * valido si lleva su cierre, y el analizador del PC se traga un viaje incompleto
+ * creyendo que esta entero.
  * Una carpeta ausente NO es un corte: aporta cero entradas y se sigue. */
 static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
                            const char *prefix, char *buf,
@@ -166,9 +167,37 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
          * falla. */
         sd_reader_abrir();
         int sr = stat(full_path, &st);
+        int e_stat = errno;   /* antes de soltar el cerrojo, que puede pisarlo */
         FILE *f = (sr == 0 && st.st_size > 0) ? fopen(full_path, "rb") : NULL;
+        int e_open = errno;
         camera_sd_bus_unlock();
-        if (!f) { sd_reader_cerrar(); continue; }
+        if (!f) {
+            sd_reader_cerrar();
+            /* A2-02 (auditoria del 07-dic-2026): esto se saltaba en SILENCIO y
+             * el handler mandaba luego el cierre del .tar, asi que el cliente se
+             * bajaba un paquete valido al que le faltaban ficheros. Un fichero
+             * que EXISTE y no se puede abrir es un corte, como una lectura
+             * corta: se corta sin bloque final y se dice el nombre. Las
+             * excepciones son las que NO son fallo de lectura: el fichero que se
+             * fue entre readdir y stat/fopen (rotacion del datalogger) y el de 0
+             * bytes, que no tiene contenido que mandar (ese se avisa). */
+            if (sr != 0) {
+                if (e_stat == ENOENT) continue;   /* ya no esta: no hay nada que mandar */
+                ESP_LOGE(TAG, "%s: no puedo mirar el fichero (%s): corto el .tar",
+                         full_path, strerror(e_stat));
+                ok = false;
+                break;
+            }
+            if (st.st_size > 0) {
+                if (e_open == ENOENT) continue;   /* se fue entre el stat y el fopen */
+                ESP_LOGE(TAG, "%s: no puedo abrirlo (%s): corto el .tar",
+                         full_path, strerror(e_open));
+                ok = false;
+                break;
+            }
+            ESP_LOGW(TAG, "el fichero %s esta vacio: no entra en el .tar", full_path);
+            continue;
+        }
 
         tar_build_header(hdr, entry, st.st_size, st.st_mtime);
         if (httpd_resp_send_chunk(req, (const char*)hdr, TAR_BLOCK) != ESP_OK) ok = false;
@@ -818,10 +847,17 @@ esp_err_t handle_data_config_tar(httpd_req_t *req)
         httpd_resp_sendstr(req, "La tarjeta esta ocupada. Prueba otra vez en unos segundos.");
         return ESP_OK;
     }
+    /* A2-03 (auditoria del 07-dic-2026): el lector se registraba 16 lineas mas
+     * abajo, DESPUES de soltar este cerrojo: en ese hueco "Soltar tarjeta" veia
+     * sd_reader_cuantos()==0 y desmontaba con el FILE* ya abierto (el patron de
+     * A13-N1 que el resto del fichero ya habia corregido). Se registra DENTRO
+     * del cerrojo, ANTES del fopen, y se cierra si no hay fichero. */
+    sd_reader_abrir();
     int sr = stat(CONFIG_BACKUP_PATH, &st);
     int e_stat = errno;
     FILE *f = (sr == 0 && st.st_size > 0) ? fopen(CONFIG_BACKUP_PATH, "rb") : NULL;
     int e_open = errno;
+    if (!f) sd_reader_cerrar();   /* cada abrir() tiene su cerrar(), pase lo que pase */
     camera_sd_bus_unlock();
     if (!f) {
         /* "NO HAY RESPALDO" NO ES "NO SE PUDO LEER": se distinguen. */
@@ -838,7 +874,6 @@ esp_err_t handle_data_config_tar(httpd_req_t *req)
         }
         return ESP_OK;
     }
-    sd_reader_abrir();
 
     httpd_resp_set_type(req, "application/x-tar");
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=config.tar");

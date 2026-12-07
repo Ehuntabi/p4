@@ -17,6 +17,11 @@
  *    estima). No es un contador fiscal.
  *  - La deteccion tiene el error de muestreo: ~3 s por flanco en vivo (el CSV
  *    de 5 min solo se usa para el historico ya grabado).
+ *  - Solo cuentan los tramos COMPLETOS (subida y bajada posterior). Un tramo
+ *    que se queda encendido sin bajar no se suma, y si pasa de 3 h se descarta
+ *    por implausible: con el gas de la nevera apagado las aletas suben al
+ *    ambiente y antes se contaba como quemador (A8-N1, 07-dic-2026). El numero
+ *    puede quedarse CORTO, nunca de mas por ese lado.
  *  - El 12 V por motor se detecta con el flag del DC-DC (dashboard_state) y el
  *    solar con frigo_solar_get_active(); el 220 V con el shore del NE185. Si
  *    alguno no esta disponible, se cuenta de mas: por eso el numero es

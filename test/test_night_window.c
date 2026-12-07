@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "../main/night_window.h"
+#include "../main/alarma_logica.h"
 
 static int fallos = 0;
 
@@ -47,10 +48,45 @@ int main(void)
     comprueba("apagado no es de noche", night_is_now(false, 0, 0), false);
     comprueba("encendido 0-0 si es de noche", night_is_now(true, 0, 0), true);
 
+    /* ── A1-N4 (auditoria del 07-dic-2026): la capa de noche de las ALARMAS
+     * no hereda el "inicio==fin = las 24 h" del brillo. Si lo heredara, las
+     * alarmas de nivel no pitarian nunca y la pantalla diria "silencio
+     * nocturno" a mediodia. */
+    comprueba("alarma: 12:00 con inicio==fin NO es de noche",
+              night_window_contains_alarma(12, 12, 12), false);
+    comprueba("alarma: 00:00 con inicio==fin NO es de noche",
+              night_window_contains_alarma(0, 12, 12), false);
+    comprueba("alarma: 23:00 en 22-7 si es de noche",
+              night_window_contains_alarma(23, 22, 7), true);
+    comprueba("alarma: 07:00 en 22-7 NO es de noche",
+              night_window_contains_alarma(7, 22, 7), false);
+
+    /* Y el efecto que de verdad importa, con night_window + alarma_nivel_eval:
+     * con inicio==fin la alarma de nivel PITA a mediodia; con una franja
+     * normal de noche se calla; y al hacerse de dia vuelve a pitar. */
+    alarma_nivel_t a;
+    bool act = false, sil = false, pit = false;
+
+    alarma_nivel_init(&a);
+    const bool noche_24h = night_window_contains_alarma(12, 12, 12);
+    alarma_nivel_eval(&a, true, noche_24h, 1000, &act, &sil, &pit);
+    alarma_nivel_eval(&a, true, noche_24h, 61000, &act, &sil, &pit);
+    comprueba("inicio==fin a mediodia: la alarma de nivel pita", pit, true);
+
+    alarma_nivel_init(&a);
+    const bool noche_normal = night_window_contains_alarma(23, 22, 7);
+    alarma_nivel_eval(&a, true, noche_normal, 1000, &act, &sil, &pit);
+    alarma_nivel_eval(&a, true, noche_normal, 61000, &act, &sil, &pit);
+    comprueba("franja 22-7 a las 23:00: la alarma de nivel se calla", pit, false);
+
+    const bool de_dia = night_window_contains_alarma(7, 22, 7);
+    alarma_nivel_eval(&a, true, de_dia, 62000, &act, &sil, &pit);
+    comprueba("a las 07:00 (fin de franja) vuelve a pitar", pit, true);
+
     if (fallos) {
         printf("night_window: %d FALLOS\n", fallos);
         return 1;
     }
-    printf("night_window: 15 comprobaciones OK\n");
+    printf("night_window: OK (24 h del brillo, franja normal, bordes y capa de alarmas)\n");
     return 0;
 }

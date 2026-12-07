@@ -157,13 +157,37 @@ static void frigo_legend_toggle_cb(lv_event_t *e);
 static void frigo_apply_window(void);
 static void frigo_update_zoom_label(void);
 
+/* Olvida los punteros a los widgets de la pantalla: se destruyen con ella.
+ * Hay que llamarlo en TODAS las salidas (boton Cerrar, inactividad, despertar
+ * del salvapantallas y tour de capturas). Antes solo el boton limpiaba
+ * s_frigo_lbl_gas, y el cierre por inactividad dejaba el puntero colgando
+ * (A8-N3, auditoria del 07-dic-2026); limpiar de paso sol/zoom/fecha/series
+ * evita que la proxima salida que repinte caiga en memoria liberada. */
+static void frigo_chart_olvida_widgets(void)
+{
+    s_chart_screen    = NULL;
+    s_chart           = NULL;
+    s_ser_aletas      = NULL;
+    s_ser_congelador  = NULL;
+    s_ser_exterior    = NULL;
+    s_ser_fan         = NULL;
+    s_ser_solar       = NULL;
+    for (int i = 0; i < 5; i++) {
+        s_frigo_leg_lbl[i] = NULL;
+        s_frigo_leg_dot[i] = NULL;
+    }
+    s_frigo_lbl_date  = NULL;
+    s_frigo_lbl_sol   = NULL;
+    s_frigo_lbl_gas   = NULL;
+    s_frigo_xlabels   = NULL;
+    s_frigo_lbl_zoom  = NULL;
+}
+
 static void chart_screen_close_cb(lv_event_t *e)
 {
     lv_obj_t *screen = lv_event_get_user_data(e);
     lv_obj_del(screen);
-    s_chart_screen = NULL;
-    s_chart = NULL;
-    s_frigo_lbl_gas = NULL;
+    frigo_chart_olvida_widgets();
 }
 
 
@@ -987,7 +1011,9 @@ void ui_close_chart_screen(void)
 {
     /* Borrar el overlay raíz, que arrastra al chart y todos sus hijos */
     if (s_chart_screen) { lv_obj_del(s_chart_screen); s_chart_screen = NULL; }
-    s_chart = NULL;
+    /* Y olvidar TODOS los punteros a sus widgets (A8-N3): este es el unico
+     * cierre que usan la inactividad, el salvapantallas y el tour. */
+    frigo_chart_olvida_widgets();
     /* El buffer de carga de dias guardados (~36KB PSRAM) YA NO se libera aqui
      * a proposito: frigo_loader_task puede estar leyendo/escribiendo en el
      * ahora mismo desde su propia tarea, y un free() aqui seria un
