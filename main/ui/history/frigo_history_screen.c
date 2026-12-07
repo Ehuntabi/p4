@@ -210,15 +210,18 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_label_set_text(s_frigo_lbl_sol, "");
     lv_obj_align(s_frigo_lbl_sol, LV_ALIGN_TOP_LEFT, 16, 42);
 
-    /* Gas estimado: debajo del sol y antes de que empiece el grafico (y=110).
-     * Va en ambar porque es un aviso/estimacion, no una medida directa. */
+    /* Gas estimado: en la MISMA fila que el sol, alineado a la derecha. Antes
+     * iba en y=70 y se montaba encima de la etiqueta de instrucciones (y=84,
+     * visto en el banco al capturar la pantalla el 07-dic-2026). Va en ambar
+     * porque es un aviso/estimacion, no una medida directa. */
     s_frigo_lbl_gas = lv_label_create(scr);
     lv_obj_set_style_text_font(s_frigo_lbl_gas, &lv_font_montserrat_20_es, 0);
     lv_obj_set_style_text_color(s_frigo_lbl_gas, UI_COLOR_ORANGE, 0);
-    lv_obj_set_width(s_frigo_lbl_gas, LV_HOR_RES - 32);
+    lv_obj_set_width(s_frigo_lbl_gas, 680);
+    lv_obj_set_style_text_align(s_frigo_lbl_gas, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(s_frigo_lbl_gas, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_frigo_lbl_gas, "Gas: --");
-    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_LEFT, 16, 70);
+    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_RIGHT, -16, 42);
 
     /* Fecha del log mostrado (centrada arriba) */
     s_frigo_lbl_date = lv_label_create(scr);
