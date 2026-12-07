@@ -21,6 +21,11 @@ void dashboard_state_on_record(const victron_data_t *data);
  * Si maxlen es insuficiente, devuelve 0 y deja buf vacío. */
 size_t dashboard_state_to_json(char *buf, size_t maxlen);
 
+/* true si el motor del vehiculo esta en marcha (tension de entrada del DC-DC
+ * por encima del umbral). Lo usa el estimador de gas del frigo para descontar
+ * los ratos en 12 V. Solo lectura de un bool que actualiza el hilo de BLE. */
+bool dashboard_state_motor_running(void);
+
 /* Snapshot atómico del estado interno, para consumidores que no quieren
  * parsear JSON (ej: publisher ESP-NOW). Solo campos cacheados aquí; otros
  * módulos (ne185, frigo, trip) exponen sus propios getters. */

@@ -35,6 +35,7 @@
 #include "data/dashboard_state.h"
 #include "data/trip_computer.h"
 #include "data/solar_daily.h"
+#include "data/gas_frigo.h"
 #include "log_browser.h"
 #include "screenshot.h"
 #include "frigo.h"
@@ -71,6 +72,7 @@ static lv_color_t  s_frigo_leg_col[5];
 static bool        s_frigo_ser_hidden[5] = {false};
 static lv_obj_t *s_frigo_lbl_date = NULL;    /* header con la fecha */
 static lv_obj_t *s_frigo_lbl_sol = NULL;     /* minutos de sol del dia mostrado */
+static lv_obj_t *s_frigo_lbl_gas = NULL;     /* gas estimado del dia mostrado */
 static lv_obj_t *s_frigo_xlabels = NULL;     /* contenedor de etiquetas hora */
 static lv_obj_t *s_frigo_lbl_zoom = NULL;
 static int  s_frigo_day_idx = -1;            /* -1 = "hoy" buffer RAM */
@@ -108,6 +110,44 @@ static int          s_frigo_req_idx = -1;
 static volatile bool s_frigo_req_dates = false; /* pedido de re-listar las fechas de la SD */
 
 static void frigo_chart_load_day(void);
+/* Pinta la linea de gas del dia: 'fecha' = 0 -> HOY (acumulador vivo); si no,
+ * el historico de NVS. */
+static void frigo_actualiza_gas(uint32_t fecha)
+{
+    if (!s_frigo_lbl_gas) return;
+    if (fecha == 0) {
+        gas_frigo_resumen_t g;
+        gas_frigo_resumen(&g);
+        if (!g.hay_hoy || !g.hay_sonda) {
+            lv_label_set_text(s_frigo_lbl_gas, "Gas hoy: --");
+        } else if (g.hay_ext) {
+            lv_label_set_text_fmt(s_frigo_lbl_gas,
+                "Gas hoy: %.0f g (%.1f h) - exterior %.0f °C",
+                (double)g.hoy_g, (double)g.hoy_h, (double)g.ext_media);
+        } else {
+            lv_label_set_text_fmt(s_frigo_lbl_gas,
+                "Gas hoy: %.0f g (%.1f h)", (double)g.hoy_g, (double)g.hoy_h);
+        }
+        return;
+    }
+    gas_dia_t dia;
+    if (!gas_frigo_dia(fecha, &dia)) {
+        lv_label_set_text(s_frigo_lbl_gas, "Gas: --");
+        return;
+    }
+    float gr = (float)dia.on_seg * GAS_FRIGO_GH / 3600.0f;
+    float h  = (float)dia.on_seg / 3600.0f;
+    if (dia.ext_n) {
+        lv_label_set_text_fmt(s_frigo_lbl_gas,
+            "Gas: %.0f g (%.1f h) - exterior %.0f °C",
+            (double)gr, (double)h,
+            (double)((float)dia.ext_sum_dec / (float)dia.ext_n / 10.0f));
+    } else {
+        lv_label_set_text_fmt(s_frigo_lbl_gas, "Gas: %.0f g (%.1f h)",
+                              (double)gr, (double)h);
+    }
+}
+
 static void frigo_paint_day(void);
 static void frigo_loader_task(void *arg);
 static void frigo_chart_gesture_cb(lv_event_t *e);
@@ -123,6 +163,7 @@ static void chart_screen_close_cb(lv_event_t *e)
     lv_obj_del(screen);
     s_chart_screen = NULL;
     s_chart = NULL;
+    s_frigo_lbl_gas = NULL;
 }
 
 
@@ -168,6 +209,16 @@ void ui_show_chart_screen(ui_state_t *ui)
     lv_obj_set_style_text_color(s_frigo_lbl_sol, UI_COLOR_VIOLET, 0);
     lv_label_set_text(s_frigo_lbl_sol, "");
     lv_obj_align(s_frigo_lbl_sol, LV_ALIGN_TOP_LEFT, 16, 42);
+
+    /* Gas estimado: debajo del sol y antes de que empiece el grafico (y=110).
+     * Va en ambar porque es un aviso/estimacion, no una medida directa. */
+    s_frigo_lbl_gas = lv_label_create(scr);
+    lv_obj_set_style_text_font(s_frigo_lbl_gas, &lv_font_montserrat_20_es, 0);
+    lv_obj_set_style_text_color(s_frigo_lbl_gas, UI_COLOR_ORANGE, 0);
+    lv_obj_set_width(s_frigo_lbl_gas, LV_HOR_RES - 32);
+    lv_label_set_long_mode(s_frigo_lbl_gas, LV_LABEL_LONG_DOT);
+    lv_label_set_text(s_frigo_lbl_gas, "Gas: --");
+    lv_obj_align(s_frigo_lbl_gas, LV_ALIGN_TOP_LEFT, 16, 70);
 
     /* Fecha del log mostrado (centrada arriba) */
     s_frigo_lbl_date = lv_label_create(scr);
@@ -591,6 +642,17 @@ static void frigo_paint_day(void)
                                   min_sol / 60, min_sol % 60);
         }
     }
+
+    /* Gas estimado del dia que se esta viendo. */
+    if (s_frigo_loaded_idx < 0) {
+        frigo_actualiza_gas(0);
+    } else {
+        int y = 0, m = 0, d = 0;
+        uint32_t fecha = 0;
+        if (sscanf(s_frigo_dates[s_frigo_loaded_idx], "%d-%d-%d", &y, &m, &d) == 3)
+            fecha = (uint32_t)y * 10000u + (uint32_t)m * 100u + (uint32_t)d;
+        frigo_actualiza_gas(fecha);
+    }
 }
 
 /* Lee de la SD el dia que pida s_frigo_req_idx y lo pinta. Corre en
@@ -739,6 +801,7 @@ static void frigo_chart_load_day(void)
          * etiquetas del 0-50%). El "--:--" ocasional con datalogger
          * vacio es un bug menor que las etiquetas con la hora incorrecta. */
         update_frigo_xlabels_today(base, n);
+        frigo_actualiza_gas(0);
         if (s_frigo_lbl_date) lv_label_set_text(s_frigo_lbl_date, "HOY");
         (void)valid;
         lv_chart_refresh(s_chart);

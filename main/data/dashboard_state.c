@@ -3,6 +3,7 @@
 #include "trip_computer.h"
 #include "ne185/ne185.h"   /* camper: luces/bomba/tanques/230V para /api/state */
 #include "frigo.h"         /* congelador: temp/ventilador para /api/state */
+#include "gas_frigo.h"     /* gas estimado del frigo para /api/state */
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_timer.h"
@@ -76,6 +77,11 @@ static void update_motor_running(uint16_t vin_centi)
         s_motor_running = false;
         ne185_set_motor_running(false);
     }
+}
+
+bool dashboard_state_motor_running(void)
+{
+    return s_motor_running;
 }
 
 void dashboard_state_on_record(const victron_data_t *data)
@@ -324,17 +330,27 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
         int base = n - 1;   /* por si este segundo append no cupiera */
         ne185_data_t cd; ne185_get(&cd);
         frigo_state_t fs; frigo_get_state_copy(&fs);
+        gas_frigo_resumen_t g;
+        gas_frigo_resumen(&g);
+        char gas_ext[16];
+        if (g.hay_ext) snprintf(gas_ext, sizeof gas_ext, "%.1f", (double)g.ext_media);
+        else           snprintf(gas_ext, sizeof gas_ext, "null");
         int added = snprintf(buf + base, maxlen - (size_t)base,
             ",\"camper\":{\"luz_int\":%s,\"luz_ext\":%s,\"bomba\":%s,\"shore\":%s,"
             "\"tank_limpia\":%u,\"tank_grises\":%u,\"bat_servicio_v\":%.2f,\"fresh\":%s}"
             ",\"frigo\":{\"temp_c\":%.1f,\"temp_aletas_c\":%.1f,\"temp_exterior_c\":%.1f,"
-            "\"fan_pct\":%u,\"mode\":%u,\"t_min\":%u,\"t_max\":%u}}",
+            "\"fan_pct\":%u,\"mode\":%u,\"t_min\":%u,\"t_max\":%u}"
+            ",\"gas\":{\"has\":%s,\"hoy_g\":%.0f,\"ayer_g\":%.0f,\"semana_g\":%.0f,"
+            "\"hoy_h\":%.2f,\"ext_media\":%s}}",
             cd.light_in ? "true" : "false", cd.light_out ? "true" : "false",
             cd.pump ? "true" : "false", cd.shore ? "true" : "false",
             (unsigned)cd.s1, (unsigned)cd.r1, cd.battery1_v, cd.fresh ? "true" : "false",
             fs.T_Congelador, fs.T_Aletas, fs.T_Exterior,
             (unsigned)fs.fan_percent, (unsigned)fs.mode,
-            (unsigned)fs.T_min, (unsigned)fs.T_max);
+            (unsigned)fs.T_min, (unsigned)fs.T_max,
+            (g.hay_hoy && g.hay_sonda) ? "true" : "false",
+            (double)g.hoy_g, (double)g.ayer_g, (double)g.semana_g,
+            (double)g.hoy_h, gas_ext);
         /* snprintf devuelve lo que HABRIA escrito sin el limite: si no cupo,
          * "added" puede superar el hueco real y n quedaria por encima de
          * maxlen -- el chequeo final de abajo lo detectaria y tirar TODO el

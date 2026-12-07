@@ -45,6 +45,7 @@
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
 #include "data/repostajes.h"
+#include "data/gas_frigo.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
 #include "ui/settings/settings_common.h"   /* ui_show_info_dialog: aviso de NVS borrada (A1-06) */
@@ -307,6 +308,19 @@ static void log_cleanup_heartbeat(void) { watchdog_heartbeat(WD_TASK_LOG_CLEANUP
 
 static void frigo_update_cb(const frigo_state_t *state)
 {
+    /* Estimacion de gas: la MISMA T_Aletas que se pinta y que se registra.
+     * Electrico = frigo en 12 V (excedente solar o motor) o en 220 V: ahi no
+     * hay quemador y no se cuenta gas. Va antes del corte por s_ui porque el
+     * gas no depende de la pantalla. */
+    bool electrico = frigo_solar_get_active();
+    if (!electrico) {
+        ne185_data_t cd;
+        ne185_get(&cd);
+        electrico = cd.shore;
+    }
+    if (!electrico) electrico = dashboard_state_motor_running();
+    gas_frigo_update(state->T_Aletas, state->T_Exterior, electrico);
+
     if (!s_ui) return;
 
     /* ── Alarma congelador ─────────────────────────────────────── */
@@ -802,6 +816,7 @@ static void init_sd_rtc_frigo(void)
      * las horas del huso. */
     gps_init();
 
+    gas_frigo_init();   /* el estimador necesita la fecha de hoy ya puesta */
     esp_err_t frigo_err = frigo_init(frigo_update_cb);
     if (frigo_err != ESP_OK) {
         ESP_LOGW(TAG, "frigo_init failed: %s", esp_err_to_name(frigo_err));

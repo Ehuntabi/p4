@@ -783,7 +783,7 @@ static esp_err_t handle_api_perf(httpd_req_t *req)
 static esp_err_t handle_api_state(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
-    char buf[1408];   /* ampliado: ahora /api/state incluye camper + frigo */
+    char buf[1536];   /* ampliado: camper + frigo + gas */
     size_t n = dashboard_state_to_json(buf, sizeof(buf));
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -806,7 +806,7 @@ static const char DASHBOARD_HTML[] =
     ".v{font-size:34px;font-weight:bold}"
     ".u{font-size:18px;color:#8A93A6;margin-left:4px}"
     ".sub{color:#8A93A6;font-size:14px;margin-top:4px}"
-    ".bat{border-color:#FF9800}.solar{border-color:#00C851}.dcdc{border-color:#4FC3F7}.en{border-color:#FFD54F}"
+    ".bat{border-color:#FF9800}.solar{border-color:#00C851}.dcdc{border-color:#4FC3F7}.en{border-color:#FFD54F}.gas{border-color:#FF9800}"
     ".alarm{color:#FF4444}"
     "</style></head><body>"
     "<nav>"
@@ -836,6 +836,11 @@ static const char DASHBOARD_HTML[] =
       "<div class='card en'><h2>Energia hoy</h2>"
         "<div class='sub'>PV: <span id='epv'>--</span> kWh</div>"
         "<div class='sub'>Cargas: <span id='eld'>--</span> kWh</div>"
+      "</div>"
+      "<div class='card gas'><h2>Gas frigo</h2>"
+        "<div class='sub'>Hoy: <span id='gh'>--</span> g (<span id='ghh'>--</span> h)</div>"
+        "<div class='sub'>Ayer: <span id='ga'>--</span> g &nbsp; 7 dias: <span id='gs'>--</span> g</div>"
+        "<div class='sub'>Exterior: <span id='ge'>--</span> °C</div>"
       "</div>"
       "<div class='card en'><h2>Energia del viaje</h2>"
         "<div class='sub'>Activo: <span id='th'>--</span>h <span id='tm'>--</span>m</div>"
@@ -868,6 +873,14 @@ static const char DASHBOARD_HTML[] =
     "  if(j.energy_today){"
     "    document.getElementById('epv').textContent=fmt(j.energy_today.pv_kwh,2);"
     "    document.getElementById('eld').textContent=fmt(j.energy_today.loads_kwh,2);"
+    "  }"
+    "  if(j.gas){"
+    "    const ok=j.gas.has;"
+    "    document.getElementById('gh').textContent=ok?fmt(j.gas.hoy_g,0):'--';"
+    "    document.getElementById('ghh').textContent=ok?fmt(j.gas.hoy_h,1):'--';"
+    "    document.getElementById('ga').textContent=ok?fmt(j.gas.ayer_g,0):'--';"
+    "    document.getElementById('gs').textContent=ok?fmt(j.gas.semana_g,0):'--';"
+    "    document.getElementById('ge').textContent=(ok&&j.gas.ext_media!==null)?fmt(j.gas.ext_media,1):'--';"
     "  }"
     "  if(j.trip){"
     "    document.getElementById('th').textContent=j.trip.hours;"
