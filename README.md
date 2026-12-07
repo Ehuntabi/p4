@@ -96,14 +96,14 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
 - **Pantalla** (cyan): card combinada **Brillo pantalla + Salvapantallas**; card **Modo nocturno** en una línea (switch + Inicio/Fin + brillo nocturno, brillo aplicado automáticamente entre las horas configuradas según RTC); **Pantalla de bienvenida** (logo furgo o sin splash).
 - **Tarjeta SD** (azul): carrusel de capturas y visor de imágenes de la SD.
 - **Sonido y alertas** (rojo): volumen, switch silenciar avisos, umbrales SoC y temperatura del frigorífico.
-- **Autocaravana** (rosa): agrupa lo propio del vehículo — **Opciones Frigo** (sensores DS18B20, control PWM del ventilador según T_Aletas con rampa de 10 %/s, umbrales y aprovechamiento de excedente solar), **Victron Keys** (MAC + clave AES por dispositivo, hasta 8), **Modo ausente**, **Bombonas** (botón de *cambio de bombona*, duración e historial de cambios y compras), **Repostajes** (historial con fecha, km, precio/litro, litros y total), **Gas frigo** (estimación del consumo del quemador, ver más abajo) y **Auto-encendido** de luz interior + bomba al arrancar.
+- **Autocaravana** (rosa): agrupa lo propio del vehículo — **Opciones Frigo** (sensores DS18B20, control PWM del ventilador según T_Aletas con rampa de 10 %/s, umbrales y aprovechamiento de excedente solar), **Victron Keys** (MAC + clave AES por dispositivo, hasta 8), **Modo ausente**, **Bombonas** (botón de *cambio de bombona*, duración e historial de cambios y compras), **Repostajes** (historial con fecha, km, precio/litro, litros y total) y **Auto-encendido** de luz interior + bomba al arrancar. El **gas del frío** no tiene entrada propia: se ve en la cabecera de **Temperaturas**, en `/api/state` (`gas`) y en la tarjeta del portal (ver más abajo).
 - **Acerca de** (gris): uptime, RAM libre, IP del AP, chip, versión IDF, **Backup configuración** (exportar/importar a `/sdcard/config_backup.json`), **Último reset** + contador de resets por watchdog/panic, botón Reboot con confirmación.
 
 #### Barra inferior
 - Reloj + fecha (RTC), iconos interactivos:
   - 🔵 BLE — gris si no hay datos en 5 s.
   - 🔊 / 🔇 Volumen — tap = mute/unmute.
-  - 📶 Wi-Fi — tap = toggle AP on/off en caliente. Verde: portal web accesible. Azul: la web no responde (se rearma sola). Gris: Wi-Fi deshabilitado.
+  - 📶 Wi-Fi — tap = toggle AP on/off en caliente. **Gris**: Wi-Fi apagado. **Naranja**: red encendida y portal parado. **Azul**: hay alguien dentro del portal (20 s desde la última petición). **Verde**: portal arriba y sin nadie. Al lado se pinta el número de equipos asociados al AP, si hay alguno.
   - 📡 **GPS** — gris: el módulo no manda nada; naranja: llegan tramas pero **sin fix**; verde: con posición. Tap = Ajustes → GPS.
   - 💾 **SD** — verde: tarjeta montada y escribiendo; naranja/triángulo rojo: no está montada o lleva fallos de escritura seguidos (el detalle, en Ajustes → Tarjeta SD).
   - ⚙ / 🏠 — navega entre Live y Settings.
@@ -131,7 +131,7 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
 
 #### Display satélite de cabina (UDP + HTTP)
 - El satélite es la **5" de la cabina** (`~/joint/cabina5`). La 3,5" (`~/joint/35cabina`) está retirada desde el 09-nov-2026.
-- Broadcast **UDP** (1 Hz) desde el AP del 7" (`192.168.4.255:4242`). Payload compacto (**40 bytes, versión 5**, CRC32) con SoC/V/A de batería, canal auxiliar del shunt (batería motor), frigo (temperatura + ventilador), aguas del NE185, `epoch_local` (el reloj, que el satélite no tiene) y `gps_estado`. Protocolo compartido en `main/net/mini_proto.h`, **byte a byte idéntico** en los dos firmwares. Es "plan B" porque `esp_hosted` no exporta ESP-NOW.
+- Broadcast **UDP** (1 Hz) desde el AP del 7" (`192.168.4.255:4242`). Payload compacto (**40 bytes, versión 6 —acepta la 5—**, CRC32) con SoC/V/A de batería, canal auxiliar del shunt (batería motor), frigo (temperatura + ventilador), aguas del NE185, `epoch_local` (el reloj, que el satélite no tiene) y `gps_estado`. Protocolo compartido en `main/net/mini_proto.h`, **byte a byte idéntico** en los dos firmwares. Es "plan B" porque `esp_hosted` no exporta ESP-NOW.
 - **Solo se manda lo FRESCO** (`bat_fresh`, `dcdc_fresh`, `cd.fresh`), no lo que hubo alguna vez: si el SmartShunt deja de hablar, a los 30 s se manda el centinela de "no hay dato" y el satélite lo enseña apagado. Mandar el último valor conocido sería un dato viejo con pinta de actual, que es peor que no tener dato.
 - **La vuelta va por HTTP**, no por UDP: el satélite le manda a la P4 los apuntes del cuaderno con `POST /api/viaje` (ver abajo). Por TCP se sabe con certeza que han llegado.
 
@@ -216,7 +216,7 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
 
 ### Compilación
 
-Requisitos: **ESP-IDF v5.5.5 exactamente**, target esp32p4 (es la que usan el CI, `release.sh` y los `.bin` publicados).
+Requisitos: **ESP-IDF v5.5.6 exactamente**, target esp32p4 (es la que usan el CI, `release.sh` y los `.bin` publicados; el número que manda es `IDF_VERSION.txt`).
 
 ```bash
 git clone https://github.com/Ehuntabi/p4
@@ -308,14 +308,14 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 - **Display** (cyan): combined **Brightness + Screensaver** card; single-line **Night mode** card (switch + start/end + night brightness, auto-applied within the time window by RTC); **Splash screen** (camper logo or none).
 - **SD card** (blue): screenshot carousel and SD image viewer.
 - **Sound & alerts** (red): volume, mute switch, SoC and freezer temperature thresholds.
-- **Motorhome** (pink): groups everything vehicle-specific — **Fridge options** (DS18B20 sensors, PWM fan based on T_Fins with a 10 %/s ramp, thresholds and solar-surplus usage), **Victron Keys** (MAC + AES key per device, up to 8), **Away mode**, **Bombonas** (gas-bottle *change* button, how long each one lasts and its change/purchase history), **Repostajes** (history with date, km, price per litre, litres and total), **Fridge gas** (burner consumption estimate, see below) and **Auto switch-on** of the interior light + pump at wake.
+- **Motorhome** (pink): groups everything vehicle-specific — **Fridge options** (DS18B20 sensors, PWM fan based on T_Fins with a 10 %/s ramp, thresholds and solar-surplus usage), **Victron Keys** (MAC + AES key per device, up to 8), **Away mode**, **Bombonas** (gas-bottle *change* button, how long each one lasts and its change/purchase history), **Repostajes** (history with date, km, price per litre, litres and total) and **Auto switch-on** of the interior light + pump at wake. **Fridge gas** has no page of its own: it is shown in the **Temperaturas** header, in `/api/state` (`gas`) and on the portal card (see below).
 - **About** (gray): uptime, free RAM, AP IP, chip, IDF version, **Configuration backup** (export/import to `/sdcard/config_backup.json`), **Last reset** + WDT/panic reset counter, Reboot button.
 
 #### Bottom bar
 - Clock + date (RTC), interactive icons:
   - 🔵 BLE — grey if no data for 5 s.
   - 🔊 / 🔇 Volume — tap to mute/unmute.
-  - 📶 Wi-Fi — tap to toggle the AP live. Green: web portal reachable. Blue: web not answering (it re-arms itself). Grey: Wi-Fi disabled.
+  - 📶 Wi-Fi — tap to toggle the AP live. **Grey**: Wi-Fi off. **Orange**: radio on, portal stopped. **Blue**: someone is inside the portal (20 s since the last request). **Green**: portal up and nobody inside. The number of devices associated to the AP is shown next to it, if any.
   - 📡 **GPS** — grey: the module sends nothing; orange: frames arriving but **no fix**; green: position. Tap = Settings → GPS.
   - 💾 **SD** — green: card mounted and writing; orange/red triangle: not mounted or repeated write failures (details in Settings → SD card).
   - ⚙ / 🏠 — navigate between Live and Settings.
@@ -343,7 +343,7 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 
 #### Cabin satellite display (UDP + HTTP)
 - The satellite is the **5" cabin display** (`~/joint/cabina5`). The 3.5" (`~/joint/35cabina`) was retired on 2026-11-09.
-- **UDP** broadcast (1 Hz) from the 7" AP (`192.168.4.255:4242`). Compact payload (**40 bytes, version 5**, CRC32) with battery SoC/V/A, shunt aux channel (starter battery), fridge (temperature + fan), NE185 water levels, `epoch_local` (the clock the satellite doesn't have) and `gps_estado`. Shared protocol in `main/net/mini_proto.h`, **byte-for-byte identical** in both firmwares. It's "plan B" because `esp_hosted` doesn't export ESP-NOW.
+- **UDP** broadcast (1 Hz) from the 7" AP (`192.168.4.255:4242`). Compact payload (**40 bytes, version 6 —accepts 5—**, CRC32) with battery SoC/V/A, shunt aux channel (starter battery), fridge (temperature + fan), NE185 water levels, `epoch_local` (the clock the satellite doesn't have) and `gps_estado`. Shared protocol in `main/net/mini_proto.h`, **byte-for-byte identical** in both firmwares. It's "plan B" because `esp_hosted` doesn't export ESP-NOW.
 - **Only FRESH data is sent** (`bat_fresh`, `dcdc_fresh`, `cd.fresh`), never "we had it once": if the SmartShunt goes quiet, after 30 s the no-data sentinel is sent and the satellite greys it out. Sending the last known value would be stale data wearing a current-data face, which is worse than no data at all.
 - **The return path is HTTP**, not UDP: the satellite posts trip notes to the P4 with `POST /api/viaje` (see below). Over TCP you know for certain they arrived.
 - **The vehicle's odometer, on departure and on arrival** (2026-10-16): the cabin asks for both when starting and closing the trip (optional `km_cuadro` field in `inicio` and `fin`; 0 = not recorded) and the summary prints both readings and their difference against the GPS distance. That is the number that says what the trip really did: if the GPS measured less, a stretch was lost (a tunnel, an underground car park), and if the arrival reading is lower than the departure one the summary says so instead of subtracting. Both live in the trip's NVS and are cleared with its totals.
@@ -407,7 +407,7 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 
 ### Build
 
-Requirements: **ESP-IDF v5.5.5 exactly**, target esp32p4 (the one used by CI, `release.sh` and the published `.bin`s).
+Requirements: **ESP-IDF v5.5.6 exactly**, target esp32p4 (the one used by CI, `release.sh` and the published `.bin`s; the number that rules is `IDF_VERSION.txt`).
 
 ```bash
 git clone https://github.com/Ehuntabi/p4
