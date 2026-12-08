@@ -17,7 +17,17 @@
 # del reset. main/log_capture/log_capture.c lo exporta a /sdcard/crash_*.txt en el
 # siguiente arranque (motivo, tarea, PC, registros RISC-V) y lo borra de la particion.
 #
-# Ocupado: 9.06 MB de 16. Quedan ~6.94 MB libres.
+# 64 KB NO CABIA UN VOLCADO COMPLETO (A1-N2 de la auditoria del 07-dic-2026): con
+# el volcado por tareas (CONFIG_ESP_COREDUMP_CAPTURE_DRAM sin poner, 64 tareas como
+# maximo y 1792 B de pila por tarea) un vuelo con muchas tareas se truncaba y se
+# perdia justo lo que hacia falta. Ahora 256 KB: caben 64 tareas x (1792 B de pila
+# + TCB) = ~120 KB mas las cabeceras ELF, con margen. Es la ULTIMA particion, asi
+# que crece hacia el final y NO mueve nada de lo anterior: nvs, otadata, las dos
+# ota y spiffs se quedan donde estaban y una actualizacion por Wi-Fi sigue igual.
+# OJO: el cambio de tabla SI pide una grabacion por CABLE (el OTA no toca la tabla),
+# pero solo la tabla y el firmware: la NVS no se toca.
+#
+# Ocupado: 9.25 MB de 16. Quedan ~6.75 MB libres.
 #
 # Name,     Type, SubType,  Offset,    Size,      Flags
 nvs,        data, nvs,      0x9000,    0x4000,
@@ -25,4 +35,4 @@ otadata,    data, ota,      0xd000,    0x2000,
 ota_0,      app,  ota_0,    0x10000,   0x400000,
 ota_1,      app,  ota_1,    0x410000,  0x400000,
 spiffs,     data, spiffs,   0x810000,  0x0F0000,
-coredump,   data, coredump, 0x900000,  0x10000,
+coredump,   data, coredump, 0x900000,  0x40000,
