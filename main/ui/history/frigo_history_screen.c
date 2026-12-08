@@ -596,6 +596,7 @@ static void frigo_append_ring_tail(frigo_log_entry_t *buf, int *n, int max)
         o->fan_pct  = e->fan_percent;
         o->excedente_solar = e->excedente_solar ? 1 : 0;
         o->min_solar_hoy   = (int)e->min_solar_hoy;
+        o->gas_hoy_g       = e->gas_hoy_g;
         (*n)++;
     }
 }

@@ -295,6 +295,8 @@ int log_browser_load_frigo(const char *path,
         /* -1 = el fichero es de antes de que existiera la columna: la pantalla lo
          * enseña como "--" en vez de un 0 que pareceria "no hubo sol". */
         e->min_solar_hoy   = (nf >= 7 && fields[6][0]) ? atoi(fields[6]) : -1;
+        /* -1 = el fichero es de antes de la columna del gas. */
+        e->gas_hoy_g       = (nf >= 8 && fields[7][0]) ? strtof(fields[7], NULL) : -1.0f;
         n++;
     }
     lb_cerrar(&r);

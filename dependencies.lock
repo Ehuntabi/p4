@@ -307,6 +307,6 @@ direct_dependencies:
 - espressif/onewire_bus
 - idf
 - lvgl/lvgl
-manifest_hash: eeef37fe46cbaa969a149df7f3c9e4696643801aed52348c10b79eccb1747cfa
+manifest_hash: 57443f10592fda946ac76186cb10ee89bcd9f7c83100850e95e37c181d94edf5
 target: esp32p4
 version: 2.0.0

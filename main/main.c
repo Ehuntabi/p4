@@ -420,7 +420,12 @@ static void frigo_update_cb(const frigo_state_t *state)
          * datalogger_log() sin mirar el retorno, asi que un timeout del mutex
          * tiraba la muestra de esos 5 minutos sin reintento: un ESP_LOGW y un
          * agujero en el historico. Si falla, se reintenta en 30 s. */
-        if (datalogger_log(state) == ESP_OK) {
+        /* El gas del dia va en la misma fila: asi el consumo diario queda en
+         * el CSV de la tarjeta y no solo en los 30 dias de la NVS. -1 si aun
+         * no hay dato (reloj sin hora al arrancar). */
+        gas_frigo_resumen_t gr;
+        gas_frigo_resumen(&gr);
+        if (datalogger_log(state, gr.hay_hoy ? gr.hoy_g : -1.0f) == ESP_OK) {
             s_last_log = now;
         } else {
             s_last_log = now - LOG_INTERVAL_MS + 30000;

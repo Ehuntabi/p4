@@ -409,6 +409,20 @@ bool datalogger_flush(void)
  * actual, se reescribe el fichero con la cabecera nueva y las filas viejas con
  * un campo vacio al final (que los lectores ya interpretan como "sin dato").
  * Se llama con el cerrojo de la SD ya tomado y el fichero abierto aparte. */
+/* Copia una linea del CSV viejo anadiendo al final los campos vacios que le
+ * falten para cuadrar con la cabecera nueva (p.ej. las filas de 7 columnas al
+ * pasar a 8). Se llama con el fichero de salida abierto. */
+static void csv_fila_pad(FILE *o, char *linea, int hdr_campos)
+{
+    size_t n = strlen(linea);
+    while (n > 0 && (linea[n-1] == '\n' || linea[n-1] == '\r')) linea[--n] = 0;
+    int campos = 1;
+    for (const char *p = linea; *p; ++p) if (*p == ',') campos++;
+    fputs(linea, o);
+    for (int k = campos; k < hdr_campos; ++k) fputc(',', o);
+    fputc('\n', o);
+}
+
 static void arreglar_cabecera_si_hace_falta(const char *path)
 {
     FILE *f = fopen(path, "r");
@@ -423,13 +437,13 @@ static void arreglar_cabecera_si_hace_falta(const char *path)
     if (!o) { fclose(f); return; }
 
     fputs(DATALOGGER_CSV_HEADER, o);
-    int campos = 1;                       /* comas + 1 */
-    for (const char *p = linea; *p; ++p) if (*p == ',') campos++;
-    size_t n = strlen(linea);
-    while (n > 0 && (linea[n-1] == '\n' || linea[n-1] == '\r')) linea[--n] = 0;
-    if (campos >= 7) fprintf(o, "%s\n", linea);
-    else             fprintf(o, "%s,\n", linea);   /* el campo que le falta, vacio */
-    while (fgets(linea, sizeof(linea), f)) fputs(linea, o);
+    int hdr_campos = 1;                   /* comas de la cabecera nueva + 1 */
+    for (const char *p = DATALOGGER_CSV_HEADER; *p; ++p) if (*p == ',') hdr_campos++;
+    /* La primera linea de estos ficheros es SIEMPRE la cabecera, aunque sea la
+     * vieja: se tira. Antes se volcaba "arreglada" como si fuera una fila de
+     * datos, y quedaba una fila basura con los nombres de columna. */
+    if (strncmp(linea, "timestamp,", 10) != 0) csv_fila_pad(o, linea, hdr_campos);
+    while (fgets(linea, sizeof(linea), f)) csv_fila_pad(o, linea, hdr_campos);
 
     fclose(o);
     fclose(f);
@@ -555,7 +569,8 @@ static bool flush_pending_to_sd_impl(void)
         format_temp(te, sizeof te, e->T_Exterior);
         int r = fprintf(f, DATALOGGER_CSV_ROW,
                         e->timestamp, ta, tc, te, e->fan_percent,
-                        e->excedente_solar ? 1 : 0, (unsigned)e->min_solar_hoy);
+                        e->excedente_solar ? 1 : 0, (unsigned)e->min_solar_hoy,
+                        (double)e->gas_hoy_g);
         if (r < 0 || ferror(f)) { io_error = true; break; }
         written++;
     }
@@ -777,7 +792,7 @@ esp_err_t datalogger_init(void)
     return ESP_OK;
 }
 
-esp_err_t datalogger_log(const frigo_state_t *frigo)
+esp_err_t datalogger_log(const frigo_state_t *frigo, float gas_hoy_g)
 {
     if (!s_mutex) return ESP_ERR_INVALID_STATE;
     datalogger_entry_t entry;
@@ -786,6 +801,7 @@ esp_err_t datalogger_log(const frigo_state_t *frigo)
     entry.T_Congelador = frigo->T_Congelador;
     entry.T_Exterior   = frigo->T_Exterior;
     entry.fan_percent  = frigo->fan_percent;
+    entry.gas_hoy_g    = gas_hoy_g;
     entry.excedente_solar = frigo_solar_get_active();
     /* Acotado antes del cast: con el RTC sin hora el acumulado no se reinicia
      * nunca y a los 45 dias daria la vuelta (65535 min). */
@@ -815,10 +831,10 @@ esp_err_t datalogger_log(const frigo_state_t *frigo)
     }
     xSemaphoreGive(s_mutex);
 
-    ESP_LOGI(TAG, "Log[%d]: %s | %.1f | %.1f | %.1f | fan=%d%%",
+    ESP_LOGI(TAG, "Log[%d]: %s | %.1f | %.1f | %.1f | fan=%d%% | gas=%.0f g",
              s_count, entry.timestamp,
              entry.T_Aletas, entry.T_Congelador,
-             entry.T_Exterior, entry.fan_percent);
+             entry.T_Exterior, entry.fan_percent, (double)entry.gas_hoy_g);
     return ESP_OK;
 }
 
@@ -873,7 +889,8 @@ char *datalogger_get_csv(void)
             format_temp(te, sizeof te, e.T_Exterior);
             pos += snprintf(csv + pos, size - pos, DATALOGGER_CSV_ROW,
                             e.timestamp, ta, tc, te, e.fan_percent,
-                            e.excedente_solar ? 1 : 0, (unsigned)e.min_solar_hoy);
+                            e.excedente_solar ? 1 : 0, (unsigned)e.min_solar_hoy,
+                            (double)e.gas_hoy_g);
         }
         xSemaphoreGive(s_mutex);
     }

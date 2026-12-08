@@ -19,10 +19,17 @@
  * cambia ninguna.
  *
  * La columna nueva va SIEMPRE al final: los lectores que van por indice
- * (log_browser exige nf >= 5 y usa fields[0..5]) siguen funcionando igual. */
+ * (log_browser exige nf >= 5 y usa fields[0..5]) siguen funcionando igual.
+ *
+ * gas_hoy_g (08-dic-2026): gramos de gas estimados en el dia hasta esta
+ * muestra, con el MISMO acumulador que enseña la pantalla de Temperaturas
+ * (gas_frigo_resumen). Se repite en cada fila a proposito: el total del dia es
+ * la ULTIMA fila, y asi el CSV de la tarjeta guarda el consumo diario mas alla
+ * de los 30 dias de historico de la NVS. -1 = sin dato (reloj sin hora, o la
+ * P4 acaba de arrancar). */
 #define DATALOGGER_CSV_HEADER \
-    "timestamp,T_Aletas,T_Congelador,T_Exterior,fan_pct,excedente_solar,min_solar_hoy\n"
-#define DATALOGGER_CSV_ROW "%s,%s,%s,%s,%d,%d,%u\n"
+    "timestamp,T_Aletas,T_Congelador,T_Exterior,fan_pct,excedente_solar,min_solar_hoy,gas_hoy_g\n"
+#define DATALOGGER_CSV_ROW "%s,%s,%s,%s,%d,%d,%u,%.1f\n"
 
 typedef struct {
     char timestamp[24];
@@ -32,6 +39,7 @@ typedef struct {
     uint8_t fan_percent;
     bool    excedente_solar;   /* 1 = frigo alimentado por excedente solar en esa muestra */
     uint16_t min_solar_hoy;    /* minutos acumulados hoy alimentado por solar (hasta esta muestra) */
+    float   gas_hoy_g;         /* gramos de gas estimados hoy hasta esta muestra; -1 = sin dato */
 } datalogger_entry_t;
 
 esp_err_t datalogger_init(void);
@@ -43,7 +51,9 @@ uint32_t datalogger_volcados(void);
 uint32_t datalogger_volcado_fallos(void);
 int64_t  datalogger_ultimo_volcado_us(void);
 int64_t  datalogger_max_volcado_us(void);
-esp_err_t datalogger_log(const frigo_state_t *frigo);
+/* 'gas_hoy_g' = gramos de gas estimados hoy (gas_frigo_resumen); -1 si aun no
+ * hay dato. Se guarda en la fila para que el consumo diario quede en la SD. */
+esp_err_t datalogger_log(const frigo_state_t *frigo, float gas_hoy_g);
 int datalogger_get_count(void);
 const datalogger_entry_t *datalogger_get_entry(int index);
 char *datalogger_get_csv(void);

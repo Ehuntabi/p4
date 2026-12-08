@@ -28,6 +28,8 @@ typedef struct {
     int   excedente_solar;   /* 0/1; 0 si el CSV no tiene la columna (formato viejo) */
     int   min_solar_hoy;     /* minutos acumulados del dia con el frigo a 12V por
                               * excedente solar; -1 si el CSV no trae la columna */
+    float gas_hoy_g;         /* gramos de gas estimados hoy hasta esa muestra;
+                              * -1 si el CSV no trae la columna (formato viejo) */
 } frigo_log_entry_t;
 
 int  log_browser_load_frigo(const char *path,
