@@ -305,6 +305,18 @@ static void procesar(char *linea)
             v = atof(c[7]) * 1.852;
             if (v < 0.0 || v >= 400.0) v = 0.0;   /* cordura: 400 km/h no es esto */
         }
+        /* Campo 8 = RUMBO SOBRE EL SUELO, en grados verdaderos (el NMEA lo
+         * llama "track made good"). Misma regla que la velocidad: solo con 'A'.
+         * Y no basta con que el campo exista: tiene que ser un rumbo con
+         * sentido (0 <= x < 360). Un campo vacio daria 0, que es "norte" y es
+         * un rumbo perfectamente valido, asi que el bool es lo que distingue
+         * "norte" de "no hay rumbo". */
+        bool curso_ok = false;
+        double cog = 0.0;
+        if (c[2] && *c[2] == 'A' && n >= 9 && c[8] && *c[8]) {
+            cog = atof(c[8]);
+            curso_ok = (cog >= 0.0 && cog < 360.0);
+        }
         /* LA POSICION VIENE TAMBIEN AQUI (22-nov-2026). Es el mismo dato que el
          * GGA, y tener dos fuentes es justo lo que evita el fallo que dejo el
          * viaje sin km: si por lo que sea dejan de llegar GGA y siguen las RMC,
@@ -312,7 +324,9 @@ static void procesar(char *linea)
         bool con_pos = (c[2] && *c[2] == 'A' && n >= 8 &&
                         c[3] && *c[3] && c[5] && *c[5]);
         xSemaphoreTake(s_mtx, portMAX_DELAY);
-        s_d.vel_kmh = (float)v;
+        s_d.vel_kmh      = (float)v;
+        s_d.curso_valido = curso_ok;
+        s_d.curso_deg    = curso_ok ? (float)cog : 0.0f;
         if (con_pos) {
             s_d.lat = a_grados(c[3], c[4]);
             s_d.lon = a_grados(c[5], c[6]);
@@ -509,6 +523,11 @@ void gps_sim_inject(bool hay_fix, uint8_t satelites, double lat, double lon,
     s_d.snr_mejor   = snr_mejor;
     s_d.snr_medio   = snr_medio;
     s_d.snr_cuantos = satelites;
+    /* El simulador no inventa rumbo: sin RMC de verdad no hay COG que dar, y
+     * darlo por bueno haria que la cabina corrigiera su brujula contra un
+     * numero de mentira. Se deja explicitamente a "sin rumbo". */
+    s_d.curso_valido = false;
+    s_d.curso_deg    = 0.0f;
     s_ultimo_us     = esp_timer_get_time();   /* evita que la caducidad lo borre */
     xSemaphoreGive(s_mtx);
 }

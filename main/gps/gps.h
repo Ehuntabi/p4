@@ -54,6 +54,21 @@ typedef struct {
      * La usa el ordenador de viaje para sumar el tiempo CONDUCIENDO (ver
      * trip_computer_on_gps). No se enseña en ninguna pantalla. */
     float    vel_kmh;
+
+    /* RUMBO SOBRE EL SUELO (COG, "track made good" del campo 8 del RMC), en
+     * grados VERDADEROS (0..360).
+     *
+     * Lo necesita la brujula de la cabina de 5": su brujula magnetica lleva un
+     * offset fijo respecto al norte verdadero -- el hierro de la autocaravana -
+     * y con el COG del GPS, que ya es verdadero, puede medirlo en marcha y
+     * corregirlo (viaja en el mensaje mini_nav, ver net/mini_proto.h).
+     *
+     * SOLO VALE SI curso_valido: sin 'A' en el RMC (o con el campo 8 vacio) el
+     * modulo puede repetir el ultimo rumbo bueno, y creerselo seria enseñar un
+     * norte que no es. Por eso va el bool al lado y no un centinela: 0 grados
+     * ES un rumbo legitimo (norte). Sin dato, curso_deg queda a 0. */
+    bool     curso_valido;
+    float    curso_deg;        /* grados verdaderos, 0 <= x < 360 */
 } gps_data_t;
 
 /* Arranca el UART y la tarea de lectura. Una vez, al iniciar. */

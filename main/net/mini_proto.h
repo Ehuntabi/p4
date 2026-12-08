@@ -327,6 +327,29 @@ _Static_assert(offsetof(mini_msg_t, viaje_km_lo)  == 19, "mini_proto: viaje_km_l
 _Static_assert(offsetof(mini_msg_t, viaje_min_hi) == 33, "mini_proto: viaje_min_hi en 33 (era _pad3)");
 _Static_assert(offsetof(mini_msg_t, viaje_min_lo) == 35, "mini_proto: viaje_min_lo en 35 (era _pad4)");
 
+/* ── Navegacion GPS P4 -> cabina (v1, 07-dic-2026) ───────────────────────
+ * Mensaje aparte del mini_msg (puerto 4244) para no cambiar el tamano del
+ * protocolo de telemetria. Una cabina antigua que no escuche este puerto
+ * sigue funcionando igual. */
+#define MINI_NAV_MAGIC     0x4E   /* 'N' */
+#define MINI_NAV_VERSION   1
+#define MINI_NAV_UDP_PORT  4244
+struct __attribute__((packed)) mini_nav {
+    uint8_t  magic;
+    uint8_t  version;
+    uint8_t  has;          /* 1 = fix + rumbo validos */
+    uint8_t  _pad;
+    int32_t  lat_e7;       /* grados * 1e7 */
+    int32_t  lon_e7;
+    uint16_t curso_centi;  /* 0..35999, rumbo verdadero */
+    uint16_t vel_centi;    /* km/h * 100, 0..65535 */
+    uint32_t epoch_local;  /* hora local de la P4; 0 = sin hora */
+    uint32_t crc32;        /* CRC32 de [0..crc32) */
+};
+typedef struct mini_nav mini_nav_t;
+_Static_assert(sizeof(mini_nav_t) == 24, "mini_nav_t: 24 bytes");
+_Static_assert(offsetof(mini_nav_t, crc32) == 20, "mini_nav: crc32 en 20");
+
 #ifdef __cplusplus
 }
 #endif

@@ -27,11 +27,16 @@
 #include <string.h>
 #include <errno.h>
 #include <time.h>
+#include <math.h>       /* llround/lroundf/fminf: ver build_nav() */
 
 static const char *TAG = "udp_tx";
 
 static uint32_t s_sent_ok = 0;
 static uint32_t s_sent_err = 0;
+/* Navegacion (puerto aparte). Se cuentan por separado a proposito: que falle
+ * el nav no puede ensuciar la cuenta de la telemetria, que es la que manda. */
+static uint32_t s_nav_ok = 0;
+static uint32_t s_nav_err = 0;
 
 /* Días transcurridos desde 1970-01-01 para una fecha civil (algoritmo
  * days_from_civil de Howard Hinnant). Exacto para cualquier fecha del
@@ -259,6 +264,60 @@ static void build_msg(mini_msg_t *out)
                                sizeof(*out) - sizeof(uint32_t));
 }
 
+/* ── Navegacion para la brujula de la cabina (07-dic-2026) ─────────────────
+ *
+ * Va en un mensaje APARTE del mini_msg (ver mini_proto.h): metido en aquel,
+ * habria cambiado su tamano y habria obligado a subir la version, o sea, a
+ * regrabar las dos placas a la vez. Asi, una cabina antigua ni lo escucha y
+ * sigue funcionando igual.
+ *
+ * PARA QUE: la brujula magnetica de la cabina lleva un offset fijo respecto al
+ * norte verdadero (el hierro de la autocaravana). El COG del GPS ya es
+ * verdadero, asi que en marcha la cabina puede compararlo con su lectura y
+ * corregir el offset. Parada no sirve -- el rumbo de un vehiculo quieto es
+ * ruido -- y por eso viajan tambien la velocidad y el flag 'has'.
+ *
+ * has = 0 deja lat/lon/curso/vel a cero. El epoch_local se manda igual, porque
+ * no es parte del "fix": 0 significa que la P4 todavia no tiene hora. */
+static void build_nav(mini_nav_t *out, uint32_t epoch_local)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic       = MINI_NAV_MAGIC;
+    out->version     = MINI_NAV_VERSION;
+    out->epoch_local = epoch_local;   /* el mismo del mini_msg */
+
+    gps_data_t g;
+    gps_get(&g);
+    if (g.hay_fix && g.curso_valido) {
+        /* Grados * 1e7 en int32. El rango real (+-90 y +-180 grados) cabe de
+         * sobra; el tope es por si el modulo escupe una barbaridad: saturado
+         * se ve que esta mal, y dado la vuelta el signo cambiaria de sitio. */
+        double lat = g.lat * 1e7;
+        double lon = g.lon * 1e7;
+        if (lat > (double)INT32_MAX) lat = (double)INT32_MAX;
+        if (lat < (double)INT32_MIN) lat = (double)INT32_MIN;
+        if (lon > (double)INT32_MAX) lon = (double)INT32_MAX;
+        if (lon < (double)INT32_MIN) lon = (double)INT32_MIN;
+
+        out->has    = 1;
+        out->lat_e7 = (int32_t)llround(lat);
+        out->lon_e7 = (int32_t)llround(lon);
+        /* Centesimas de grado. No puede salir negativo (gps.c solo da curso
+         * con 'A' y 0 <= x < 360), pero se acota: 359,999... se redondea a
+         * 36000 y el modulo lo devuelve a 0 en vez de mandar un 36000 que no
+         * cabe en el rango que la cabina espera. */
+        out->curso_centi = (uint16_t)(lroundf(g.curso_deg * 100.0f) % 36000);
+        /* Centesimas de km/h, saturado al maximo de un uint16 (655,35 km/h:
+         * nunca se llega, pero un numero topado es mejor que uno de vuelta). */
+        out->vel_centi   = (uint16_t)fminf(65535.0f, roundf(g.vel_kmh * 100.0f));
+    }
+
+    /* El CRC va SIEMPRE, tambien con has = 0: un mensaje sin CRC bueno se tira
+     * en la cabina y entonces "sin GPS" y "paquete roto" se confunden. */
+    out->crc32 = esp_crc32_le(0, (const uint8_t *)out,
+                              sizeof(*out) - sizeof(out->crc32));
+}
+
 static void tx_task(void *arg)
 {
     (void)arg;
@@ -294,8 +353,17 @@ static void tx_task(void *arg)
     dest.sin_port        = htons(MINI_PROTO_UDP_PORT);
     dest.sin_addr.s_addr = inet_addr("192.168.4.255");
 
-    ESP_LOGI(TAG, "Publisher UDP listo -> 192.168.4.255:%d sizeof(mini_msg_t)=%u",
-             MINI_PROTO_UDP_PORT, (unsigned)sizeof(mini_msg_t));
+    /* Mismo broadcast, OTRO puerto: la navegacion va aparte para no cambiar el
+     * tamano del mini_msg (ver mini_proto.h). El socket es el mismo. */
+    struct sockaddr_in dest_nav = {0};
+    dest_nav.sin_family      = AF_INET;
+    dest_nav.sin_port        = htons(MINI_NAV_UDP_PORT);
+    dest_nav.sin_addr.s_addr = inet_addr("192.168.4.255");
+
+    ESP_LOGI(TAG, "Publisher UDP listo -> 192.168.4.255:%d sizeof(mini_msg_t)=%u, "
+                  "navegacion en :%d sizeof(mini_nav_t)=%u",
+             MINI_PROTO_UDP_PORT, (unsigned)sizeof(mini_msg_t),
+             MINI_NAV_UDP_PORT, (unsigned)sizeof(mini_nav_t));
 
     /* Espera unos segundos a que el AP esté del todo levantado. */
     vTaskDelay(pdMS_TO_TICKS(3000));
@@ -387,6 +455,29 @@ static void tx_task(void *arg)
             }
         }
         if (n == (int)sizeof(msg)) fallos_seguidos = 0;
+
+        /* ── Navegacion para la brujula de la cabina (07-dic-2026) ────────────
+         * Otro mensaje, otro puerto, el MISMO socket (ver build_nav()).
+         *
+         * SI ESTE ENVIO FALLA NO SE TOCA EL SOCKET: recrear el socket por un
+         * extra cortaria tambien la telemetria, que es la que manda, y el
+         * principal ya tiene su propio manejo de errores de ruta justo arriba.
+         * Aqui solo se cuenta y se loguea de vez en cuando. */
+        mini_nav_t nav;
+        build_nav(&nav, msg.epoch_local);
+        int nn = sendto(sock, &nav, sizeof(nav), 0,
+                        (struct sockaddr *)&dest_nav, sizeof(dest_nav));
+        /* errno pegado a la llamada, igual que arriba y por el mismo motivo. */
+        const int err_nav = (nn == (int)sizeof(nav)) ? 0 : errno;
+        if (nn == (int)sizeof(nav)) {
+            s_nav_ok++;
+        } else {
+            s_nav_err++;
+            if ((s_nav_err % 10) == 1) {
+                ESP_LOGW(TAG, "nav sendto err errno=%d (ok=%lu err=%lu)",
+                         err_nav, (unsigned long)s_nav_ok, (unsigned long)s_nav_err);
+            }
+        }
 
         if (s_sent_ok - last_log_ok >= 30) {
             ESP_LOGI(TAG, "TX ok=%lu err=%lu",

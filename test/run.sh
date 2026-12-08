@@ -5,6 +5,9 @@ cd "$(dirname "$0")/.."
 echo "=== test del protocolo mini_proto ==="
 gcc -std=gnu11 -Wall -Wextra -I. -o /tmp/test_mini_proto test/test_mini_proto.c
 /tmp/test_mini_proto
+echo "=== test del mensaje de navegacion P4 -> cabina (mini_nav) ==="
+gcc -std=gnu11 -Wall -Wextra -I. -o /tmp/test_nav test/test_nav.c
+/tmp/test_nav
 echo "=== test de la propiedad del viaje (dueno de las operaciones) ==="
 bash test/test_viaje_dueno.sh
 echo "=== test del TOKEN de las pantallas (forzar: dev + token) ==="
