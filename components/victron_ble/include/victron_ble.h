@@ -33,6 +33,9 @@ typedef void (*victron_data_cb_t)(const victron_data_t *data);
 // Initialize BLE scanning and decryption for Victron Smart devices
 void victron_ble_init(void);
 
+/* Arranca victron_ble_init() en su propia tarea (no bloquea app_main). */
+void victron_ble_task_arrancar(void);
+
 // Register a callback to receive decoded Victron BLE data
 void victron_ble_register_callback(victron_data_cb_t cb);
 

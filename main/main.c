@@ -898,6 +898,40 @@ static void radio_version_task(void *arg)
 
 static void init_network(void)
 {
+    /* ── ARRANCAR EL HOST DE LA RADIO AQUI, NO ANTES (09-dic-2026) ───────────
+     *
+     * Con esp_hosted 3.x el host se inicializa SOLO antes de app_main
+     * (CONFIG_ESP_HOSTED_AUTO_CALL_INIT_BEFORE_APP_MAIN). En esta placa eso es
+     * veneno: el datalogger mete el C6 en reset mientras identifica la SD
+     * ("C6 en reset durante la identificacion de la SD", sobre los 3,8 s) y el
+     * host ya lo habia enumerado, asi que la primera transferencia grande se
+     * queda con un estado SDIO viejo y da timeout:
+     *
+     *   E eh_sdio: sdio_write_streaming_iter: 0: Failed to send data
+     *   E eh_sdio: Unrecoverable host sdio state
+     *   W eh_host_xport: TRANSPORT_FAILURE: forcing host reset   -> abort()
+     *
+     * Con la 2.13.1 el orden ya era este de hecho (el host arrancaba despues
+     * del baile del reset). Aqui se hace explicito: se apaga el auto-init en
+     * sdkconfig y se enciende el host justo despues de la SD y antes del AP,
+     * que es el punto que interesa. Ver documentacion/C6_FIRMWARE_ACTUALIZACION.md.
+     *
+     * Si falla, NO se aborta: se sigue y que lo diga el log. Con la radio muda
+     * la pantalla tiene que seguir arrancando (misma regla que victron_ble). */
+    esp_err_t herr = esp_hosted_init();
+    if (herr != ESP_OK) {
+        ESP_LOGE(TAG, "esp_hosted_init fallo: %s (0x%x) -- la radio no responde",
+                 esp_err_to_name(herr), herr);
+    } else {
+        herr = esp_hosted_connect_to_slave();
+        if (herr != ESP_OK) {
+            ESP_LOGE(TAG, "esp_hosted_connect_to_slave fallo: %s (0x%x)",
+                     esp_err_to_name(herr), herr);
+        } else {
+            ESP_LOGI(TAG, "host de la radio (esp_hosted) arrancado tras la SD");
+        }
+    }
+
     /* --- WiFi + config server --- */
     /* SE RESPETA EL ESP_FAIL DE wifi_ap_init (A7-04, auditoria del 29-nov-2026):
      * el fail-closed corta el AP cuando sale ABIERTO (o no se puede comprobar)
@@ -1005,7 +1039,14 @@ static void init_audio_ble(void)
     perf_start();
 
     victron_ble_register_callback(ui_on_panel_data);
-    victron_ble_init();
+
+    /* EL ARRANQUE DEL BLE VA EN SU PROPIA TAREA (09-dic-2026). victron_ble_init()
+     * habla con la radio por RPC para encender el controlador BT del C6, y ese
+     * RPC puede tardar o quedarse en el timeout de 5 s. En la tarea main eso
+     * revienta el watchdog (paso en el banco: "task_wdt: - main (CPU 0)" con el
+     * host 3.x y la radio 2.x, que no entiende el mensaje). En su tarea, un fallo
+     * de la radio se queda en un aviso y la pantalla sigue arrancando. */
+    victron_ble_task_arrancar();
 
     /* Modo simulacion: inyecta datos ficticios para previsualizar Overview.
      * DESACTIVADO en produccion (doble seguro, como el tour): descomentar la

@@ -198,6 +198,11 @@ void victron_ble_init(void)
     if (bt_err != ESP_OK) {
         ESP_LOGW(TAG, "esp_hosted_bt_host_stack_setup fallo: %s (0x%x) -- "
                       "mira si el C6 necesita actualizarse", esp_err_to_name(bt_err), bt_err);
+        /* SIN TRANSPORTE NO SE ARRANCA NIMBLE (09-dic-2026): antes se seguia y
+         * nimble_port_init se quedaba con el HCI sin atar. Con el C6 a medias
+         * (host 3.x + radio 2.x) el RPC de arriba ni contesta y lo unico que se
+         * gana siguiendo es ruido; mejor dejar el BLE apagado y decirlo. */
+        return;
     }
 
     ESP_LOGI(TAG, "Initializing NimBLE stack");
@@ -1051,4 +1056,25 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
     }
 
     return 0;
+}
+
+/* Arranca el BLE en su propia tarea (09-dic-2026).
+ *
+ * victron_ble_init() habla con la radio por RPC (encender el controlador BT del
+ * C6) y ese RPC puede tardar segundos o quedarse en el timeout de 5 s. Llamado
+ * desde app_main eso revienta el watchdog: paso en el banco con el host 3.x y
+ * una radio 2.x, que no entiende el mensaje. En su tarea, un fallo de la radio
+ * es un aviso y la pantalla arranca igual. */
+static void victron_ble_task(void *arg)
+{
+    (void)arg;
+    victron_ble_init();
+    vTaskDelete(NULL);
+}
+
+void victron_ble_task_arrancar(void)
+{
+    if (xTaskCreate(victron_ble_task, "victron_ble", 8192, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no he podido crear la tarea del BLE: se queda sin Victron");
+    }
 }
