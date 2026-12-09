@@ -17,10 +17,11 @@
 #include "host/ble_hs.h"
 #include "aes/esp_aes.h"
 
-/* esp_hosted >= 2.5.2: el controlador Bluetooth del C6 arranca APAGADO y hay
- * que encenderlo desde el P4 (host) antes de nimble_port_init(). Con la 0.0.27
- * que llevabamos no hacia falta. Ver docs/migration_guide.md de esp_hosted. */
+/* El Bluetooth del C6 lo enciende el P4 (host) antes de nimble_port_init(): en
+ * esp_hosted 3.x eso es esp_hosted_bt_host_stack_setup(), que ademas ata el HCI
+ * a NimBLE. Ver docs/migration.md de esp-hosted (3.0.0). */
 #include "esp_hosted.h"
+#include "esp_hosted_bt_host_stack.h"
 
 static const char *TAG = "victron_ble";
 
@@ -181,21 +182,22 @@ void victron_ble_init(void)
         memcpy(legacy_aes_key, default_key, sizeof(legacy_aes_key));
     }
 
-    /* El controlador BT vive en el C6: hay que encenderlo desde aqui antes de
-     * arrancar NimBLE (en esp_hosted >= 2.5.2 no viene encendido). Si falla, se
-     * sigue igualmente: el propio nimble_port_init dira si no hay transporte, y
-     * asi un fallo de la radio no impide que la pantalla arranque. OJO: con el
-     * C6 sin actualizar estas dos devuelven ESP_FAIL y el BLE no arranca (el
-     * host y el esclavo van emparejados; ver C6_FIRMWARE_ACTUALIZACION.md). */
-    esp_err_t bt_err = esp_hosted_bt_controller_init();
+    /* El controlador BT vive en el C6 y el HCI hay que engancharlo desde aqui
+     * antes de arrancar NimBLE. En esp_hosted 2.x eran dos llamadas
+     * (bt_controller_init + _enable) porque el nucleo llevaba dentro el pegamento
+     * VHCI; la 3.x lo saca a un adaptador aparte y lo hace todo una sola:
+     * esp_hosted_bt_host_stack_setup() enciende el controlador del C6 Y ata el
+     * HCI a la pila que diga CONFIG_BT_NIMBLE_ENABLED (ver docs/migration.md de
+     * esp-hosted, seccion 3.0.0). Si falla, se sigue igualmente: el propio
+     * nimble_port_init dira si no hay transporte, y asi un fallo de la radio no
+     * impide que la pantalla arranque. OJO: con un C6 viejo esto devuelve
+     * ESP_FAIL y el BLE no arranca (host y esclavo van emparejados; ver
+     * C6_FIRMWARE_ACTUALIZACION.md). */
+    esp_hosted_bt_host_stack_cfg_t bt_cfg = ESP_HOSTED_BT_HOST_STACK_CONFIG_DEFAULT();
+    esp_err_t bt_err = esp_hosted_bt_host_stack_setup(&bt_cfg);
     if (bt_err != ESP_OK) {
-        ESP_LOGW(TAG, "esp_hosted_bt_controller_init fallo: %s (0x%x) -- "
+        ESP_LOGW(TAG, "esp_hosted_bt_host_stack_setup fallo: %s (0x%x) -- "
                       "mira si el C6 necesita actualizarse", esp_err_to_name(bt_err), bt_err);
-    }
-    bt_err = esp_hosted_bt_controller_enable();
-    if (bt_err != ESP_OK) {
-        ESP_LOGW(TAG, "esp_hosted_bt_controller_enable fallo: %s (0x%x)",
-                 esp_err_to_name(bt_err), bt_err);
     }
 
     ESP_LOGI(TAG, "Initializing NimBLE stack");
