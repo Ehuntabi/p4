@@ -85,7 +85,7 @@ compilado con el parche del JPEG, `GET /snapshot` responde **200** con un JPEG
 de 960×528 (~88 KB) y el mismo color medio que sin parche (227,38,25 frente a
 229,37,25: lo rojo es lo que tiene delante la cámara).
 
-## `esp-video-2.5.0-csi-input-fmt.patch` (componente gestionado)
+## El arreglo del CSI de esp_video (ya no es parche: viene de serie)
 
 **Qué pasaba (P4 rev v1.3, IDF 5.5.6):** el 5.5.6 refactorizó el driver
 MIPI-CSI y `esp_video` 2.5.0 pedía la **conversión de formato en el puente CSI**
@@ -98,24 +98,24 @@ E csi_video: csi_video_start(444): failed to start CSI ctlr
 E camera: stream: STREAMON falla   -> /snapshot 503
 ```
 
-Es un fallo conocido y abierto en Espressif
+Es un fallo conocido de Espressif
 ([issue #98](https://github.com/espressif/esp-video-components/issues/98)).
 
-**Qué es el parche:** en `src/device/esp_video_csi_format.c`, rama de chips
-viejos (`#if ESP_IDF_VERSION < 6.0`), se ponía como entrada del CSI el formato
-del **sensor** (`sensor_v4l2_fmt`, RAW10) y como salida el pedido (RGB565). El
-ISP ya entrega el formato pedido, así que eso pide al puente CSI una conversión
-que no hace falta. El parche usa `requested_fmt` en las dos ramas (la de IDF
-≥ 6.0 ya lo hacía): ISP→CSI en passthrough. Desactivar la macro
-`ESP_VIDEO_CSI_DEVICE_CONV_FORMAT` no bastaba: el rechazo está en el driver del
-IDF, no en el componente.
+**Cómo se arregló, y por qué ya no hay parche:** del 01-dic al 09-dic-2026 se
+llevó como parche local (`patches/esp_video/esp-video-2.5.0-csi-input-fmt.patch`):
+en `src/device/esp_video_csi_format.c`, rama de chips viejos
+(`#if ESP_IDF_VERSION < 6.0`), se ponía como entrada del CSI el formato del
+**sensor** (RAW10) en vez del que entrega el ISP. **esp_video 2.6.0 lo arregla
+de serie**: la guarda pasa a `#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6)`
+y con el IDF de este proyecto (5.5.6) el CSI va en bypass. Por eso el parche se
+retiró y `patches/esp_video/` queda vacío de `.patch`; su `LEEME.md` guarda la
+historia.
 
-**Por qué no se arregla en el repo:** el fichero está en `esp_video`, un
-componente del registro que el gestor baja a `managed_components/` (ignorado por
-git). El parche vive en `patches/esp_video/` y lo aplica
-`scripts/aplicar_parche_esp_video.sh`; si el componente sube de versión y el
-parche ya no aplica, el script **falla** y el CI se pone en rojo (mejor eso que
-publicar un firmware con `/snapshot` 503).
+**Lo que queda como guardián:** `scripts/aplicar_parche_esp_video.sh` sigue
+llamándose desde `release.sh`, `scripts/verificar_todo.sh`, `build_p4.sh` y el
+CI, y ahora **comprueba** que el componente lleva esa guarda; si alguien baja
+esp_video a una versión sin el arreglo, el script falla y no se publica (mejor
+eso que un firmware con `/snapshot` 503).
 
 **Comprobado en placa (01-dic-2026), P4 de pruebas rev v1.3, IDF 5.5.6:** antes,
 `E CSI: ... failed to configure format conversion` y `STREAMON falla`; después,
