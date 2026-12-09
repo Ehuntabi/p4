@@ -11,6 +11,7 @@
 #include "config_server_vigilancia.h"
 #include "config_server_viaje.h"
 #include "config_server_apunte.h"   /* apuntar a mano (portal, 11-dic-2026) */
+#include "data_bombonas.h"          /* /data/bombonas.csv (11-dic-2026) */
 #include "config_server_auth.h"
 #include "config_server_gastos.h"
 #include "contrato_app.h"   /* /ausente: los campos que lee la app, probados en el CI */
@@ -1247,7 +1248,8 @@ static esp_err_t arranca_pesado(void)
     cfg_heavy.recv_wait_timeout = 30;
     cfg_heavy.max_open_sockets = 4;
     cfg_heavy.lru_purge_enable = true;
-    cfg_heavy.max_uri_handlers = 31;   /* 30 registrados (11-dic-2026) */
+    cfg_heavy.max_uri_handlers = 33;   /* 31 registrados + 2 de margen (11-dic-2026:
+                                        * +bombonas.csv, +apunte manual) */
     cfg_heavy.max_resp_headers = 16;
     esp_err_t e = httpd_start(&server_heavy, &cfg_heavy);
     if (e != ESP_OK) {
@@ -1285,6 +1287,10 @@ registrar(server_heavy, &uri_data_frigo_tar);
 registrar(server_heavy, &uri_data_bat_tar);
     httpd_uri_t uri_data_solar_tar = { .uri = "/data/solar.tar", .method = HTTP_GET, .handler = handle_data_solar_tar };
 registrar(server_heavy, &uri_data_solar_tar);
+    /* Historial de bombonas en un CSV (09-dic-2026): cambios (NVS) + compras
+     * (CSV del vehiculo), ordenado por fecha. */
+    httpd_uri_t uri_data_bombonas_csv = { .uri = "/data/bombonas.csv", .method = HTTP_GET, .handler = handle_data_bombonas_csv };
+    registrar(server_heavy, &uri_data_bombonas_csv);
     httpd_uri_t uri_data_vig_tar = { .uri = "/data/vigilancia.tar", .method = HTTP_GET, .handler = handle_data_vigilancia_tar };
 registrar(server_heavy, &uri_data_vig_tar);
     httpd_uri_t uri_data_cfg_tar = { .uri = "/data/config.tar", .method = HTTP_GET, .handler = handle_data_config_tar };
