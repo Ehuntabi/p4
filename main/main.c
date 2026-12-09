@@ -63,7 +63,7 @@
 
 static const char *TAG = "VICTRON_LVGL_APP";
 #define logSection(section) ESP_LOGI(TAG, "\n\n***** %s *****\n", section)
-#define HEAP_LOG_INTERVAL_US (10ULL * 60 * 1000000)    /* 10 minutos */
+#define HEAP_LOG_INTERVAL_US (60ULL * 1000000)    /* 1 min: PRUEBA */
 #define LOG_INTERVAL_MS    (5 * 60 * 1000)             /* 5 minutos */
 #define ALARM_RISE_MINUTES  30      /* minutos subiendo para alarma */
 #define ALARM_TEMP_THRESHOLD -2.0f  /* °C — si supera esto y lleva subiendo 30min */
