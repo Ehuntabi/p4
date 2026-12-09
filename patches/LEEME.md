@@ -85,7 +85,7 @@ compilado con el parche del JPEG, `GET /snapshot` responde **200** con un JPEG
 de 960×528 (~88 KB) y el mismo color medio que sin parche (227,38,25 frente a
 229,37,25: lo rojo es lo que tiene delante la cámara).
 
-## El arreglo del CSI de esp_video (ya no es parche: viene de serie)
+## `esp-video-2.5.0-csi-input-fmt.patch` (componente gestionado, ACTIVO)
 
 **Qué pasaba (P4 rev v1.3, IDF 5.5.6):** el 5.5.6 refactorizó el driver
 MIPI-CSI y `esp_video` 2.5.0 pedía la **conversión de formato en el puente CSI**
@@ -101,21 +101,20 @@ E camera: stream: STREAMON falla   -> /snapshot 503
 Es un fallo conocido de Espressif
 ([issue #98](https://github.com/espressif/esp-video-components/issues/98)).
 
-**Cómo se arregló, y por qué ya no hay parche:** del 01-dic al 09-dic-2026 se
-llevó como parche local (`patches/esp_video/esp-video-2.5.0-csi-input-fmt.patch`):
-en `src/device/esp_video_csi_format.c`, rama de chips viejos
-(`#if ESP_IDF_VERSION < 6.0`), se ponía como entrada del CSI el formato del
-**sensor** (RAW10) en vez del que entrega el ISP. **esp_video 2.6.0 lo arregla
-de serie**: la guarda pasa a `#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6)`
-y con el IDF de este proyecto (5.5.6) el CSI va en bypass. Por eso el parche se
-retiró y `patches/esp_video/` queda vacío de `.patch`; su `LEEME.md` guarda la
-historia.
+**Qué hace el parche:** en `src/device/esp_video_csi_format.c`, las dos ramas del
+`#if` hacen lo mismo: la entrada del CSI es el formato pedido (el ISP ya lo
+entrega), o sea ISP→CSI en passthrough.
 
-**Lo que queda como guardián:** `scripts/aplicar_parche_esp_video.sh` sigue
-llamándose desde `release.sh`, `scripts/verificar_todo.sh`, `build_p4.sh` y el
-CI, y ahora **comprueba** que el componente lleva esa guarda; si alguien baja
-esp_video a una versión sin el arreglo, el script falla y no se publica (mejor
-eso que un firmware con `/snapshot` 503).
+**Por qué se retiró el 09-dic-2026 y volvió el mismo día:** se subió a esp_video
+**2.6.0**, que trae el arreglo de serie (la guarda pasa a
+`#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6)`), y el parche se quitó. En
+la P4 del banco la 2.6.0 salió mal por otra cosa: arrastra esp_cam_sensor 2.7 +
+esp_ipa 2.5 + usb_host_uvc 2.6, y con ellos la placa perdió ~11 KB de RAM
+interna/DMA de entrada y **cada `/snapshot` dejaba ~5,6 KB de DMA sin devolver**
+(DMA 16,4 KB en reposo → 10,8 KB tras una foto → agotado a la tercera o cuarta:
+la SD fallaba con `allocate_dma_buf`, el 1-wire se caía y `/snapshot` daba 503),
+además de salir la foto en **tonos rosáceos**. Se volvió a la 2.5.0 y con ella
+vuelve este parche (v5.61).
 
 **Comprobado en placa (01-dic-2026), P4 de pruebas rev v1.3, IDF 5.5.6:** antes,
 `E CSI: ... failed to configure format conversion` y `STREAMON falla`; después,

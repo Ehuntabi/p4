@@ -46,13 +46,20 @@ dependencies:
   # 2.5.0 el 21-sep-2026, junto con el salto a IDF 5.5.5: a partir de la 2.3.0 el
   # componente necesita IDF>=5.5 (llama a esp_isp_new_processor con salida RAW,
   # que el ISP del 5.4.4 rechaza).
-  # SUBIDO a 2.6.0 el 09-dic-2026 (tanda de mantenimiento). Lo que importa de
-  # este salto: TRAE EL ARREGLO DEL CSI que aqui se llevaba como parche local
-  # (issue #98: la guarda pasa de IDF<6.0 a IDF<5.5.6), asi que el parche de
-  # patches/esp_video/ se retira; el script que lo aplicaba ahora solo comprueba
-  # que el arreglo sigue en el componente. Ademas arrastra esp_cam_sensor 2.6 ->
-  # 2.7 (que solo anade subdispositivos: IR-CUT, sensor de luz, LED) y esp_ipa
-  # 2.4 -> 2.5 (DPC, luz blanca, cambios en AWB modelo 2 y en el medidor AGC),
-  # mas usb_host_uvc 2.5.2 -> 2.6. La API de init no cambia (los campos nuevos
-  # van bajo Kconfig y el proyecto solo usa .csi).
-  espressif/esp_video: '==2.6.0'
+  # SE PROBO LA 2.6.0 EL 09-DIC-2026 Y SE VUELVE A LA 2.5.0 (v5.61). La 2.6.0
+  # traia el arreglo del CSI de serie (issue #98), pero arrastra esp_cam_sensor
+  # 2.7 + esp_ipa 2.5 + usb_host_uvc 2.6 y en la P4 del banco salieron dos
+  # fallos, medidos, que no se pueden publicar:
+  #    1) ~11 KB menos de RAM interna y de DMA ya en reposo (interno 49,7 KB y
+  #       DMA 16,4 KB, contra 60,4 KB y 27,1 KB de la v5.60), y CADA /snapshot se
+  #       deja ~5,6 KB de DMA sin devolver (16,4 -> 10,8 KB tras una foto). A la
+  #       tercera o cuarta, el DMA se agota: la SD falla con
+  #       "sdmmc_cmd: allocate_dma_buf: not enough mem", el 1-wire de las sondas
+  #       se cae y /snapshot responde 503. Es el estado que se vio en el banco a
+  #       los 20 min y el que dejo el icono de SD en error.
+  #    2) La foto sale en tonos rosaceos: el AWB/CCM de la IPA 2.5 se comporta
+  #       distinto con este sensor y este JSON de ajuste.
+  # Con la 2.5.0 vuelve el parche de patches/esp_video/ (ISP->CSI en bypass) y
+  # su aplicador. Para reintentar la 2.6.0: mirar el color con la placa delante
+  # y repetir el conteo de DMA por foto antes de dar el salto.
+  espressif/esp_video: '==2.5.0'

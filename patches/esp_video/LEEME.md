@@ -1,18 +1,19 @@
 # Parches a esp_video (componente gestionado)
 
-Ahora mismo **no hay ninguno**: desde la 2.6.0 el arreglo del CSI que necesitaba
-la P4 de pruebas viene de serie en el componente (issue #98 de
-esp-video-components), y el script que los aplicaba
-(`scripts/aplicar_parche_esp_video.sh`) se queda como **comprobación**: si el
-componente pierde ese arreglo, se pone en rojo y no se publica.
+## `esp-video-2.5.0-csi-input-fmt.patch` (ACTIVO desde la v5.61, 09-dic-2026)
 
-## Lo que había (histórico, ya no se aplica)
+**Por qué está aquí otra vez:** el 09-dic-2026 se probó esp_video **2.6.0**, que
+trae este mismo arreglo de serie (issue #98), y se retiró el parche. La prueba en
+la P4 del banco salió mal por otro lado: la 2.6.0 arrastra esp_cam_sensor 2.7 +
+esp_ipa 2.5, y con ellos la placa perdió ~11 KB de RAM interna/DMA de entrada y
+**cada `/snapshot` se dejaba ~5,6 KB de DMA sin devolver** (medido: DMA 16,4 KB en
+reposo → 10,8 KB tras una foto → agotado a la tercera o cuarta, con la SD
+fallando por `allocate_dma_buf` y la foto en tonos rosáceos). Se volvió a la
+**2.5.0** y con ella vuelve este parche.
 
-`esp-video-2.5.0-csi-input-fmt.patch` (01-dic-2026 → 09-dic-2026). Con esp_video
-**2.5.0** e IDF **5.5.6**, la rama de chips viejos (`#if ESP_IDF_VERSION < 6.0.0`)
-ponía como entrada del CSI el formato del **sensor** (RAW10) en vez del que
-entrega el ISP, y el puente CSI de las P4 anteriores a la rev v3.0 no sabe hacer
-esa conversión:
+**Qué pasa sin él (P4 rev v1.3, IDF 5.5.6):** el 5.5.6 refactorizó el driver
+MIPI-CSI y esp_video 2.5.0 pide, en la rama de chips viejos, una conversión
+RAW10 → RGB565 que el driver rechaza si la revisión del chip es menor que v3.0:
 
 ```
 E CSI: esp_cam_new_csi_ctlr(207): failed to configure format conversion
@@ -20,16 +21,17 @@ E csi_video: csi_video_start(444): failed to start CSI ctlr
 E camera: stream: STREAMON falla   -> /snapshot 503
 ```
 
-El parche dejaba las dos ramas del `#if` iguales (CSI en bypass), que es lo que
-ya hacía la rama de IDF ≥ 6.0. Comprobado en placa el 01-dic-2026: `/snapshot`
-200 con JPEG de 960×528, tres fotos seguidas, sin reinicios.
+**Qué hace:** en `src/device/esp_video_csi_format.c`, las dos ramas del `#if`
+quedan iguales: la entrada del CSI es el formato pedido (el ISP ya lo entrega),
+o sea ISP→CSI en passthrough.
 
-**Por qué ya no hace falta:** esp_video 2.6.0 cambió esa guarda a
-`#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 6)` con el mismo criterio, así
-que con el IDF de este proyecto (5.5.6) el CSI va en bypass sin tocar nada. Si
-algún día se vuelve a una versión anterior, hay que recuperar el parche de
-`git log -- patches/esp_video/`.
+**Comprobado en placa (01-dic-2026), P4 de pruebas rev v1.3, IDF 5.5.6:** antes,
+`E CSI: ... failed to configure format conversion` y `STREAMON falla`; después,
+`GET /snapshot` **200** con JPEG de 960×528 (110-137 KB), **tres fotos
+seguidas**, sin reinicios ni recuperaciones del sensor.
 
-**Qué comprueba el script ahora:** que
-`managed_components/espressif__esp_video/src/device/esp_video_csi_format.c`
-lleve esa guarda de la 5.5.6. Es el mismo guardián de antes, sin el parche.
+**Cuándo se puede quitar:** cuando se suba a esp_video **2.6.0 o superior** (lo
+lleva de serie) y se compruebe en la placa que ni el color ni el consumo de DMA
+se estropean. El script `scripts/aplicar_parche_esp_video.sh` es el que guarda
+esa puerta: si el componente cambia y el parche ya no aplica, falla y el CI se
+pone en rojo.
