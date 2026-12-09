@@ -4,6 +4,7 @@
 #include "fonts/fonts_es.h"     /* tipografia unica de la app (Inter con acentos) */
 
 #include <string.h>
+#include "esp_attr.h"   /* EXT_RAM_BSS_ATTR */
 #include <strings.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,7 +68,8 @@ static lv_obj_t   *s_del_modal  = NULL;   /* dialogo de confirmacion de borrado 
 static char        s_del_dir[96] = "";    /* carpeta completa a borrar, fijada al pulsar "Borrar carpeta" */
 static lv_img_dsc_t s_dsc;
 static uint8_t    *s_img_buf    = NULL;   /* RGB565 decodificado (PSRAM) */
-static char        s_files[GAL_MAX_FILES][GAL_NAME_LEN];
+/* En PSRAM (09-dic-2026): 6 KB de nombres de fichero, no hacen falta en RAM interna. */
+static EXT_RAM_BSS_ATTR char s_files[GAL_MAX_FILES][GAL_NAME_LEN];
 static int         s_count      = 0;
 static int         s_idx        = 0;
 static int         s_folder     = 0;

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include "esp_log.h"
+#include "esp_attr.h"   /* EXT_RAM_BSS_ATTR */
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -24,7 +25,8 @@ static const char *TAG = "solar_daily";
  * BLE caido) y sumarlo entero falsearia el total. */
 #define HUECO_MAX_S  60
 
-static solar_day_t s_dias[SOLAR_DAILY_MAX_DAYS];   /* anillo de dias cerrados */
+/* En PSRAM (09-dic-2026): 8 KB de RAM interna que no hacen falta ahi. */
+static EXT_RAM_BSS_ATTR solar_day_t s_dias[SOLAR_DAILY_MAX_DAYS];   /* anillo de dias cerrados */
 static int         s_n_dias = 0;                   /* cuantos hay (0..MAX) */
 static solar_day_t s_hoy;
 /* A9-05 (auditoria del 29-nov-2026): antes esto era UN hueco (s_pend +

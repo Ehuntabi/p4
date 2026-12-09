@@ -2,6 +2,7 @@
 #include "camera.h"          /* camera_sd_bus_lock/unlock: evitar contencion SD<->camara */
 #include "sd_safe.h"         /* stat/fopen/mkdir sueltos con el cerrojo incluido */
 #include "esp_log.h"
+#include "esp_attr.h"   /* EXT_RAM_BSS_ATTR: buffers grandes en PSRAM */
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdmmc_host.h"
@@ -71,7 +72,9 @@ int64_t  datalogger_max_volcado_us(void)    { return s_max_us; }
  * driver usa IOMUX; comprobado en el codigo de IDF 5.5.5 que asi no exige
  * configurarlos a mano ni se queja del ancho. */
 
-static datalogger_entry_t s_buf[DATALOGGER_MAX_ENTRIES];
+/* En PSRAM (09-dic-2026): son 8,8 KB de RAM interna que aqui no hacen nada y
+ * la placa va justa de RAM interna DMA (la radio y la camara la necesitan). */
+static EXT_RAM_BSS_ATTR datalogger_entry_t s_buf[DATALOGGER_MAX_ENTRIES];
 static int                s_head  = 0;
 static int                s_count = 0;
 static SemaphoreHandle_t  s_mutex = NULL;
