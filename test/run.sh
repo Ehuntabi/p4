@@ -40,6 +40,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_gas_frigo_logica test/test_gas_
 echo "=== test del parser de repostajes.csv (cabecera por nombre, km opcional y fechas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_repostaje_csv test/test_repostaje_csv.c main/data/repostaje_csv.c main/data/bombona_csv.c
 /tmp/test_repostaje_csv
+echo "=== test de la suma de gastos por mes (CSV de los viajes) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_gastos test/test_gastos.c main/data/gastos_logica.c -lm
+/tmp/test_gastos
 echo "=== test de la validacion del firmware de las pantallas (OTA) ==="
 bash test/test_pantalla_fw.sh
 echo "=== test de la actividad del portal (quien cuenta como cliente) ==="

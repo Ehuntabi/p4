@@ -11,6 +11,7 @@
 #include "config_server_vigilancia.h"
 #include "config_server_viaje.h"
 #include "config_server_auth.h"
+#include "config_server_gastos.h"
 #include "contrato_app.h"   /* /ausente: los campos que lee la app, probados en el CI */
 #include "config_storage.h"
 #include "victron_ble.h"
@@ -1102,7 +1103,7 @@ static esp_err_t handle_capturas(httpd_req_t *req) {
 
 /* Registra un handler y GRITA si no cabe. Hasta ahora se tiraba el retorno
  * (auditoria del 14-oct-2026): el servidor "pesado" tiene 24 plazas
- * (max_uri_handlers) y ya hay 21, asi que el dia que se pase uno desaparece sin
+ * (max_uri_handlers) y ya hay 25, asi que el dia que se pase uno desaparece sin
  * mas sintoma que un 404 dificil de explicar -- y en el puerto 80 el catch-all
  * de los estaticos lo tapa con la allow-list, o sea peor. */
 static void registrar(httpd_handle_t srv, const httpd_uri_t *uri)
@@ -1147,7 +1148,7 @@ static esp_err_t arranca_pesado(void)
     cfg_heavy.recv_wait_timeout = 30;
     cfg_heavy.max_open_sockets = 4;
     cfg_heavy.lru_purge_enable = true;
-    cfg_heavy.max_uri_handlers = 28;
+    cfg_heavy.max_uri_handlers = 28;   /* 25 registrados (08-dic-2026) */
     cfg_heavy.max_resp_headers = 16;
     esp_err_t e = httpd_start(&server_heavy, &cfg_heavy);
     if (e != ESP_OK) {
@@ -1193,6 +1194,12 @@ registrar(server_heavy, &uri_data_cfg_tar);
 registrar(server_heavy, &uri_data_logs_tar);
     httpd_uri_t uri_data_viaje_tar = { .uri = "/data/viaje.tar", .method = HTTP_GET, .handler = handle_data_viaje_tar };
 registrar(server_heavy, &uri_data_viaje_tar);
+    /* Gastos por mes y categoria (08-dic-2026): lo pide la app al abrir la
+     * pestaña de gastos. Va en el PESADO a proposito: recorre los CSV de todos
+     * los viajes (varios cientos de fopen en la SD) y en el ligero dejaria
+     * mudo /api/state y los apuntes de las cabinas mientras dura. */
+    httpd_uri_t uri_api_gastos = { .uri = "/api/gastos", .method = HTTP_GET, .handler = handle_api_gastos };
+    registrar(server_heavy, &uri_api_gastos);
     httpd_uri_t uri_vig = { .uri = "/vigilancia", .method = HTTP_GET, .handler = handle_vigilancia };
 registrar(server_heavy, &uri_vig);
     httpd_uri_t uri_vigf = { .uri = "/vigilancia/*", .method = HTTP_GET, .handler = handle_vigilancia };
