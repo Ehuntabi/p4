@@ -1166,3 +1166,8 @@ void victron_ble_task_arrancar(void)
         ESP_LOGE(TAG, "no he podido crear la tarea del BLE: se queda sin Victron");
     }
 }
+
+bool victron_ble_escaneando(void)
+{
+    return atomic_load(&s_sync_hecho);
+}

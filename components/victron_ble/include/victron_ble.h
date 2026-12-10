@@ -36,6 +36,10 @@ void victron_ble_init(void);
 /* Arranca victron_ble_init() en su propia tarea (no bloquea app_main). */
 void victron_ble_task_arrancar(void);
 
+/* true si NimBLE sincronizo y el escaneo esta pedido: el BLE esta "OK".
+ * La pantalla lo usa para el color del icono (verde = OK, azul = recibiendo). */
+bool victron_ble_escaneando(void);
+
 // Register a callback to receive decoded Victron BLE data
 void victron_ble_register_callback(victron_data_cb_t cb);
 

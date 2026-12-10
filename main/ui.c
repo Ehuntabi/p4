@@ -485,7 +485,10 @@ void ui_init(void) {
     /* Indicador BLE — ancho fijo */
     ui->lbl_ble = lv_label_create(ui->bottom_bar);
     lv_obj_set_style_text_font(ui->lbl_ble, &lv_font_montserrat_24_es, 0);
-    lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_TEXT_SOFT, 0);
+    /* AZUL = BLE ok (escaneando), VERDE = recibiendo un Victron ahora mismo,
+     * GRIS = sin BLE. Antes era solo "hay datos o no" y el color de "no" era
+     * casi blanco, asi que no se distinguia "escaneando" de "apagado". */
+    lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_TEXT_DIM, 0);
     lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
     lv_obj_set_style_bg_opa(ui->lbl_ble, LV_OPA_50, 0);
     lv_obj_set_style_bg_color(ui->lbl_ble, UI_COLOR_BG, 0);
@@ -706,6 +709,8 @@ void ui_on_panel_data(const victron_data_t *d) {
     }
 
     if (ui->lbl_ble) {
+        /* Verde mientras estan llegando registros; si pasan 5 s sin datos, el
+         * temporizador lo vuelve a azul (sigue escaneando). */
         lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
         lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_GREEN, 0);
     }
@@ -1531,10 +1536,15 @@ static void ble_indicator_timer_cb(lv_timer_t *t)
     if (!ui || !ui->lbl_ble) return;
     int64_t now = esp_timer_get_time();
     int64_t age_ms = (now - s_last_ble_data_us) / 1000;
-    /* Sin datos nunca recibidos o > 5s sin actualizacion -> gris */
-    if (s_last_ble_data_us == 0 || age_ms > 5000) {
+    /* AZUL = BLE ok (escaneando), VERDE = recibiendo un Victron ahora mismo,
+     * GRIS = sin BLE. El paso a verde lo hace el callback de recepcion; aqui se
+     * vuelve a azul cuando pasan 5 s sin datos. */
+    if (!victron_ble_escaneando()) {
         lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
-        lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_TEXT_SOFT, 0);
+        lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_TEXT_DIM, 0);
+    } else if (s_last_ble_data_us == 0 || age_ms > 5000) {
+        lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
+        lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_BLUE, 0);
     }
 }
 
