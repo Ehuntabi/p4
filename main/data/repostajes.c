@@ -28,6 +28,7 @@
 #include "freertos/semphr.h"
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
+#include "historicos_sd.h"   /* copia de los historicos en la tarjeta (10-dic-2026) */
 
 static const char *TAG = "repostajes";
 static const char *NVS_NS  = "repostajes";
@@ -262,6 +263,9 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
         ESP_LOGI(TAG, "repostaje guardado en NVS: %lu km, %.2f L, %.2f %s (%d en total)",
                  (unsigned long)r.km, (double)r.litros, (double)r.importe,
                  r.moneda, en_nvs);
+        /* Copia en la tarjeta (bandera + tarea "hist_sd"): es lo que permite
+         * llevarse el historico a otra placa cambiando la SD. */
+        historicos_sd_pedir_exportar();
     }
 }
 
@@ -324,6 +328,9 @@ bool repostajes_borrar(uint32_t epoch)
         csv_quitar_fila(epoch);      /* y su fila del CSV, si la hubiera */
         ESP_LOGW(TAG, "repostaje borrado del historico: epoch %lu (quedan %d)",
                  (unsigned long)epoch, quedan);
+        /* Y que desaparezca del JSON de la tarjeta (si no, al cambiar de placa
+         * resucitaria). */
+        historicos_sd_pedir_exportar();
     }
     return quitado;
 }

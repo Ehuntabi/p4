@@ -35,6 +35,22 @@ void bombonas_init(void);
  * ha podido guardar. */
 bool bombonas_cambio(void);
 
+/* Apunta un cambio de bombona con una FECHA DADA (10-dic-2026): lo usa
+ * historicos_sd.c al recuperar /sdcard/vehiculo/historicos.json de la tarjeta,
+ * que puede traer cambios de otra placa y por tanto de cualquier dia.
+ *
+ * Mismo criterio que bombonas_cambio(): fecha creible, se adopta solo si la NVS
+ * lo acepta (A2-05) y si el anillo esta lleno se va el mas antiguo -- pero aqui
+ * la fecha no es "ahora", asi que se inserta EN SU SITIO (el anillo va del mas
+ * viejo al mas nuevo). Devuelve true solo si era nueva y se ha guardado; false
+ * si ya estaba (no duplica) o si no cabe por ser mas vieja que la mas antigua
+ * guardada.
+ *
+ * A proposito NO escribe el CSV de cambios ni el diario del viaje: esos son el
+ * registro de lo que ha pasado EN ESTA placa, y un apunte importado no se pulso
+ * aqui (ademas, la tarjeta que trae el JSON ya tiene su propio diario). */
+bool bombonas_cambio_poner(uint32_t epoch);
+
 /* Copia el registro. Thread-safe. */
 void bombonas_get(bombonas_t *out);
 

@@ -12,6 +12,7 @@
 #include "freertos/semphr.h"
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
+#include "historicos_sd.h"   /* copia de los historicos en la tarjeta (10-dic-2026) */
 #include "portal/config_server_viaje.h"   /* viaje_apunta_evento(): diario del viaje */
 
 static const char *TAG = "bombonas";
@@ -182,7 +183,67 @@ bool bombonas_cambio(void)
     }
 
     ESP_LOGI(TAG, "cambio de bombona apuntado (van %u)", s.n);
+    /* Copia en la tarjeta (bandera + tarea "hist_sd"): es lo que permite
+     * llevarse el historico a otra placa cambiando la SD. */
+    historicos_sd_pedir_exportar();
     return true;
+}
+
+/* Cambio con fecha DADA: lo usa la importacion de /sdcard/vehiculo/
+ * historicos.json (historicos_sd.c) al cambiar la tarjeta de placa. Ver
+ * bombonas.h. Mismo criterio que bombonas_cambio() en todo lo que importa:
+ * fecha creible, se adopta solo si la NVS lo acepta (A2-05) y, si el anillo
+ * esta lleno, se va el mas antiguo. La diferencia es que aqui la fecha no es
+ * "ahora", asi que el apunte entra EN SU SITIO (el anillo va del mas viejo al
+ * mas nuevo) en vez de al final. */
+bool bombonas_cambio_poner(uint32_t epoch)
+{
+    if (!hora_buena((time_t)epoch)) return false;   /* sin fecha no ordena nada */
+    if (!s_mtx) bombonas_init();
+
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool ya = false;
+    for (int i = 0; i < s.n; i++) {
+        if (s.cambios[i] == epoch) { ya = true; break; }
+    }
+    bool puesto = false;
+    if (!ya) {
+        /* Se prepara en una COPIA y solo se adopta si la NVS lo acepta, igual
+         * que bombonas_cambio(): si falla, la NVS manda y en RAM no se toca. */
+        bombonas_t s_nuevo = s;
+        bool cabe = true;
+        if (s_nuevo.n == BOMBONAS_MAX) {
+            /* Lleno: solo entra si es mas nueva que la mas antigua guardada. */
+            if (epoch <= s_nuevo.cambios[0]) {
+                cabe = false;
+            } else {
+                memmove(&s_nuevo.cambios[0], &s_nuevo.cambios[1],
+                        sizeof(s_nuevo.cambios[0]) * (BOMBONAS_MAX - 1));
+                s_nuevo.n--;
+            }
+        }
+        if (cabe) {
+            int pos = s_nuevo.n;
+            while (pos > 0 && s_nuevo.cambios[pos - 1] > epoch) {
+                s_nuevo.cambios[pos] = s_nuevo.cambios[pos - 1];
+                pos--;
+            }
+            s_nuevo.cambios[pos] = epoch;
+            s_nuevo.n++;
+            if (guardar_nvs_locked(&s_nuevo) == ESP_OK) {
+                s = s_nuevo;
+                puesto = true;
+            }
+        }
+    }
+    xSemaphoreGive(s_mtx);
+
+    if (puesto) {
+        ESP_LOGI(TAG, "cambio de bombona importado de la tarjeta: epoch %lu (van %u)",
+                 (unsigned long)epoch, s.n);
+        historicos_sd_pedir_exportar();
+    }
+    return puesto;
 }
 
 bool bombonas_deshacer(void)
@@ -203,7 +264,12 @@ bool bombonas_deshacer(void)
     /* A proposito NO se toca el csv de la tarjeta: es un diario de lo que se
      * pulso, y reescribirlo para borrar una linea es mas peligroso que dejar
      * una linea de mas. La estadistica sale de la NVS. */
-    if (ok) ESP_LOGI(TAG, "deshecho el ultimo cambio (quedan %u)", s.n);
+    if (ok) {
+        ESP_LOGI(TAG, "deshecho el ultimo cambio (quedan %u)", s.n);
+        /* Deshacer es un borrado: si el JSON se queda con el cambio, volveria
+         * al llevarse la tarjeta a otra placa. */
+        historicos_sd_pedir_exportar();
+    }
     return ok;
 }
 
@@ -231,6 +297,9 @@ bool bombonas_cambio_borrar(uint32_t epoch)
     xSemaphoreGive(s_mtx);
     if (quitado) ESP_LOGW(TAG, "cambio de bombona borrado: epoch %lu (quedan %u)",
                           (unsigned long)epoch, s.n);
+    /* Y que desaparezca del JSON de la tarjeta (si no, al cambiar de placa
+     * resucitaria). */
+    if (quitado) historicos_sd_pedir_exportar();
     return quitado;
 }
 
@@ -473,6 +542,9 @@ void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
     if (nueva) {
         ESP_LOGI(TAG, "compra de bombona guardada en NVS: %u uds, %.2f %s (%d en total)",
                  cuantas, (double)precio, c.moneda, en_nvs);
+        /* Copia en la tarjeta (bandera + tarea "hist_sd"): es lo que permite
+         * llevarse el historico a otra placa cambiando la SD. */
+        historicos_sd_pedir_exportar();
     }
 }
 
@@ -627,6 +699,9 @@ bool bombonas_compra_borrar(uint32_t epoch)
         compra_csv_quitar_fila(epoch);
         ESP_LOGW(TAG, "compra de bombona borrada: epoch %lu (quedan %u)",
                  (unsigned long)epoch, (unsigned)s_compras.n);
+        /* Y que desaparezca del JSON de la tarjeta (si no, al cambiar de placa
+         * resucitaria). */
+        historicos_sd_pedir_exportar();
     }
     return quitado;
 }

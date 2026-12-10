@@ -45,6 +45,7 @@
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
 #include "data/repostajes.h"
+#include "data/historicos_sd.h"   /* historicos portables en la SD (10-dic-2026) */
 #include "data/gas_frigo.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
@@ -999,6 +1000,34 @@ static void init_telemetry(void)
     trip_computer_init();
     bombonas_init();      /* registro de cambios de bombona (Ajustes -> Autocaravana) */
     repostajes_init();    /* historico de repostajes (NVS; se importa de la SD al abrirlo) */
+    /* HISTORICOS PORTABLES (10-dic-2026): suma a la NVS lo que traiga
+     * /sdcard/vehiculo/historicos.json. Va AQUI y no en init_sd_rtc_frigo()
+     * aunque la SD se monte alli, porque las dos NVS que hay que rellenar se
+     * cargan justo arriba (bombonas_init/repostajes_init); y no en
+     * init_network() porque es anterior a este init.
+     *
+     * Que no frene el arranque ni lo tumbe:
+     *   - el cerrojo de la SD se pide con 1000 ms (no los 3000 de la escritura)
+     *     y, si la tarjeta esta ocupada, se sigue arrancando;
+     *   - que el fichero no exista es lo normal en una tarjeta sin historicos y
+     *     NO es un error; solo un fallo real de tarjeta devuelve false, y aqui
+     *     se queda en un aviso (la pantalla ya tiene la NVS, y el portal puede
+     *     reintentar con /api/historicos/recuperar);
+     *   - si hay apuntes nuevos, el propio modulo reescribe el JSON y esa
+     *     escritura va con el mismo tope de SD. La primera vez que esta placa
+     *     abre los historicos puede caer aqui la importacion unica de los CSV
+     *     de la tarjeta (ver repostajes.c/bombonas.c), que es trabajo que ya
+     *     hacia la pantalla. */
+    {
+        int nuevas = 0;
+        esp_task_wdt_reset();   /* el arranque esta vigilado: cuerda antes */
+        if (!historicos_sd_importar(&nuevas)) {
+            ESP_LOGW(TAG, "no he podido recuperar los historicos de la tarjeta "
+                          "(sigo arrancando con los de la NVS)");
+        } else if (nuevas > 0) {
+            ESP_LOGI(TAG, "historicos recuperados de la tarjeta: %d apuntes nuevos", nuevas);
+        }
+    }
     /* Produccion solar dia a dia (compara temporadas: placa de 125 W vs la de
      * 250/300 W prevista). Despues del montaje de SD: lee su historico de ahi. */
     solar_daily_init();

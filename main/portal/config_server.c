@@ -16,6 +16,9 @@
 #include "config_storage.h"
 #include "victron_ble.h"
 #include "data/dashboard_state.h"
+#include "data/bombonas.h"        /* los historicos que viajan en la SD (10-dic-2026) */
+#include "data/historicos_sd.h"
+#include "data/repostajes.h"
 #include "esp_spiffs.h"
 #include "ota_update.h"
 #include "ota_pantalla.h"   /* OTA de las cabinas 5" y 3,5" (ver ota_pantalla.c) */
@@ -1098,6 +1101,62 @@ static esp_err_t handle_capturas(httpd_req_t *req) {
     return ESP_OK;
 }
 
+/* ── HISTORICOS EN LA TARJETA: llevarlos de una placa a otra (10-dic-2026) ──
+ *
+ * POST (no GET) porque las dos cosas escriben: /guardar vuelca la NVS al
+ * /sdcard/vehiculo/historicos.json, y /recuperar SUMA a la NVS lo que traiga esa
+ * tarjeta (y reescribe el JSON si habia algo nuevo). El trabajo de verdad esta
+ * en data/historicos_sd.c, que ya lleva la escritura atomica (.tmp + rename) y
+ * el cerrojo de la SD; aqui solo se contesta.
+ *
+ * Nivel de las DESCARGAS DE DATOS (clave del portal o la de administracion),
+ * el mismo que los .csv/.tar: es lo que usa la app con su clave y solo toca el
+ * historico. Van en el servidor PESADO (8081) como el resto de lo que recorre
+ * la tarjeta: recuperar puede acabar en la importacion unica de los CSV de los
+ * viajes, y en el ligero dejaria muda /api/state mientras dura. */
+static esp_err_t handle_api_historicos_guardar(httpd_req_t *req)
+{
+    REQUIRE_AUTH_PORTAL_O_ADMIN(req);
+    httpd_resp_set_type(req, "application/json");
+    if (!historicos_sd_exportar()) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"no se ha podido escribir "
+                                 "el historico en la tarjeta\"}");
+        return ESP_OK;
+    }
+    /* Los numeros que se contestan son los que han quedado en la NVS, que es lo
+     * que acaba de volcarse al fichero. */
+    repostajes_t rep;
+    bombonas_compras_t compras;
+    bombonas_t camb;
+    repostajes_cargar(&rep);
+    bombonas_compras_cargar(&compras);
+    bombonas_get(&camb);
+    char resp[128];
+    snprintf(resp, sizeof resp,
+             "{\"ok\":true,\"repostajes\":%d,\"compras\":%d,\"cambios\":%u}",
+             rep.n, compras.n, (unsigned)camb.n);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+}
+
+static esp_err_t handle_api_historicos_recuperar(httpd_req_t *req)
+{
+    REQUIRE_AUTH_PORTAL_O_ADMIN(req);
+    httpd_resp_set_type(req, "application/json");
+    int nuevas = 0;
+    if (!historicos_sd_importar(&nuevas)) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"no se ha podido leer "
+                                 "el historico de la tarjeta\"}");
+        return ESP_OK;
+    }
+    char resp[64];
+    snprintf(resp, sizeof resp, "{\"ok\":true,\"nuevas\":%d}", nuevas);
+    httpd_resp_sendstr(req, resp);
+    return ESP_OK;
+}
+
 // Start the HTTP configuration server
 
 
@@ -1148,7 +1207,7 @@ static esp_err_t arranca_pesado(void)
     cfg_heavy.recv_wait_timeout = 30;
     cfg_heavy.max_open_sockets = 4;
     cfg_heavy.lru_purge_enable = true;
-    cfg_heavy.max_uri_handlers = 28;   /* 25 registrados (08-dic-2026) */
+    cfg_heavy.max_uri_handlers = 28;   /* 27 registrados (10-dic-2026) */
     cfg_heavy.max_resp_headers = 16;
     esp_err_t e = httpd_start(&server_heavy, &cfg_heavy);
     if (e != ESP_OK) {
@@ -1212,6 +1271,12 @@ registrar(server_heavy, &uri_vig_thumb);
 registrar(server_heavy, &uri_hist);
     httpd_uri_t uri_data_cap_tar = { .uri = "/data/capturas.tar", .method = HTTP_GET, .handler = handle_data_capturas_tar };
     registrar(server_heavy, &uri_data_cap_tar);
+    /* Historicos portables en la SD (10-dic-2026): volcarlos y recuperarlos de
+     * la tarjeta que va de una placa a otra. */
+    httpd_uri_t uri_hist_guardar = { .uri = "/api/historicos/guardar", .method = HTTP_POST, .handler = handle_api_historicos_guardar };
+    registrar(server_heavy, &uri_hist_guardar);
+    httpd_uri_t uri_hist_recuperar = { .uri = "/api/historicos/recuperar", .method = HTTP_POST, .handler = handle_api_historicos_recuperar };
+    registrar(server_heavy, &uri_hist_recuperar);
     httpd_register_err_handler(server_heavy, HTTPD_404_NOT_FOUND, http_404_error_handler);
     ESP_LOGI(TAG, "servidor pesado (puerto %d) arriba", PORTAL_HEAVY_PORT);
     return ESP_OK;

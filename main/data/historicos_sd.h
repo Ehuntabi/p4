@@ -1,0 +1,79 @@
+#pragma once
+/* HISTORICOS PORTABLES EN LA TARJETA: repostajes, compras de bombona y cambios
+ * de bombona, en un JSON que viaja con la SD de una placa a otra.
+ *
+ * POR QUE (10-dic-2026): los tres historicos viven en la NVS de cada placa, y
+ * los CSV de la tarjeta solo se importan UNA vez (ver repostajes.h y
+ * bombonas.h). Al cambiar la tarjeta de placa -- o al grabar una placa nueva --
+ * el historico que estaba en la NVS se quedaba en la placa vieja. Este fichero
+ * es la copia que si viaja:
+ *
+ *   - `historicos_sd_exportar()` vuelca los tres historicos a
+ *     /sdcard/vehiculo/historicos.json. Cada apunte o borrado de repostajes.c y
+ *     bombonas.c pide la exportacion con `historicos_sd_pedir_exportar()`, y la
+ *     tarea "hist_sd" reescribe el fichero en cuanto puede: asi sigue a la NVS
+ *     sin que el duenno tenga que acordarse de nada.
+ *   - `historicos_sd_importar()` SUMA a la NVS lo que traiga la tarjeta, sin
+ *     duplicar (la clave es epoch + tipo de apunte). Se llama al arrancar,
+ *     despues de montar la SD y de cargar la NVS, y tambien desde el portal.
+ *
+ * Forma exacta del fichero (version 1). El epoch es el de siempre: la hora
+ * LOCAL del apunte, la misma del CSV y de la NVS. NO se pasa a UTC a proposito:
+ * el historico se enseña por dias locales y convertirlo lo cambiaria de dia al
+ * cruzar husos, ademas de no cuadrar con el de la otra placa.
+ *
+ *   {"v":1,
+ *    "repostajes":[{"epoch":1234567890,"km":124302,"litros":72.63,
+ *                   "importe":119.04,"moneda":"EUR"}],
+ *    "bombonas_compras":[{"epoch":1234567890,"cuantas":1,"precio":19.9,
+ *                         "moneda":"EUR"}],
+ *    "bombonas_cambios":[1234567890,1234567891]}
+ *
+ * Nada de esto es imprescindible para arrancar: si la tarjeta falla, se avisa
+ * en el log (y el portal contesta 500) y la pantalla sigue con la NVS. */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Vuelca los tres historicos a /sdcard/vehiculo/historicos.json.
+ *
+ * Escritura ATOMICA: se escribe historicos.json.tmp y se publica con rename(),
+ * todo bajo el cerrojo del bus SD (camera_sd_bus_lock(3000)), igual que
+ * csv_quitar_fila() en repostajes.c. Un corte de corriente a medias deja el
+ * fichero anterior intacto, nunca uno truncado.
+ *
+ * Devuelve false si no hay tarjeta usable, si no cabe el texto o si falla la
+ * escritura/el rename. En ese caso la bandera de "hay cambios pendientes" se
+ * queda puesta y la tarea de guardado lo reintenta cada 5 s. */
+bool historicos_sd_exportar(void);
+
+/* Lee /sdcard/vehiculo/historicos.json y SUMA a la NVS lo que falte, sin
+ * duplicar (clave: epoch + tipo). *nuevas recibe cuantos apuntes se han
+ * anadido (0 si el fichero no existe, que NO es un error: una tarjeta recien
+ * formateada no tiene historicos).
+ *
+ * Si tras importar hay apuntes nuevos se reexporta, para que el fichero quede
+ * completo tambien con lo que ya tenia esta placa.
+ *
+ * Devuelve false solo si la tarjeta falla de verdad (no montada, soltada, con
+ * escrituras fallando, fichero ilegible o version que no se entiende): es lo
+ * que el portal convierte en 500. */
+bool historicos_sd_importar(int *nuevas);
+
+/* Pide una exportacion DIFERIDA (bandera de "hay cambios" + aviso a la tarea
+ * "hist_sd"). La llaman repostajes.c y bombonas.c despues de apuntar o borrar.
+ *
+ * No bloquea ni toca la tarjeta a proposito: quien apunta puede ser la tarea
+ * del httpd ligero (un apunte de la cabina) o la de LVGL (un boton de esta
+ * pantalla), y ninguna de las dos puede quedarse esperando a la SD ni pagar la
+ * importacion unica de los CSV que pueden acabar haciendo los lectores del
+ * historico. El fichero se reescribe en cuanto la tarea de guardado puede. */
+void historicos_sd_pedir_exportar(void);
+
+#ifdef __cplusplus
+}
+#endif
