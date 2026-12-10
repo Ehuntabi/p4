@@ -29,6 +29,7 @@
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
 #include "historicos_sd.h"   /* copia de los historicos en la tarjeta (10-dic-2026) */
+#include "historicos_borrados.h"  /* lapidas: un apunte borrado no puede volver */
 
 static const char *TAG = "repostajes";
 static const char *NVS_NS  = "repostajes";
@@ -122,7 +123,12 @@ static bool leer_fichero(const char *ruta, repostajes_t *acc)
         if (repostaje_csv_cabecera(linea, &cab)) { hay_cab = true; continue; }
         if (!hay_cab) continue;                /* sin cabecera no se adivina */
         repostaje_t r;
-        if (repostaje_csv_fila(linea, &cab, &r)) poner_en(acc, r);
+        if (!repostaje_csv_fila(linea, &cab, &r)) continue;
+        /* Borrado a mano: no vuelve aunque su fila siga en el CSV (de un viaje,
+         * que es lo que esta lectura recorre entera). Ver
+         * historicos_borrados.h: el caso es justo una placa con la NVS vacia. */
+        if (historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE, r.epoch)) continue;
+        poner_en(acc, r);
     }
     bool ok = !ferror(f);
     if (fclose(f) != 0) ok = false;
@@ -325,6 +331,10 @@ bool repostajes_borrar(uint32_t epoch)
     xSemaphoreGive(s_mtx);
 
     if (quitado) {
+        /* La LAPIDA va la primera: si el apunte sigue en el CSV de un viaje (que
+         * no se toca aqui), sin esto volveria en cuanto la NVS se quede vacia o
+         * la tarjeta cambie de placa. */
+        historicos_borrados_anotar(HIST_LAPIDA_REPOSTAJE, epoch);
         csv_quitar_fila(epoch);      /* y su fila del CSV, si la hubiera */
         ESP_LOGW(TAG, "repostaje borrado del historico: epoch %lu (quedan %d)",
                  (unsigned long)epoch, quedan);

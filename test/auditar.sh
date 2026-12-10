@@ -845,6 +845,9 @@ tabla = [
     ('main/portal/config_server.c', ['handle_keys'], 'REQUIRE_AUTH_STRICT(req)', None),
     ('main/portal/config_server.c', ['post_save'], 'REQUIRE_AUTH_STRICT(req)', None),
     ('main/portal/config_server.c', ['handle_api_perf'], 'REQUIRE_AUTH_STRICT(req)', None),
+    # La descarga del JSON de los historicos (10-dic-2026): datos, no secretos.
+    ('main/portal/config_server.c', ['handle_data_historicos_json'],
+     'REQUIRE_AUTH_PORTAL_O_ADMIN(req)', 'REQUIRE_AUTH(req)'),
 ]
 
 fallos = []
@@ -1086,6 +1089,140 @@ grep -q 'NVS_KEY' main/data/repostajes.c \
 grep -q 'COL.*TOTAL\|PRECIO/L' main/ui/settings/repostaje_historial.c \
     && ok "la tabla enseña las cinco columnas pedidas (fecha, km, precio/L, litros, total)" \
     || mal "la tabla del historico no tiene las columnas pedidas"
+
+echo "=== 20. Lapidas: un apunte borrado no puede resucitar ==="
+# 10-dic-2026. Borrar un apunte lo quitaba de la NVS y de /sdcard/vehiculo/*.csv,
+# pero su fila puede seguir en el repostajes.csv/bombonas.csv DE UN VIAJE, que es
+# justo lo que recorre la importacion unica. En una placa con la NVS vacia -- o al
+# cambiar la tarjeta -- el apunte volvia, con el gasto que el duenno habia
+# quitado. La lapida (tipo, epoch) se guarda en la NVS y viaja en el JSON (v2).
+# Estas reglas vigilan lo que se pierde sin ruido si alguien toca una punta:
+#   - que los tres borrados dejen lapida,
+#   - que TODOS los caminos de importacion la miren (si se anade uno y se olvida,
+#     el apunte vuelve y nadie se entera hasta que aparece un gasto borrado),
+#   - que el JSON la lleve y siga leyendo la v1,
+#   - y que el servidor pesado tenga plaza para el handler nuevo.
+if [ -f main/data/historicos_borrados.c ] && grep -q 'HIST_LAPIDAS_POR_TIPO' main/data/historicos_borrados.h; then
+    ok "hay modulo de lapidas con tope por tipo"
+else
+    mal "falta el modulo de lapidas (main/data/historicos_borrados.c/.h)"
+fi
+# Si el comprobador ni siquiera arranca (falta python3, un fichero movido), NO se
+# da por bueno: un vacio se leeria como "todo bien" (mismo criterio que la
+# regla 14, que se cayo por esto en la revision del 09-nov-2026).
+if ! LAPIDAS_FALLOS="$(python3 - <<'PYLAP'
+import re, pathlib
+
+def limpia(t):
+    """Fuera comentarios y cadenas: una mencion en un comentario no protege."""
+    out, i, n = [], 0, len(t)
+    while i < n:
+        c = t[i]
+        if c == '/' and i + 1 < n and t[i+1] == '/':
+            while i < n and t[i] != '\n': i += 1
+        elif c == '/' and i + 1 < n and t[i+1] == '*':
+            i += 2
+            while i + 1 < n and not (t[i] == '*' and t[i+1] == '/'): i += 1
+            i += 2
+        elif c in '"\'':
+            q = c; i += 1
+            while i < n and t[i] != q:
+                i += 2 if t[i] == '\\' else 1
+            i += 1
+        else:
+            out.append(c); i += 1
+    return ''.join(out)
+
+def cuerpos(ruta):
+    res, fuera = {}, limpia(pathlib.Path(ruta).read_text(errors='ignore'))
+    for m in re.finditer(r'^[A-Za-z_][\w \t\*]*?\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{',
+                         fuera, re.M):
+        i, prof = m.end(), 1
+        while i < len(fuera) and prof:
+            if fuera[i] == '{': prof += 1
+            elif fuera[i] == '}': prof -= 1
+            i += 1
+        res[m.group(1)] = fuera[m.end():i-1]
+    return res
+
+# fichero, funcion, LLAMADAS OBLIGATORIAS en su cuerpo. Se pide la llamada
+# entera (con su tipo) y no el nombre suelto: si en historicos_sd_importar se
+# quitara solo la de repostajes, el nombre seguiria apareciendo por la de
+# compras y la regla diria OK con un camino sin proteger.
+tabla = [
+    ('main/data/repostajes.c', 'repostajes_borrar',
+     ['historicos_borrados_anotar(HIST_LAPIDA_REPOSTAJE']),
+    ('main/data/repostajes.c', 'leer_fichero',
+     ['historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE']),
+    ('main/data/bombonas.c', 'bombonas_compra_borrar',
+     ['historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_COMPRA']),
+    ('main/data/bombonas.c', 'bombonas_cambio_borrar',
+     ['historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_CAMBIO']),
+    ('main/data/bombonas.c', 'compras_de_csv',
+     ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA']),
+    ('main/data/bombonas.c', 'bombonas_cambio_poner',
+     ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_CAMBIO']),
+    ('main/data/historicos_sd.c', 'historicos_sd_importar',
+     ['historicos_borrados_anotar(',
+      'historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE',
+      'historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA']),
+    ('main/data/historicos_sd.c', 'construir_json',
+     ['historicos_borrados_lista(']),
+]
+fallos, cache = [], {}
+for fichero, fn, obliga in tabla:
+    if fichero not in cache:
+        try:
+            cache[fichero] = cuerpos(fichero)
+        except OSError:
+            fallos.append('%s: no se puede leer' % fichero)
+            cache[fichero] = {}
+    c = cache[fichero].get(fn)
+    if c is None:
+        fallos.append('%s: no encuentro %s()' % (fichero, fn))
+        continue
+    for o in obliga:
+        if o not in c:
+            fallos.append('%s: %s() no usa %s' % (fichero, fn, o))
+print('; '.join(fallos))
+PYLAP
+)"; then
+    mal "no se pudo ejecutar el comprobador de lapidas (python3 o los ficheros): NO se da por bueno"
+    LAPIDAS_FALLOS="__error__"
+    fallos=$((fallos+1))
+fi
+if [ -z "$LAPIDAS_FALLOS" ]; then
+    ok "los tres borrados dejan lapida y los cuatro caminos de importacion la miran"
+elif [ "$LAPIDAS_FALLOS" != "__error__" ]; then
+    mal "lapidas: $LAPIDAS_FALLOS"
+fi
+# El fichero tiene que llevarlas (clave "borrados") y seguir entendiendo la v1.
+grep -q '\\"borrados\\"' main/data/historicos_sd.c \
+    && ok 'el JSON lleva la clave "borrados"' \
+    || mal 'el JSON ya no lleva la clave "borrados": el borrado no viajaria a la otra placa'
+grep -qE '^#define HIST_VERSION[[:space:]]+2' main/data/historicos_sd.c \
+    && ok "el fichero se escribe en v2" || mal "HIST_VERSION no es 2: la v2 trae las lapidas"
+grep -q 'HIST_VERSION_MIN' main/data/historicos_sd.c \
+    && ok "al leer se acepta tambien la v1 (una tarjeta de antes)" \
+    || mal "no se acepta la v1: una tarjeta de antes dejaria de importarse"
+# La descarga del portal: registrada en el pesado, como los .tar/.csv.
+grep -q 'handle_data_historicos_json' main/portal/config_server.c \
+    && grep -q 'registrar(server_heavy, &uri_data_hist_json)' main/portal/config_server.c \
+    && ok "/data/historicos.json va en el servidor pesado (8081)" \
+    || mal "/data/historicos.json no esta registrada en el servidor pesado"
+grep -qF 'attachment; filename=\"historicos.json\"' main/portal/config_server.c \
+    && grep -q 'application/json' main/portal/config_server.c \
+    && ok "se descarga como historicos.json y con Content-Type de JSON" \
+    || mal "la descarga del JSON no lleva nombre de fichero o tipo"
+# Las plazas del servidor pesado: el dia que se pase una URI, desaparece sin mas
+# sintoma que un 404 (registrar() lo grita en el log, pero solo en la placa).
+plazas=$(grep -oE 'cfg_heavy\.max_uri_handlers[[:space:]]*=[[:space:]]*[0-9]+' main/portal/config_server.c | grep -oE '[0-9]+$')
+puestas=$(grep -c 'registrar(server_heavy' main/portal/config_server.c)
+if [ -n "$plazas" ] && [ "$plazas" -gt "$puestas" ]; then
+    ok "el servidor pesado tiene plaza de sobra ($puestas URIs, $plazas plazas)"
+else
+    mal "max_uri_handlers del servidor pesado = ${plazas:-?} con $puestas URIs: la siguiente no cabria"
+fi
 
 echo
 if [ "$fallos" -eq 0 ]; then

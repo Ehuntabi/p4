@@ -110,19 +110,23 @@ void bombonas_compras_cargar(bombonas_compras_t *out);
  * tarjeta NO se toca, a proposito: es el diario de lo que se pulso y
  * reescribirlo es mas peligroso que dejar una linea de mas (mismo criterio que
  * bombonas_deshacer). Lo pide el duenno el 10-dic-2026: un apunte malo se
- * quedaba para siempre. */
+ * quedaba para siempre.
+ *
+ * Deja una LAPIDA (ver historicos_borrados.h): el cambio borrado no puede
+ * volver de la otra placa con la tarjeta. */
 bool bombonas_cambio_borrar(uint32_t epoch);
 
 /* Borra una COMPRA del historico (NVS) por su fecha, y su fila del
- * /sdcard/vehiculo/bombonas.csv si la tiene (para que no vuelva a entrar en una
- * importacion desde una NVS vacia). */
+ * /sdcard/vehiculo/bombonas.csv si la tiene. Deja LAPIDA (tipo, epoch) para que
+ * no vuelva desde el bombonas.csv DE UN VIAJE ni desde la otra placa: los CSV de
+ * los viajes no se reescriben (son el diario de lo que paso), asi que la unica
+ * forma de que un borrado aguante es que el borrado quede apuntado. */
 bool bombonas_compra_borrar(uint32_t epoch);
 
 /* Vuelve a leer los CSV de la tarjeta y SUMA a la NVS lo que falte (dedupe por
  * fecha). Existe porque la importacion de compras se hace una sola vez y, si el
  * viaje llego a la tarjeta despues, su compra no aparecia nunca (10-dic-2026).
- * Ojo: tambien resucitaria una compra que se hubiera borrado de la NVS si su
- * fila sigue en el CSV de un viaje; por eso es MANUAL y no automatica. */
+ * Ya NO resucita lo borrado a mano: las compras que tienen lapida se saltan. */
 bool bombonas_compras_reimportar(int *nuevas);
 
 #ifdef __cplusplus

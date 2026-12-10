@@ -46,6 +46,7 @@
 #include "data/bombonas.h"
 #include "data/repostajes.h"
 #include "data/historicos_sd.h"   /* historicos portables en la SD (10-dic-2026) */
+#include "data/historicos_borrados.h"   /* lapidas: lo borrado a mano no vuelve */
 #include "data/gas_frigo.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
@@ -998,6 +999,10 @@ static void init_telemetry(void)
     alerts_init();
     energy_today_init();
     trip_computer_init();
+    /* Las LAPIDAS antes que nada de los historicos: lo que se borro a mano no
+     * puede volver de los CSV de los viajes ni del historicos.json de la
+     * tarjeta, y los dos modulos de abajo ya pueden importar al arrancar. */
+    historicos_borrados_init();
     bombonas_init();      /* registro de cambios de bombona (Ajustes -> Autocaravana) */
     repostajes_init();    /* historico de repostajes (NVS; se importa de la SD al abrirlo) */
     /* HISTORICOS PORTABLES (10-dic-2026): suma a la NVS lo que traiga

@@ -13,6 +13,7 @@
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
 #include "historicos_sd.h"   /* copia de los historicos en la tarjeta (10-dic-2026) */
+#include "historicos_borrados.h"  /* lapidas: un apunte borrado no puede volver */
 #include "portal/config_server_viaje.h"   /* viaje_apunta_evento(): diario del viaje */
 
 static const char *TAG = "bombonas";
@@ -199,6 +200,10 @@ bool bombonas_cambio(void)
 bool bombonas_cambio_poner(uint32_t epoch)
 {
     if (!hora_buena((time_t)epoch)) return false;   /* sin fecha no ordena nada */
+    /* Borrado a mano: no vuelve. Esta es la unica puerta por la que entra un
+     * cambio con fecha de fuera (la importacion del historicos.json), asi que
+     * la lapida se mira aqui y no en el que llama. */
+    if (historicos_borrados_esta(HIST_LAPIDA_BOMBONA_CAMBIO, epoch)) return false;
     if (!s_mtx) bombonas_init();
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
@@ -295,8 +300,13 @@ bool bombonas_cambio_borrar(uint32_t epoch)
         }
     }
     xSemaphoreGive(s_mtx);
-    if (quitado) ESP_LOGW(TAG, "cambio de bombona borrado: epoch %lu (quedan %u)",
-                          (unsigned long)epoch, s.n);
+    if (quitado) {
+        /* La LAPIDA: el CSV de cambios no se reimporta hoy, pero el apunte
+         * borrado puede estar en la otra placa y volver con la tarjeta. */
+        historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_CAMBIO, epoch);
+        ESP_LOGW(TAG, "cambio de bombona borrado: epoch %lu (quedan %u)",
+                 (unsigned long)epoch, s.n);
+    }
     /* Y que desaparezca del JSON de la tarjeta (si no, al cambiar de placa
      * resucitaria). */
     if (quitado) historicos_sd_pedir_exportar();
@@ -417,9 +427,12 @@ static bool compras_de_csv(const char *ruta, bombonas_compras_t *o)
         }
         if (!hay_cab) continue;
         bombona_compra_t c;
-        if (bombona_csv_fila(linea, &cab, &c)) {
-            compra_poner(o, &c);
-        }
+        if (!bombona_csv_fila(linea, &cab, &c)) continue;
+        /* Borrado a mano: no vuelve aunque su fila siga en el bombonas.csv de un
+         * viaje, que es lo que esta lectura recorre entera (ver
+         * historicos_borrados.h). */
+        if (historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA, c.epoch)) continue;
+        compra_poner(o, &c);
     }
     /* Una lectura cortada a mitad tampoco es "no habia compras": si la tarjeta
      * se cae, fgets devuelve NULL igual que en el fin de fichero. */
@@ -696,6 +709,10 @@ bool bombonas_compra_borrar(uint32_t epoch)
     if (quitado) guardar_compras_locked();
     xSemaphoreGive(s_mtx);
     if (quitado) {
+        /* La LAPIDA va la primera: si la compra sigue en el bombonas.csv de un
+         * viaje (que no se toca aqui), sin esto volveria en cuanto la NVS se
+         * quede vacia o la tarjeta cambie de placa. */
+        historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_COMPRA, epoch);
         compra_csv_quitar_fila(epoch);
         ESP_LOGW(TAG, "compra de bombona borrada: epoch %lu (quedan %u)",
                  (unsigned long)epoch, (unsigned)s_compras.n);

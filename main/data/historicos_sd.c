@@ -37,6 +37,27 @@
  *    duenno. Las funciones de apuntar ya deduplican por su cuenta (y por eso
  *    un doble import no duplica nada), pero con la foto previa se puede decir
  *    cuantas faltaban de verdad y no reescribir la NVS por nada.
+ *
+ * LAPIDAS: EL ESQUEMA v2 (10-dic-2026)
+ *
+ * El fichero sube a "v":2 y estrena la clave "borrados", que es la lista de
+ * apuntes borrados a mano -- pares (tipo, epoch) de repostaje, bombona_compra y
+ * bombona_cambio. NO es un adorno: borrar un apunte lo quitaba de la NVS y de
+ * los CSV de /sdcard/vehiculo, pero su fila puede seguir en el repostajes.csv o el
+ * bombonas.csv DE UN VIAJE, que es lo que lee la importacion unica. En una placa
+ * con la NVS vacia, o al cambiar la tarjeta, el apunte volvia. Con la lapida,
+ * TODOS los caminos de importacion preguntan antes de meterlo (los dos de este
+ * fichero y los dos que leen los CSV de la tarjeta, ver repostajes.c y
+ * bombonas.c), y el borrado viaja a la otra placa como viaja un apunte.
+ *
+ * Al IMPORTAR una lapida se hace algo mas que saltarsela: se apunta aqui (para
+ * que siga viajando) y se quita el apunte de la NVS si estaba. Si solo se
+ * saltara, esta placa lo conservaria y lo volveria a escribir en el JSON, o sea
+ * que el borrado no llegaria nunca a la otra y volveria al cambiar la tarjeta.
+ *
+ * Se lee v1 y v2: un fichero v1 (sin "borrados") se importa como siempre, con
+ * lista de lapidas vacia, para no dejar tirada una tarjeta de antes. Al
+ * escribir siempre se pone v2.
  */
 #include "historicos_sd.h"
 
@@ -57,6 +78,7 @@
 #include "freertos/task.h"
 
 #include "bombonas.h"
+#include "historicos_borrados.h"
 #include "repostajes.h"
 
 static const char *TAG = "historicos_sd";
@@ -67,24 +89,37 @@ static const char *TAG = "historicos_sd";
 #define HIST_RUTA_TMP HIST_RUTA ".tmp"
 
 /* Version del formato. Si un dia cambia la forma del JSON se sube esto, y las
- * placas con la version vieja se niegan a importar en vez de leer mal. */
-#define HIST_VERSION  1
+ * placas con la version vieja se niegan a importar en vez de leer mal.
+ * v2 = v1 + la clave "borrados" (las lapidas, ver la cabecera). Se ACEPTA v1
+ * al leer porque una tarjeta de antes de esta version no tiene lapidas que
+ * perder: se importa como siempre y se reescribe ya en v2. */
+#define HIST_VERSION  2
+#define HIST_VERSION_MIN 1   /* la mas vieja que se entiende */
 
 /* Tope del texto. Los tres historicos llenos (40 repostajes + 40 compras +
- * 12 cambios) ocupan ~8 KB; 12 KB dejan aire y valen tambien de tope al leer. */
-#define HIST_JSON_MAX  (12 * 1024)
+ * 12 cambios) ocupan ~7 KB, pero desde la v2 llevan compania: 64 lapidas por
+ * tipo son 192 x ~44 B = ~8,5 KB. 24 KB dejan aire y valen tambien de tope al
+ * leer; con los 12 KB de la v1, una placa con muchas lapidas habria dejado de
+ * escribir el fichero sin mas sintoma que un error en el log. */
+#define HIST_JSON_MAX  (24 * 1024)
 
 /* Tope de entradas que se miran de cada lista del JSON: un fichero retocado a
  * mano no puede dejar la placa escribiendo la NVS sin fin. */
 #define HIST_ENTRADAS_MAX 100
+
+/* Tope de lapidas que se leen del JSON: mas de las que caben en las tres listas
+ * (3 x 64) no puede venir de otra placa de este firmware. */
+#define HIST_BORRADOS_MAX (HIST_LAPIDA_TIPOS * HIST_LAPIDAS_POR_TIPO)
 
 /* Reintento de la exportacion pendiente (tarea "hist_sd"). */
 #define HIST_REINTENTO_MS 5000
 
 /* Cerrojo del bus SD, igual que csv_quitar_fila() (repostajes.c). */
 #define HIST_ESPERA_SD_MS 3000
-/* Al arrancar, no se puede esperar 3 s a la tarjeta: ~1 s y a seguir. */
-#define HIST_ESPERA_ARRANQUE_MS 1000
+/* Al LEER no se puede esperar 3 s a la tarjeta: ~1 s y a seguir. Vale igual para
+ * el arranque (la placa no puede quedarse parada) y para la descarga del portal
+ * (mejor un 500 que un movil colgado esperando). */
+#define HIST_ESPERA_LECTURA_MS 1000
 
 static SemaphoreHandle_t s_fich_mtx;  /* un exportar/importar a la vez */
 static SemaphoreHandle_t s_ini_mtx;   /* creacion de la tarea */
@@ -231,30 +266,92 @@ static void texto_de(const cJSON *obj, const char *clave, char *out, size_t out_
     }
 }
 
-/* ── Exportar ────────────────────────────────────────────────────────────── */
+/* ── Leer el fichero de la tarjeta (lo comparten importar y descargar) ───── */
 
-bool historicos_sd_exportar(void)
+/* Lee /sdcard/vehiculo/historicos.json entero en un buffer nuevo. Devuelve
+ * false si no se ha podido LEER (tarjeta ocupada o caida, o un fichero mas
+ * grande que el tope, que no es de este firmware y a medias diria cosas que no
+ * son). *no_existe se pone a true cuando el fichero simplemente NO ESTA, que no
+ * es un error: una tarjeta nueva no tiene por que traer historicos.
+ *
+ * Si devuelve true y no es "no existe", *buf trae el texto y *len su tamano; el
+ * buffer se libera con heap_caps_free(). Un fichero VACIO devuelve buffer y
+ * len 0: quien llama decide si eso es "no hay nada". */
+static bool leer_json(char **buf, size_t *len, bool *no_existe)
 {
-    asegurar();
-    if (s_fich_mtx == NULL) return false;
+    *buf = NULL;
+    *len = 0;
+    *no_existe = false;
 
-    xSemaphoreTake(s_fich_mtx, portMAX_DELAY);
-    /* La bandera se apaga ANTES de fotografiar la NVS (ver la cabecera). */
-    s_sucio = false;
-
-    /* Sin tarjeta (o soltada a proposito desde Ajustes) no se intenta: la tarea
-     * ya lo evita, y asi un /api/historicos/guardar sin tarjeta contesta el 500
-     * de una vez en vez de pelearse con el bus. La bandera se queda puesta. */
-    const datalogger_sd_estado_t est = datalogger_sd_estado();
-    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) {
-        ESP_LOGW(TAG, "no hay tarjeta: no he escrito %s (queda pendiente)", HIST_RUTA);
-        s_sucio = true;
-        xSemaphoreGive(s_fich_mtx);
+    if (!camera_sd_bus_lock(HIST_ESPERA_LECTURA_MS)) {
+        ESP_LOGW(TAG, "SD ocupada: no he podido leer %s", HIST_RUTA);
+        return false;
+    }
+    FILE *f = fopen(HIST_RUTA, "r");
+    if (f == NULL) {
+        const int e_abrir = errno;   /* soltar el cerrojo puede pisar errno */
+        camera_sd_bus_unlock();
+        if (e_abrir == ENOENT) {
+            *no_existe = true;
+            return true;
+        }
+        ESP_LOGW(TAG, "no puedo abrir %s (%s)", HIST_RUTA, strerror(e_abrir));
         return false;
     }
 
+    char *tmp = heap_caps_malloc(HIST_JSON_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (tmp == NULL) tmp = malloc(HIST_JSON_MAX);
+    if (tmp == NULL) {
+        fclose(f);
+        camera_sd_bus_unlock();
+        ESP_LOGE(TAG, "sin memoria para leer %s", HIST_RUTA);
+        return false;
+    }
+
+    const size_t n = fread(tmp, 1, HIST_JSON_MAX - 1, f);
+    bool bien = !ferror(f);
+    if (bien && fgetc(f) != EOF) {
+        /* Un fichero mas grande que el tope no es de este firmware: no se
+         * parsea a medias (diria cosas que no son). */
+        ESP_LOGW(TAG, "%s pasa de %d B: no se toca", HIST_RUTA, HIST_JSON_MAX);
+        bien = false;
+    }
+    if (fclose(f) != 0) bien = false;
+    camera_sd_bus_unlock();
+
+    if (!bien) {
+        heap_caps_free(tmp);
+        return false;
+    }
+    *buf = tmp;
+    *len = n;
+    return true;
+}
+
+/* ── Texto del JSON (lo comparten el guardado y la descarga) ─────────────── */
+
+/* Cuantos apuntes de cada tipo han entrado en el texto. Es lo que se dice por el
+ * log: sin esto habria que volver a leer la NVS solo para contarlo. */
+typedef struct {
+    int repostajes;
+    int compras;
+    int cambios;
+    int lapidas;
+} cuentas_t;
+
+/* Construye el JSON con lo que hay AHORA en la NVS: los tres historicos y las
+ * lapidas. El buffer lo libera quien llama con heap_caps_free(). NULL si no hay
+ * memoria o si el texto no cabe en HIST_JSON_MAX (mejor no publicar el fichero
+ * que publicarlo cortado). NO toca la tarjeta: la usan igual el guardado (que
+ * luego lo escribe) y la descarga (que lo sirve si el fichero no esta). */
+static char *construir_json(cuentas_t *cta, size_t *len)
+{
+    *len = 0;
+    memset(cta, 0, sizeof *cta);
+
     /* La fuente de la verdad es la NVS. Se lee ANTES de coger el cerrojo de la
-     * SD: estos lectores pueden cogerlo ellos mismos. */
+     * SD: estos lectores pueden cogerlo ellos mismos (la importacion unica de
+     * los CSV de la tarjeta). */
     repostajes_t rep;
     bombonas_compras_t compras;
     bombonas_t camb;
@@ -264,16 +361,17 @@ bool historicos_sd_exportar(void)
     repostajes_cargar(&rep);
     bombonas_compras_cargar(&compras);
     bombonas_get(&camb);
+    cta->repostajes = rep.n;
+    cta->compras    = compras.n;
+    cta->cambios    = (int)camb.n;
 
     /* El texto va a PSRAM (la interna de esta placa va muy justa); si no hay,
      * se intenta en la normal antes de rendirse. */
     char *buf = heap_caps_malloc(HIST_JSON_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (buf == NULL) buf = malloc(HIST_JSON_MAX);
     if (buf == NULL) {
-        ESP_LOGE(TAG, "sin memoria para el JSON: no he guardado los historicos");
-        s_sucio = true;
-        xSemaphoreGive(s_fich_mtx);
-        return false;
+        ESP_LOGE(TAG, "sin memoria para el JSON");
+        return NULL;
     }
 
     char *p = buf;
@@ -310,15 +408,61 @@ bool historicos_sd_exportar(void)
         cabe = poner(&p, &queda, "%s%lu", i ? "," : "",
                      (unsigned long)camb.cambios[i]);
     }
+    /* Las lapidas SIEMPRE, aunque esten vacias: es lo que le dice a la otra
+     * placa (y a quien mire el fichero) que esta version las tiene en cuenta. */
+    if (cabe) cabe = poner(&p, &queda, "],\"borrados\":[");
+    bool primera = true;
+    for (int t = 0; cabe && t < HIST_LAPIDA_TIPOS; t++) {
+        uint32_t ep[HIST_LAPIDAS_POR_TIPO];
+        const int n = historicos_borrados_lista((hist_lapida_tipo_t)t, ep,
+                                                HIST_LAPIDAS_POR_TIPO);
+        for (int i = 0; i < n && cabe; i++) {
+            cabe = poner(&p, &queda, "%s{\"tipo\":\"%s\",\"epoch\":%lu}",
+                         primera ? "" : ",",
+                         historicos_borrados_nombre((hist_lapida_tipo_t)t),
+                         (unsigned long)ep[i]);
+            primera = false;
+            cta->lapidas++;
+        }
+    }
     if (cabe) cabe = poner(&p, &queda, "]}");
     if (!cabe) {
-        ESP_LOGE(TAG, "el JSON no cabe en %d B: no se guarda", HIST_JSON_MAX);
+        ESP_LOGE(TAG, "el JSON no cabe en %d B: no se publica", HIST_JSON_MAX);
         heap_caps_free(buf);
+        return NULL;
+    }
+    *len = (size_t)(p - buf);
+    return buf;
+}
+
+bool historicos_sd_exportar(void)
+{
+    asegurar();
+    if (s_fich_mtx == NULL) return false;
+
+    xSemaphoreTake(s_fich_mtx, portMAX_DELAY);
+    /* La bandera se apaga ANTES de fotografiar la NVS (ver la cabecera). */
+    s_sucio = false;
+
+    /* Sin tarjeta (o soltada a proposito desde Ajustes) no se intenta: la tarea
+     * ya lo evita, y asi un /api/historicos/guardar sin tarjeta contesta el 500
+     * de una vez en vez de pelearse con el bus. La bandera se queda puesta. */
+    const datalogger_sd_estado_t est = datalogger_sd_estado();
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) {
+        ESP_LOGW(TAG, "no hay tarjeta: no he escrito %s (queda pendiente)", HIST_RUTA);
         s_sucio = true;
         xSemaphoreGive(s_fich_mtx);
         return false;
     }
-    const size_t len = (size_t)(p - buf);
+
+    cuentas_t cta;
+    size_t len = 0;
+    char *buf = construir_json(&cta, &len);
+    if (buf == NULL) {
+        s_sucio = true;
+        xSemaphoreGive(s_fich_mtx);
+        return false;
+    }
 
     bool escrito = false;
     if (!camera_sd_bus_lock(HIST_ESPERA_SD_MS)) {
@@ -346,14 +490,66 @@ bool historicos_sd_exportar(void)
 
     if (escrito) {
         ESP_LOGI(TAG, "historicos guardados en %s (%u B): %d repostajes, "
-                      "%d compras, %u cambios",
-                 HIST_RUTA, (unsigned)len, rep.n, compras.n, (unsigned)camb.n);
+                      "%d compras, %d cambios, %d lapidas",
+                 HIST_RUTA, (unsigned)len, cta.repostajes, cta.compras,
+                 cta.cambios, cta.lapidas);
     } else {
         /* Sin fichero bueno: queda pendiente y la tarea lo reintenta. */
         s_sucio = true;
     }
     xSemaphoreGive(s_fich_mtx);
     return escrito;
+}
+
+/* ── El JSON, tal cual, para la descarga del portal ──────────────────────── */
+
+char *historicos_sd_texto_json(size_t *len)
+{
+    if (len != NULL) *len = 0;
+    asegurar();
+    if (s_fich_mtx == NULL) return NULL;
+
+    xSemaphoreTake(s_fich_mtx, portMAX_DELAY);
+
+    /* Tarjeta que falla (no montada, soltada, con escrituras fallando) es un
+     * error DE VERDAD: el portal contesta 500, mismo criterio que al importar. */
+    const datalogger_sd_estado_t est = datalogger_sd_estado();
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA || est == DL_SD_FALLOS) {
+        ESP_LOGW(TAG, "no hay tarjeta que leer (estado %d): no hay JSON que dar",
+                 (int)est);
+        xSemaphoreGive(s_fich_mtx);
+        return NULL;
+    }
+
+    char *buf = NULL;
+    size_t n = 0;
+    bool no_existe = false;
+    if (!leer_json(&buf, &n, &no_existe)) {
+        xSemaphoreGive(s_fich_mtx);
+        return NULL;
+    }
+
+    if (no_existe || n == 0) {
+        /* No hay fichero (tarjeta nueva) o esta vacio: se GENERA. Lo que NO se
+         * hace es exportar primero, porque exportar reescribe la tarjeta con la
+         * NVS de ESTA placa y borraria los apuntes que traiga de otra y todavia
+         * no se hayan importado (para eso esta /api/historicos/recuperar). Aqui
+         * solo se lee. */
+        heap_caps_free(buf);
+        cuentas_t cta;
+        buf = construir_json(&cta, &n);
+        if (buf == NULL) {
+            ESP_LOGW(TAG, "no he podido generar el JSON de la descarga");
+            xSemaphoreGive(s_fich_mtx);
+            return NULL;
+        }
+        ESP_LOGI(TAG, "%s no estaba: se da el JSON generado de la NVS (%u B)",
+                 HIST_RUTA, (unsigned)n);
+    }
+
+    xSemaphoreGive(s_fich_mtx);
+    if (len != NULL) *len = n;
+    return buf;
 }
 
 /* ── Importar ────────────────────────────────────────────────────────────── */
@@ -396,56 +592,17 @@ bool historicos_sd_importar(int *nuevas)
 
     xSemaphoreTake(s_fich_mtx, portMAX_DELAY);
 
-    char *buf = heap_caps_malloc(HIST_JSON_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (buf == NULL) buf = malloc(HIST_JSON_MAX);
-    if (buf == NULL) {
-        ESP_LOGE(TAG, "sin memoria para leer %s", HIST_RUTA);
+    char *buf = NULL;
+    size_t len = 0;
+    bool no_existe = false;
+    if (!leer_json(&buf, &len, &no_existe)) {
         xSemaphoreGive(s_fich_mtx);
         return false;
     }
-
-    bool leido = false;
-    bool no_existe = false;
-    size_t len = 0;
-
-    if (!camera_sd_bus_lock(HIST_ESPERA_ARRANQUE_MS)) {
-        /* Se llama al arrancar: la placa no puede quedarse esperando a la SD. */
-        ESP_LOGW(TAG, "SD ocupada: no he podido leer %s", HIST_RUTA);
-    } else {
-        FILE *f = fopen(HIST_RUTA, "r");
-        if (f == NULL) {
-            if (errno == ENOENT) {
-                no_existe = true;
-            } else {
-                ESP_LOGW(TAG, "no puedo abrir %s (%s)", HIST_RUTA, strerror(errno));
-            }
-        } else {
-            len = fread(buf, 1, HIST_JSON_MAX - 1, f);
-            bool bien = !ferror(f);
-            if (bien) {
-                /* Un fichero mas grande que el tope no es de este firmware: no
-                 * se parsea a medias (diria cosas que no son). */
-                if (fgetc(f) != EOF) {
-                    ESP_LOGW(TAG, "%s pasa de %d B: no se toca", HIST_RUTA, HIST_JSON_MAX);
-                    bien = false;
-                }
-            }
-            if (fclose(f) != 0) bien = false;
-            leido = bien;
-        }
-        camera_sd_bus_unlock();
-    }
-
     if (no_existe) {
-        heap_caps_free(buf);
         xSemaphoreGive(s_fich_mtx);
         ESP_LOGI(TAG, "%s no existe: 0 nuevas (no es un error)", HIST_RUTA);
         return true;
-    }
-    if (!leido) {
-        heap_caps_free(buf);
-        xSemaphoreGive(s_fich_mtx);
-        return false;
     }
     if (len == 0) {
         /* Un fichero vacio se trata como "no hay nada", no como tarjeta rota. */
@@ -464,13 +621,58 @@ bool historicos_sd_importar(int *nuevas)
         xSemaphoreGive(s_fich_mtx);
         return false;
     }
+    /* Se entiende de HIST_VERSION_MIN a HIST_VERSION. La v1 (una tarjeta de
+     * antes de las lapidas) entra igual: no trae la clave "borrados" y se lee
+     * con la lista vacia, que es la verdad de lo que aquel firmware sabia. */
     const cJSON *jv = cJSON_GetObjectItemCaseSensitive(j, "v");
-    if (!cJSON_IsNumber(jv) || jv->valueint != HIST_VERSION) {
-        ESP_LOGW(TAG, "%s: version no soportada (v=%d, se espera %d): no importo",
-                 HIST_RUTA, cJSON_IsNumber(jv) ? jv->valueint : -1, HIST_VERSION);
+    const int v = cJSON_IsNumber(jv) ? jv->valueint : -1;
+    if (v < HIST_VERSION_MIN || v > HIST_VERSION) {
+        ESP_LOGW(TAG, "%s: version no soportada (v=%d, se entiende de %d a %d): no importo",
+                 HIST_RUTA, v, HIST_VERSION_MIN, HIST_VERSION);
         cJSON_Delete(j);
         xSemaphoreGive(s_fich_mtx);
         return false;
+    }
+
+    int total = 0;
+    int lapidas = 0;
+    const cJSON *arr = NULL;
+    const cJSON *it = NULL;
+
+    /* ── Lapidas: LO PRIMERO, antes de sumar nada ──
+     * El borrado de la otra placa tiene que valer aqui: se apunta (para que siga
+     * viajando) y, si el apunte esta en la NVS de esta placa, se quita. Si solo
+     * se saltara, esta placa lo conservaria y lo volveria a escribir en el JSON,
+     * o sea que el borrado no llegaria nunca a la otra y volveria al cambiar la
+     * tarjeta. Va ANTES de leer la NVS a proposito: esa lectura puede acabar en
+     * la importacion unica de los CSV de la tarjeta, y para entonces las lapidas
+     * ya tienen que estar apuntadas. */
+    arr = cJSON_GetObjectItemCaseSensitive(j, "borrados");
+    if (cJSON_IsArray(arr)) {
+        int vistas = 0;
+        cJSON_ArrayForEach(it, arr) {
+            if (++vistas > HIST_BORRADOS_MAX) {
+                ESP_LOGW(TAG, "mas de %d lapidas en el JSON: el resto se ignora",
+                         HIST_BORRADOS_MAX);
+                break;
+            }
+            const cJSON *jtipo = cJSON_GetObjectItemCaseSensitive(it, "tipo");
+            if (!cJSON_IsString(jtipo) || jtipo->valuestring == NULL) continue;
+            /* Tipo que no conocemos (otro firmware mas nuevo): se ignora, que es
+             * lo unico que se puede hacer con el sin inventarse su historico. */
+            const hist_lapida_tipo_t tipo = historicos_borrados_tipo(jtipo->valuestring);
+            if (tipo == HIST_LAPIDA_TIPOS) continue;
+            const uint32_t ep = epoch_de(it, "epoch");
+            if (ep < 1000000000u) continue;          /* reloj sin poner en hora */
+            historicos_borrados_anotar(tipo, ep);
+            switch (tipo) {
+                case HIST_LAPIDA_REPOSTAJE:      repostajes_borrar(ep); break;
+                case HIST_LAPIDA_BOMBONA_COMPRA: bombonas_compra_borrar(ep); break;
+                case HIST_LAPIDA_BOMBONA_CAMBIO: bombonas_cambio_borrar(ep); break;
+                default: break;
+            }
+            ++lapidas;
+        }
     }
 
     /* Foto de la NVS. Las funciones de apuntar ya deduplican solas, pero con
@@ -486,10 +688,6 @@ bool historicos_sd_importar(int *nuevas)
     repostajes_cargar(&rep);
     bombonas_compras_cargar(&compras);
 
-    int total = 0;
-    const cJSON *arr = NULL;
-    const cJSON *it = NULL;
-
     /* ── Repostajes ── */
     arr = cJSON_GetObjectItemCaseSensitive(j, "repostajes");
     if (cJSON_IsArray(arr)) {
@@ -502,6 +700,9 @@ bool historicos_sd_importar(int *nuevas)
             }
             const uint32_t ep = epoch_de(it, "epoch");
             if (ep < 1000000000u) continue;          /* reloj sin poner en hora */
+            /* Borrado a mano: no vuelve. Es el caso que las lapidas existen
+             * para tapar. */
+            if (historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE, ep)) continue;
             if (repostaje_en(&rep, ep)) continue;    /* ya estaba en la NVS */
             const uint32_t km = km_de(it);
             const float litros = float_de(it, "litros", 2000.0f);
@@ -528,6 +729,7 @@ bool historicos_sd_importar(int *nuevas)
             }
             const uint32_t ep = epoch_de(it, "epoch");
             if (ep < 1000000000u) continue;
+            if (historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA, ep)) continue;
             if (compra_en(&compras, ep)) continue;
             /* Se filtra ANTES de convertir: pasar un double negativo o enorme a
              * unsigned es comportamiento indefinido. Mismo rango que el portal
@@ -543,7 +745,9 @@ bool historicos_sd_importar(int *nuevas)
         }
     }
 
-    /* ── Cambios de bombona: la lista es de numeros sueltos ── */
+    /* ── Cambios de bombona: la lista es de numeros sueltos ──
+     * La lapida la mira bombonas_cambio_poner(), que es la otra puerta por la
+     * que entra un cambio con fecha (y asi cualquier llamador futuro la ve). */
     arr = cJSON_GetObjectItemCaseSensitive(j, "bombonas_cambios");
     if (cJSON_IsArray(arr)) {
         int vistos = 0;
@@ -565,8 +769,11 @@ bool historicos_sd_importar(int *nuevas)
     xSemaphoreGive(s_fich_mtx);
 
     if (nuevas != NULL) *nuevas = total;
-    if (total > 0) {
-        ESP_LOGW(TAG, "importados de la tarjeta %d apuntes que no estaban en la NVS", total);
+    /* Se reexporta tambien cuando solo han llegado lapidas: la lista de esta
+     * placa acaba de crecer y el fichero tiene que llevarla a la otra. */
+    if (total > 0 || lapidas > 0) {
+        ESP_LOGW(TAG, "importado de la tarjeta: %d apuntes nuevos, %d lapidas aplicadas",
+                 total, lapidas);
         /* Se reescribe el fichero completo (lo de esta placa + lo importado):
          * si no, la otra placa se quedaria con la foto vieja y cada cambio de
          * tarjeta iria perdiendo lo de la anterior. */

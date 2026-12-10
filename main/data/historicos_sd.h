@@ -17,22 +17,30 @@
  *     duplicar (la clave es epoch + tipo de apunte). Se llama al arrancar,
  *     despues de montar la SD y de cargar la NVS, y tambien desde el portal.
  *
- * Forma exacta del fichero (version 1). El epoch es el de siempre: la hora
- * LOCAL del apunte, la misma del CSV y de la NVS. NO se pasa a UTC a proposito:
- * el historico se enseña por dias locales y convertirlo lo cambiaria de dia al
- * cruzar husos, ademas de no cuadrar con el de la otra placa.
+ * Forma exacta del fichero (version 2, 10-dic-2026). El epoch es el de siempre:
+ * la hora LOCAL del apunte, la misma del CSV y de la NVS. NO se pasa a UTC a
+ * proposito: el historico se enseña por dias locales y convertirlo lo cambiaria
+ * de dia al cruzar husos, ademas de no cuadrar con el de la otra placa.
  *
- *   {"v":1,
+ *   {"v":2,
  *    "repostajes":[{"epoch":1234567890,"km":124302,"litros":72.63,
  *                   "importe":119.04,"moneda":"EUR"}],
  *    "bombonas_compras":[{"epoch":1234567890,"cuantas":1,"precio":19.9,
  *                         "moneda":"EUR"}],
- *    "bombonas_cambios":[1234567890,1234567891]}
+ *    "bombonas_cambios":[1234567890,1234567891],
+ *    "borrados":[{"tipo":"repostaje","epoch":1234567888}]}
+ *
+ * "borrados" son las LAPIDAS: los apuntes que se han borrado a mano, de los
+ * tipos "repostaje", "bombona_compra" y "bombona_cambio". Viajan para que el
+ * borrado llegue a la otra placa y para que no vuelva desde el CSV de un viaje
+ * (ver historicos_borrados.h). Un fichero v1 (sin esa clave) se lee como si la
+ * lista estuviera vacia; siempre se escribe en v2.
  *
  * Nada de esto es imprescindible para arrancar: si la tarjeta falla, se avisa
  * en el log (y el portal contesta 500) y la pantalla sigue con la NVS. */
 
 #include <stdbool.h>
+#include <stddef.h>   /* size_t del buffer de historicos_sd_texto_json() */
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -56,13 +64,30 @@ bool historicos_sd_exportar(void);
  * anadido (0 si el fichero no existe, que NO es un error: una tarjeta recien
  * formateada no tiene historicos).
  *
- * Si tras importar hay apuntes nuevos se reexporta, para que el fichero quede
- * completo tambien con lo que ya tenia esta placa.
+ * Respeta las LAPIDAS de las dos direcciones: se salta los apuntes borrados a
+ * mano (aqui y en la importacion de los CSV), y las lapidas que traiga el
+ * fichero se apuntan en esta placa y borran de su NVS el apunte que ya
+ * estuviera. Ver historicos_borrados.h.
+ *
+ * Si tras importar hay apuntes nuevos o lapidas nuevas se reexporta, para que el
+ * fichero quede completo tambien con lo que ya tenia esta placa.
  *
  * Devuelve false solo si la tarjeta falla de verdad (no montada, soltada, con
  * escrituras fallando, fichero ilegible o version que no se entiende): es lo
  * que el portal convierte en 500. */
 bool historicos_sd_importar(int *nuevas);
+
+/* El JSON tal cual, para la descarga del portal (GET /data/historicos.json):
+ * el contenido de /sdcard/vehiculo/historicos.json y, si el fichero no esta (o
+ * esta vacio), el que se generaria ahora mismo con lo que hay en la NVS.
+ *
+ * OJO: generar NO es exportar. Aqui no se escribe en la tarjeta a proposito:
+ * exportar reescribiria el fichero con la NVS de ESTA placa y borraria lo que
+ * traiga de otra y aun no se haya importado (eso es /api/historicos/recuperar).
+ *
+ * *len recibe el tamano. El buffer lo libera quien llama con heap_caps_free().
+ * NULL si no hay tarjeta usable y no se puede generar (el portal contesta 500). */
+char *historicos_sd_texto_json(size_t *len);
 
 /* Pide una exportacion DIFERIDA (bandera de "hay cambios" + aviso a la tarea
  * "hist_sd"). La llaman repostajes.c y bombonas.c despues de apuntar o borrar.

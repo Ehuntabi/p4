@@ -51,7 +51,9 @@ void repostajes_cargar(repostajes_t *out);
  * (372 EUR que no existen) y el historico se lee de la NVS, no del CSV, asi que
  * no habia forma de quitarlos sin borrar la NVS entera.
  *
- * Borra SOLO la entrada de la NVS: si su fila sigue en el CSV, volveria en una
- * importacion desde cero (NVS vacia). Devuelve false si no habia ninguna
- * entrada con esa fecha. */
+ * Borra la entrada de la NVS, quita su fila de /sdcard/vehiculo/repostajes.csv
+ * y deja una LAPIDA (tipo, epoch) para que no vuelva desde el CSV DE UN VIAJE ni
+ * desde la otra placa (ver historicos_borrados.h: el borrado tiene que viajar, o
+ * el apunte resucita al cambiar la tarjeta). Devuelve false si no habia ninguna
+ * entrada con esa fecha, y entonces NO se apunta lapida: no se borro nada. */
 bool repostajes_borrar(uint32_t epoch);

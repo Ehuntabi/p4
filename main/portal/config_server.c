@@ -1157,6 +1157,41 @@ static esp_err_t handle_api_historicos_recuperar(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* GET /data/historicos.json -> el JSON que viaja en la tarjeta, como descarga.
+ *
+ * Pedido del duenno (10-dic-2026): el fichero que va de una placa a otra
+ * tambien se puede bajar al ordenador, para mirarlo o guardarlo. Si el fichero
+ * no esta (tarjeta nueva) se sirve el JSON generado con la NVS; lo que NO se
+ * hace es exportarlo primero, porque exportar reescribe la tarjeta con la NVS de
+ * ESTA placa y borraria lo que traiga de otra sin importar (eso es /recuperar).
+ *
+ * Nivel de las DESCARGAS DE DATOS (clave del portal o la de administracion),
+ * como los .csv/.tar: solo entrega el historico. Va en el servidor PESADO
+ * (8081) con el resto de lo que recorre la tarjeta: generar el JSON puede acabar
+ * en la importacion unica de los CSV de los viajes, y en el ligero dejaria muda
+ * /api/state mientras dura. */
+static esp_err_t handle_data_historicos_json(httpd_req_t *req)
+{
+    REQUIRE_AUTH_PORTAL_O_ADMIN(req);
+    size_t len = 0;
+    char *txt = historicos_sd_texto_json(&len);
+    if (txt == NULL) {
+        /* Tarjeta que falla (no montada, soltada, I/O): 500 en TEXTO, que es lo
+         * que se ve en el navegador al pulsar la descarga. */
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_sendstr(req, "No se ha podido leer el historico de la tarjeta "
+                                "(sin tarjeta, o la tarjeta falla)\n");
+        return ESP_OK;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Content-Disposition",
+                       "attachment; filename=\"historicos.json\"");
+    const esp_err_t e = httpd_resp_send(req, txt, len);
+    heap_caps_free(txt);
+    return e;
+}
+
 // Start the HTTP configuration server
 
 
@@ -1207,7 +1242,7 @@ static esp_err_t arranca_pesado(void)
     cfg_heavy.recv_wait_timeout = 30;
     cfg_heavy.max_open_sockets = 4;
     cfg_heavy.lru_purge_enable = true;
-    cfg_heavy.max_uri_handlers = 28;   /* 27 registrados (10-dic-2026) */
+    cfg_heavy.max_uri_handlers = 29;   /* 28 registrados (10-dic-2026) */
     cfg_heavy.max_resp_headers = 16;
     esp_err_t e = httpd_start(&server_heavy, &cfg_heavy);
     if (e != ESP_OK) {
@@ -1277,6 +1312,9 @@ registrar(server_heavy, &uri_hist);
     registrar(server_heavy, &uri_hist_guardar);
     httpd_uri_t uri_hist_recuperar = { .uri = "/api/historicos/recuperar", .method = HTTP_POST, .handler = handle_api_historicos_recuperar };
     registrar(server_heavy, &uri_hist_recuperar);
+    /* Y el fichero en si, para bajarlo al ordenador (10-dic-2026). */
+    httpd_uri_t uri_data_hist_json = { .uri = "/data/historicos.json", .method = HTTP_GET, .handler = handle_data_historicos_json };
+    registrar(server_heavy, &uri_data_hist_json);
     httpd_register_err_handler(server_heavy, HTTPD_404_NOT_FOUND, http_404_error_handler);
     ESP_LOGI(TAG, "servidor pesado (puerto %d) arriba", PORTAL_HEAVY_PORT);
     return ESP_OK;

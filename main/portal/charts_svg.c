@@ -951,6 +951,9 @@ esp_err_t handle_data_index(httpd_req_t *req)
            * si (/data/viajes) es ligera y se queda en el puerto de siempre. */
           "<a href='/data/viajes'><b>viajes</b></a>"
           "<a href='" PORTAL_HEAVY_BASE "/data/historico.tar'>historico</a>"
+          /* El JSON que viaja en la tarjeta (repostajes, bombonas y lapidas),
+           * para bajarlo y mirarlo en el ordenador (10-dic-2026). */
+          "<a href='" PORTAL_HEAVY_BASE "/data/historicos.json'>historicos.json</a>"
         "</div>"
         "</body></html>";
     httpd_resp_sendstr(req, html);
