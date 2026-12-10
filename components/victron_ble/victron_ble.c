@@ -91,6 +91,9 @@ void victron_ble_register_callback(victron_data_cb_t cb) { data_cb = cb; }
 static void ble_host_task(void *param);
 static int ble_gap_event_handler(struct ble_gap_event *event, void *arg);
 static void ble_app_on_sync(void);
+/* Higiene (10-dic-2026): sin reset_cb, un reset del controlador BT del C6 no
+ * deja ni una linea en el log y el escaneo se queda mudo sin explicacion. */
+static void ble_app_on_reset(int reason);
 
 static inline int32_t sign_extend(uint32_t value, uint8_t bits)
 {
@@ -182,6 +185,20 @@ void victron_ble_init(void)
         memcpy(legacy_aes_key, default_key, sizeof(legacy_aes_key));
     }
 
+    /* DETALLE POR ANUNCIO DESDE LA NVS (10-dic-2026). El flag ya existia
+     * (load_victron_debug/save_victron_debug en config_storage) pero NADIE lo
+     * leia: victron_debug_enabled nacia false y el interruptor de la UI no
+     * hacia nada, asi que el [DIAG] por anuncio y las tramas crudas eran
+     * inalcanzables. Aqui se carga al arrancar. Para encenderlo: exportar la
+     * configuracion a la SD, poner "victron_debug": true e importarla (el
+     * import reinicia la pantalla; ver config_backup.c:520). */
+    bool dbg_nvs = false;
+    if (load_victron_debug(&dbg_nvs) == ESP_OK) {
+        victron_debug_enabled = dbg_nvs;
+    }
+    ESP_LOGI(TAG, "detalle por anuncio (VDBG): %s",
+             victron_debug_enabled ? "ENCENDIDO" : "apagado");
+
     /* El controlador BT vive en el C6 y el HCI hay que engancharlo desde aqui
      * antes de arrancar NimBLE. En esp_hosted 2.x eran dos llamadas
      * (bt_controller_init + _enable) porque el nucleo llevaba dentro el pegamento
@@ -213,6 +230,10 @@ void victron_ble_init(void)
         return;
     }
     ble_hs_cfg.sync_cb = ble_app_on_sync;
+    /* Un reset del controlador del C6 (o del enlace esp_hosted) llega por aqui;
+     * sin este callback se perdia sin traza. Es solo visibilidad: la pila se
+     * re-sincroniza sola y sync_cb vuelve a correr. */
+    ble_hs_cfg.reset_cb = ble_app_on_reset;
     nimble_port_freertos_init(ble_host_task);
 }
 
@@ -295,6 +316,25 @@ static int                 s_scan_reintentos;
 static struct ble_npl_event s_ev_scan;
 static struct ble_npl_callout s_scan_callout;
 
+/* CONTADORES DE ANUNCIOS (10-dic-2026). Antes eran static DENTRO de
+ * ble_gap_event_handler(), o sea que "0 anuncios" no se podia ver desde fuera:
+ * sin un solo anuncio la linea [STATS] (cada 200) no llega a imprimirse nunca y
+ * un log sin [STATS] se confunde con "no se miro". Ahora son de fichero para que
+ * el latido de abajo pueda leerlos. Los escribe SOLO la tarea de NimBLE; se leen
+ * enteros (uint32_t alineado), no hace falta mas que volatile. */
+static volatile uint32_t      s_adv_total;
+static volatile uint32_t      s_adv_victron;
+
+/* Latido de recepcion: mientras el total siga a 0 sale una linea por minuto
+ * diciendolo; en cuanto llega el primer anuncio se calla (el [STATS] de cada
+ * 200 ya cuenta el volumen) y no se rearma. */
+#define STATS_LATIDO_MS 60000
+static struct ble_npl_callout s_stats_callout;
+/* El callout se crea en el sync. Si esa reserva fallara (RAM interna muy justa:
+ * el 09-dic hubo mempool OOM en plena faena) se deja sin latido en vez de
+ * tocar un callout a medio inicializar. */
+static bool s_stats_callout_ok;
+
 static void scan_aplicar(struct ble_npl_event *ev);
 
 static void scan_pedir(void)
@@ -343,15 +383,44 @@ static void scan_aplicar(struct ble_npl_event *ev)
             s_scan_reintentos = 0;
             atomic_store(&s_scan_activo, true);
             ESP_LOGI(TAG, "Started Victron BLE scan");
+            /* Latido de recepcion: dentro de un minuto se sabra si el C6 esta
+             * entregando anuncios o si el silencio es del camino RX. */
+            if (s_stats_callout_ok) {
+                ble_npl_callout_reset(&s_stats_callout,
+                                      ble_npl_time_ms_to_ticks32(STATS_LATIDO_MS));
+            }
         }
     } else if (!atomic_load(&s_scan_querido) && atomic_load(&s_scan_activo)) {
         ble_gap_disc_cancel();
         atomic_store(&s_scan_activo, false);
+        /* Con el escaneo parado (OTA) el latido sobra: se apaga. */
+        if (s_stats_callout_ok) ble_npl_callout_stop(&s_stats_callout);
         /* A4-03: la pausa corta cualquier tanda de reintentos; el proximo
          * reanude vuelve a tener su presupuesto completo. */
         s_scan_reintentos = 0;
         ESP_LOGW(TAG, "escaneo BLE PARADO (OTA de una pantalla en curso)");
     }
+}
+
+/* Latido de recepcion (ver el comentario de s_adv_total). Corre en la cola de
+ * NimBLE, igual que el callout de reintentos, asi que no hay carrera con el
+ * contador ni con el escaneo. */
+static void stats_latido(struct ble_npl_event *ev)
+{
+    (void)ev;
+    /* Escaneo parado (OTA) o pausado: no se rearma. */
+    if (!atomic_load(&s_scan_activo)) return;
+    if (s_adv_total == 0) {
+        ESP_LOGW(TAG, "[STATS] %d s de escaneo y 0 anuncios: el controlador del "
+                      "C6 no esta entregando nada por el HCI. Con los Victron "
+                      "encendidos esto apunta al camino RX (esp_hosted/CP), no a "
+                      "la pila de NimBLE",
+                 STATS_LATIDO_MS / 1000);
+        ble_npl_callout_reset(&s_stats_callout,
+                              ble_npl_time_ms_to_ticks32(STATS_LATIDO_MS));
+    }
+    /* Con anuncios llegando NO se rearma: el [STATS] de cada 200 ya da el
+     * volumen y aqui solo se buscaba distinguir 0 de "alguno". */
 }
 
 void victron_ble_escanear(bool activar)
@@ -387,6 +456,12 @@ static void ble_app_on_sync(void)
     /* El callout de reintento se cuelga de la misma cola (A4-03). */
     ble_npl_callout_init(&s_scan_callout, nimble_port_get_dflt_eventq(),
                          scan_aplicar, NULL);
+    /* Latido de recepcion (10-dic-2026), mismo patron que el callout de
+     * reintentos. ble_npl_callout_init es idempotente: en un re-sync reusa el
+     * bloque del pool en vez de reservar otro. */
+    s_stats_callout_ok = (ble_npl_callout_init(&s_stats_callout,
+                              nimble_port_get_dflt_eventq(),
+                              stats_latido, NULL) == 0);
     atomic_store(&s_sync_hecho, true);
     /* A5-07: NO se resetea s_scan_querido=true: un re-sync con una OTA en
      * curso (querido pedido false antes del sync) reencenderia el escaneo
@@ -394,6 +469,14 @@ static void ble_app_on_sync(void)
     atomic_store(&s_scan_activo, false);
     atomic_store(&s_scan_evento_en_cola, false);
     scan_pedir();
+}
+
+/* Reset del controlador del C6 visto desde el host (10-dic-2026). NimBLE ya
+ * re-sincroniza solo: esto solo lo deja escrito. */
+static void ble_app_on_reset(int reason)
+{
+    ESP_LOGW(TAG, "NimBLE: reset del controlador BT del C6 (reason=%d); "
+                  "se espera un nuevo sync", reason);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -846,8 +929,8 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
      * tenga vendorID == Victron (0x02E1), no solo los con MAC en NVS.
      * Asi descubrimos si el Orion llega con MAC distinta o si NINGUN
      * adv Victron mas alla de BMV+Solar llega al host. */
-    static uint32_t s_adv_total = 0;
-    static uint32_t s_adv_victron = 0;
+    /* Los contadores viven ahora en s_adv_total/s_adv_victron (arriba), para
+     * que el latido de recepcion pueda ver un 0 (10-dic-2026). */
     s_adv_total++;
 
     /* [CANARY] watermark del stack de la task NimBLE host: aqui corre
@@ -894,11 +977,16 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
                  mac_known ? "[NVS]" : "[unk]");
     }
 
-    /* Cada 200 advs totales, logue stats globales para ver volumen del scan. */
+    /* Cada 200 advs totales, logue stats globales para ver volumen del scan.
+     * INFO y no DEBUG (10-dic-2026): con CONFIG_LOG_MAXIMUM_LEVEL=3
+     * (sdkconfig:2178) ESP_LOGD se compila FUERA, asi que esta linea no salia
+     * nunca y no habia forma de ver si el C6 entregaba anuncios. */
     if ((s_adv_total % 200) == 0) {
-        ESP_LOGD(TAG, "[STATS] adv total=%lu, victron=%lu (%.1f%%)",
-                 (unsigned long)s_adv_total, (unsigned long)s_adv_victron,
-                 s_adv_total ? 100.0 * s_adv_victron / s_adv_total : 0.0);
+        uint32_t total = s_adv_total;
+        uint32_t victron = s_adv_victron;
+        ESP_LOGI(TAG, "[STATS] adv total=%lu, victron=%lu (%.1f%%)",
+                 (unsigned long)total, (unsigned long)victron,
+                 total ? 100.0 * victron / total : 0.0);
     }
 
     if (fields.mfg_data_len < offsetof(victronManufacturerData, victronEncryptedData) + 1)
