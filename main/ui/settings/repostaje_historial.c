@@ -26,6 +26,7 @@
  */
 #include "ui.h"
 #include "ui/widgets/ui_card.h"
+#include "ui/widgets/ui_modal.h"
 #include "data/repostajes.h"
 
 #include <stdio.h>
@@ -150,9 +151,47 @@ static void tabla_cabecera(lv_obj_t *card)
     }
 }
 
-static void tabla_dato(lv_obj_t *padre, const char *const *val)
+/* Callbacks de borrado (10-dic-2026): ver repostajes_borrar(). Un solo dialogo
+ * a la vez; la fecha viaja en el user_data de la fila. */
+static lv_obj_t *s_borrar_modal = NULL;
+static uint32_t  s_borrar_epoch = 0;
+static void hist_pintar(void);
+
+static void borrar_modal_cb(lv_event_t *e)
 {
-    lv_obj_t *row = fila_tabla(padre, 36);
+    const bool ok = (lv_event_get_user_data(e) != NULL);
+    if (ok) {
+        if (repostajes_borrar(s_borrar_epoch)) {
+            repostajes_cargar(&s_rep);
+            hist_pintar();
+        }
+    }
+    if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
+}
+
+static void fila_click_cb(lv_event_t *e)
+{
+    if (s_borrar_modal) return;              /* ya hay uno abierto */
+    s_borrar_epoch = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+
+    ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
+    cfg.title      = "Borrar repostaje";
+    cfg.msg        = "Se quita del historico y de la NVS.\nNo se puede deshacer.";
+    cfg.cancel_txt = "Cancelar";
+    cfg.ok_txt     = "Borrar";
+    cfg.color      = UI_COLOR_RED;
+    /* OJO: los botones del modal llaman a cfg.on_btn, NO a un evento de la raiz
+     * (el CLICKED de un hijo no sube al padre en LVGL). Sin esta linea el
+     * dialogo sale pero "Borrar" no hace nada (fallo del 10-dic). */
+    cfg.on_btn     = borrar_modal_cb;
+    s_borrar_modal = ui_modal_open(&cfg);
+    if (!s_borrar_modal) s_borrar_epoch = 0;
+}
+
+static void tabla_dato_epoch(lv_obj_t *padre, const char *const *val, uint32_t epoch)
+{
+    const lv_coord_t alto = 36;
+    lv_obj_t *row = fila_tabla(padre, alto);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_color(row, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_border_width(row, 1, 0);
@@ -166,6 +205,19 @@ static void tabla_dato(lv_obj_t *padre, const char *const *val)
         lv_obj_set_style_text_align(l, COLS_REPOSTAJES[i].alin, 0);
         lv_label_set_text(l, val[i] ? val[i] : "");
     }
+
+    /* Toda la fila es un boton: pulsa y pregunta si se borra. */
+    if (epoch) {
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(row, UI_COLOR_RED_DARK, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(row, fila_click_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)epoch);
+    }
+}
+
+static void tabla_dato(lv_obj_t *padre, const char *const *val)
+{
+    tabla_dato_epoch(padre, val, 0);
 }
 
 static lv_obj_t *lista(lv_obj_t *card, lv_coord_t alto)
@@ -348,7 +400,7 @@ static void tarjeta_tabla(void)
         litros_txt(r, litros, sizeof litros);
         total_txt(r, total, sizeof total);
         const char *val[NCOLS] = { fecha, km, precio, litros, total };
-        tabla_dato(body, val);
+        tabla_dato_epoch(body, val, r->epoch);
     }
 }
 

@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"   /* EXT_RAM_BSS_ATTR: estáticos solo-CPU en PSRAM */
 #include "esp_log.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -129,7 +130,7 @@ static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out)
     /* 1) Carpetas de sesion, las VIG_SES_MAX mas nuevas (el nombre lleva la fecha
      *    delante). Se filtran por forma -- 8 digitos, o 15 con '_' en medio -- en
      *    vez de por d_type: en FAT d_type puede venir como DT_UNKNOWN. */
-    static char ses[VIG_SES_MAX][VIG_SES_LEN];
+    static EXT_RAM_BSS_ATTR char ses[VIG_SES_MAX][VIG_SES_LEN];
     int ns = 0, s_total = 0;
     if (!camera_sd_bus_lock(2000)) return 0;
     DIR *dtop = opendir(VIG_SD_DIR_PATH);
@@ -225,7 +226,7 @@ static esp_err_t vig_sd_send(httpd_req_t *req, const char *base_dir, const char 
     sd_reader_abrir();
 
     httpd_resp_set_type(req, "image/jpeg");
-    static char buf[4096];   /* estatico: la pila del httpd la comparten mas handlers */
+    static EXT_RAM_BSS_ATTR char buf[4096];   /* estatico: la pila del httpd la comparten mas handlers */
     for (;;) {
         if (!camera_sd_bus_lock(2000)) break;
         const size_t r = fread(buf, 1, sizeof(buf), f);
@@ -308,7 +309,7 @@ esp_err_t handle_vigilancia_json(httpd_req_t *req)
     REQUIRE_AUTH(req);
     uint32_t ids[VIG_MAX]; time_t ts[VIG_MAX]; size_t lens[VIG_MAX];
     int n = camera_vig_list(ids, ts, lens, VIG_MAX);
-    static char sd_names[VIG_SD_MAX][VIG_NAME_LEN];
+    static EXT_RAM_BSS_ATTR char sd_names[VIG_SD_MAX][VIG_NAME_LEN];
     int sd_hay_mas = 0;
     const int sd_n = vig_sd_list(sd_names, VIG_SD_MAX, &sd_hay_mas);
 
@@ -405,7 +406,7 @@ esp_err_t handle_vigilancia(httpd_req_t *req) {
      * reciente, aun sin volcar) y luego el historial de la tarjeta. */
     uint32_t ids[VIG_MAX]; time_t ts[VIG_MAX]; size_t lens[VIG_MAX];
     int n = camera_vig_list(ids, ts, lens, VIG_MAX);
-    static char sd_names[VIG_SD_MAX][VIG_NAME_LEN];
+    static EXT_RAM_BSS_ATTR char sd_names[VIG_SD_MAX][VIG_NAME_LEN];
     int sd_hay_mas = 0;
     const int sd_n = vig_sd_list(sd_names, VIG_SD_MAX, &sd_hay_mas);
 

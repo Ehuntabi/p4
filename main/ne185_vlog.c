@@ -27,6 +27,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "watchdog.h"
 #include "esp_timer.h"
 
@@ -51,7 +52,7 @@ typedef struct {
     bool     shunt_fresh;    /* dato del shunt reciente */
 } vlog_entry_t;
 
-static vlog_entry_t      s_buf[MAX_ENTRIES];
+static EXT_RAM_BSS_ATTR vlog_entry_t s_buf[MAX_ENTRIES];
 static int               s_count;        /* muestras pendientes de volcar */
 static int               s_since_flush;
 static SemaphoreHandle_t s_mutex;

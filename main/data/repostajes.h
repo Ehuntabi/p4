@@ -45,3 +45,13 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
 
 /* Devuelve el historico (NVS, importando de la SD la primera vez). */
 void repostajes_cargar(repostajes_t *out);
+
+/* Borra del historico el apunte de esa fecha (epoch local). Lo pide el duenno
+ * desde el 10-dic-2026: se colaron en la NVS tres apuntes de banco de agosto
+ * (372 EUR que no existen) y el historico se lee de la NVS, no del CSV, asi que
+ * no habia forma de quitarlos sin borrar la NVS entera.
+ *
+ * Borra SOLO la entrada de la NVS: si su fila sigue en el CSV, volveria en una
+ * importacion desde cero (NVS vacia). Devuelve false si no habia ninguna
+ * entrada con esa fecha. */
+bool repostajes_borrar(uint32_t epoch);

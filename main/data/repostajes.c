@@ -265,6 +265,69 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
     }
 }
 
+/* Quita del CSV del vehiculo la fila de ese repostaje, si esta. Se reescribe en
+ * un .tmp y se renombra: un corte a medias deja el fichero bueno. Sin esto, una
+ * NVS vacia reimportaria el apunte borrado desde la tarjeta. */
+static void csv_quitar_fila(uint32_t epoch)
+{
+    char fecha[24];
+    time_t t = (time_t)epoch;
+    struct tm tm_l;
+    if (!localtime_r(&t, &tm_l)) return;
+    if (!strftime(fecha, sizeof fecha, "%Y-%m-%d %H:%M:%S", &tm_l)) return;
+
+    if (!camera_sd_bus_lock(3000)) return;
+    FILE *in = fopen(CSV_RUTA, "r");
+    if (!in) { camera_sd_bus_unlock(); return; }
+    FILE *out = fopen(CSV_RUTA ".tmp", "w");
+    if (!out) { fclose(in); camera_sd_bus_unlock(); return; }
+
+    char linea[LINEA_MAX];
+    bool quitada = false;
+    while (fgets(linea, sizeof linea, in)) {
+        /* La fila empieza por la misma fecha (el CSV la lleva en local). */
+        if (!quitada && strncmp(linea, fecha, strlen(fecha)) == 0) {
+            quitada = true;
+            continue;
+        }
+        fputs(linea, out);
+    }
+    fclose(in);
+    bool ok = (fflush(out) == 0) && (fclose(out) == 0);
+    if (ok && quitada) {
+        if (rename(CSV_RUTA ".tmp", CSV_RUTA) != 0) remove(CSV_RUTA ".tmp");
+    } else {
+        remove(CSV_RUTA ".tmp");     /* no habia fila o fallo: no se toca nada */
+    }
+    camera_sd_bus_unlock();
+    if (quitada) ESP_LOGW(TAG, "fila %s quitada de %s", fecha, CSV_RUTA);
+}
+
+bool repostajes_borrar(uint32_t epoch)
+{
+    if (!s_mtx) repostajes_init();
+
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool quitado = false;
+    for (int i = 0; i < s.n; i++) {
+        if (s.v[i].epoch != epoch) continue;
+        for (int k = i; k + 1 < s.n; k++) s.v[k] = s.v[k + 1];
+        s.n--;
+        quitado = true;
+        break;
+    }
+    if (quitado) guardar_locked();
+    const int quedan = s.n;
+    xSemaphoreGive(s_mtx);
+
+    if (quitado) {
+        csv_quitar_fila(epoch);      /* y su fila del CSV, si la hubiera */
+        ESP_LOGW(TAG, "repostaje borrado del historico: epoch %lu (quedan %d)",
+                 (unsigned long)epoch, quedan);
+    }
+    return quitado;
+}
+
 void repostajes_cargar(repostajes_t *out)
 {
     if (!out) return;

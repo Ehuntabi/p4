@@ -1,4 +1,5 @@
 #include "settings_panel.h"
+#include "esp_attr.h"
 #include "settings_common.h"
 
 /* Paginas ya separadas en sus propios ficheros (troceo de settings_panel.c). */
@@ -150,7 +151,7 @@ typedef struct settings_page_ctx_s settings_page_ctx_t;
 /* El tipo settings_page_ctx_t vive ahora en settings_common.h (lo usan varias
  * paginas ya separadas). */
 #define SETTINGS_PAGE_CTX_MAX 12
-static settings_page_ctx_t s_page_ctxs[SETTINGS_PAGE_CTX_MAX];
+static EXT_RAM_BSS_ATTR settings_page_ctx_t s_page_ctxs[SETTINGS_PAGE_CTX_MAX];
 static size_t s_page_ctx_count = 0;
 /* Cual de las paginas registradas es la del GPS. Se apunta al darla de alta y
  * NO se escribe el numero a mano: el indice es el orden de registro, asi que
