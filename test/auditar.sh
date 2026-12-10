@@ -378,8 +378,14 @@ echo "=== 8. La auditoria no puede estar mirando un BUILD VIEJO ==="
 # un firmware que ya no existe. Paso el 2-oct-2026: se auditaba build/ con horas
 # de retraso respecto al codigo.
 if [ -f "$H" ]; then
+    # El centinela es el .bin y NO build/config/sdkconfig.h (11-dic-2026): ese
+    # fichero solo se reescribe cuando cambia el sdkconfig, asi que un commit
+    # que solo toca codigo lo dejaba atras y la auditoria se ponia en rojo con
+    # el build al dia. El .bin se regenera en cada compilacion.
+    CENTINELA=build/joint_spl_145_control.bin
+    [ -f "$CENTINELA" ] || CENTINELA="$H"
     ultimo=$(git log -1 --format=%ct -- sdkconfig main components 2>/dev/null || echo 0)
-    mtime=$(stat -c %Y "$H" 2>/dev/null || echo 0)
+    mtime=$(stat -c %Y "$CENTINELA" 2>/dev/null || echo 0)
     if [ "$ultimo" -gt 0 ] && [ "$mtime" -lt "$ultimo" ]; then
         mal "el build es MAS VIEJO que el ultimo commit de codigo: recompila (scripts/build_p4.sh o release.sh) antes de auditar"
     else
