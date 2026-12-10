@@ -207,6 +207,33 @@ bool bombonas_deshacer(void)
     return ok;
 }
 
+bool bombonas_cambio_borrar(uint32_t epoch)
+{
+    if (!s_mtx) bombonas_init();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool quitado = false;
+    for (int i = 0; i < s.n; i++) {
+        if (s.cambios[i] != epoch) continue;
+        for (int k = i; k + 1 < s.n; k++) s.cambios[k] = s.cambios[k + 1];
+        s.n--;
+        s.cambios[s.n] = 0;
+        quitado = true;
+        break;
+    }
+    if (quitado) {
+        /* Solo se adopta si la NVS lo acepta (mismo criterio que deshacer). */
+        bombonas_t s_nuevo = s;
+        if (guardar_nvs_locked(&s_nuevo) != ESP_OK) {
+            quitado = false;
+            s = s_nuevo;   /* el array ya esta sin el; la NVS manda */
+        }
+    }
+    xSemaphoreGive(s_mtx);
+    if (quitado) ESP_LOGW(TAG, "cambio de bombona borrado: epoch %lu (quedan %u)",
+                          (unsigned long)epoch, s.n);
+    return quitado;
+}
+
 void bombonas_get(bombonas_t *out)
 {
     if (!out) return;
@@ -367,6 +394,39 @@ static bool compra_nvs_poner(const bombona_compra_t *c)
         pos--;
     }
     return true;
+}
+
+/* Quita del CSV del vehiculo la fila de esa compra (fecha al principio). Se
+ * reescribe en .tmp y se renombra, como en repostajes. */
+static void compra_csv_quitar_fila(uint32_t epoch)
+{
+    char fecha[24];
+    time_t t = (time_t)epoch;
+    struct tm tm_l;
+    if (!localtime_r(&t, &tm_l)) return;
+    if (!strftime(fecha, sizeof fecha, "%Y-%m-%d %H:%M:%S", &tm_l)) return;
+
+    const char *ruta = "/sdcard/vehiculo/bombonas.csv";
+    if (!camera_sd_bus_lock(3000)) return;
+    FILE *in = fopen(ruta, "r");
+    if (!in) { camera_sd_bus_unlock(); return; }
+    FILE *out = fopen("/sdcard/vehiculo/bombonas.csv.tmp", "w");
+    if (!out) { fclose(in); camera_sd_bus_unlock(); return; }
+    char linea[512];
+    bool quitada = false;
+    while (fgets(linea, sizeof linea, in)) {
+        if (!quitada && strncmp(linea, fecha, strlen(fecha)) == 0) { quitada = true; continue; }
+        fputs(linea, out);
+    }
+    fclose(in);
+    bool ok = (fflush(out) == 0) && (fclose(out) == 0);
+    if (ok && quitada) {
+        if (rename("/sdcard/vehiculo/bombonas.csv.tmp", ruta) != 0) remove("/sdcard/vehiculo/bombonas.csv.tmp");
+    } else {
+        remove("/sdcard/vehiculo/bombonas.csv.tmp");
+    }
+    camera_sd_bus_unlock();
+    if (quitada) ESP_LOGW(TAG, "fila %s quitada de %s", fecha, ruta);
 }
 
 static void guardar_compras_locked(void)
@@ -535,4 +595,27 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
     }
     xSemaphoreGive(s_mtx);
     out->sd_ok = sd_ok;   /* false: no se pudo hacer la importacion inicial */
+}
+
+bool bombonas_compra_borrar(uint32_t epoch)
+{
+    if (!s_mtx) bombonas_init();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool quitado = false;
+    for (int i = 0; i < s_compras.n; i++) {
+        if (s_compras.v[i].epoch != epoch) continue;
+        for (int k = i; k + 1 < s_compras.n; k++) s_compras.v[k] = s_compras.v[k + 1];
+        s_compras.n--;
+        memset(&s_compras.v[s_compras.n], 0, sizeof s_compras.v[0]);
+        quitado = true;
+        break;
+    }
+    if (quitado) guardar_compras_locked();
+    xSemaphoreGive(s_mtx);
+    if (quitado) {
+        compra_csv_quitar_fila(epoch);
+        ESP_LOGW(TAG, "compra de bombona borrada: epoch %lu (quedan %u)",
+                 (unsigned long)epoch, (unsigned)s_compras.n);
+    }
+    return quitado;
 }

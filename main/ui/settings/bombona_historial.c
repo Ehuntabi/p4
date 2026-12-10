@@ -29,6 +29,7 @@
  */
 #include "ui.h"
 #include "ui/widgets/ui_card.h"
+#include "ui/widgets/ui_modal.h"
 #include "data/bombonas.h"
 
 #include <stdio.h>
@@ -162,10 +163,51 @@ static void tabla_cabecera(lv_obj_t *card, const col_t *cols, int n)
     }
 }
 
+/* Borrado de un apunte (10-dic-2026): pulsar la fila y confirmar. Un solo
+ * dialogo a la vez; la fecha va en el user_data de la fila y el tipo en una
+ * variable de fichero (cambio o compra). */
+static lv_obj_t *s_borrar_modal = NULL;
+static uint32_t  s_borrar_epoch = 0;
+static bool      s_borrar_es_compra = false;
+static void hist_pintar(void);
+
+static void borrar_modal_cb(lv_event_t *e)
+{
+    if (lv_event_get_user_data(e) != NULL) {           /* OK */
+        const bool ok = s_borrar_es_compra ? bombonas_compra_borrar(s_borrar_epoch)
+                                           : bombonas_cambio_borrar(s_borrar_epoch);
+        if (ok) hist_pintar();
+    }
+    if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
+}
+
+static void fila_click_cb(lv_event_t *e)
+{
+    if (s_borrar_modal) return;
+    const uintptr_t ud = (uintptr_t)lv_event_get_user_data(e);
+    s_borrar_epoch     = (uint32_t)(ud >> 1);
+    s_borrar_es_compra = (ud & 1u) != 0;
+    char fecha[24];
+    fecha_txt(s_borrar_epoch, fecha, sizeof fecha, true);
+
+    ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
+    cfg.title      = s_borrar_es_compra ? "Borrar compra" : "Borrar cambio";
+    cfg.msg        = s_borrar_es_compra
+                       ? "Se quita la compra del historico.\nNo se puede deshacer."
+                       : "Se quita el cambio y se recalcula la duracion.\nNo se puede deshacer.";
+    cfg.cancel_txt = "Cancelar";
+    cfg.ok_txt     = "Borrar";
+    cfg.color      = UI_COLOR_RED;
+    cfg.on_btn     = borrar_modal_cb;   /* los botones del modal van por aqui */
+    s_borrar_modal = ui_modal_open(&cfg);
+    if (!s_borrar_modal) s_borrar_epoch = 0;
+    else lv_obj_set_user_data(s_borrar_modal, (void *)(uintptr_t)s_borrar_epoch);  /* solo para depurar */
+}
+
 /* Fila de datos. val[] tiene un texto por columna; si una viene vacia se
  * deja en blanco. La primera columna (fecha) va suave y el resto destacado. */
-static void tabla_dato(lv_obj_t *padre, const col_t *cols, int n,
-                       const char *const *val)
+static void tabla_dato_borrable(lv_obj_t *padre, const col_t *cols, int n,
+                                const char *const *val, uintptr_t ud)
 {
     lv_obj_t *row = fila_tabla(padre, 36);
     lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
@@ -181,6 +223,19 @@ static void tabla_dato(lv_obj_t *padre, const col_t *cols, int n,
         lv_obj_set_style_text_align(l, cols[i].alin, 0);
         lv_label_set_text(l, val[i] ? val[i] : "");
     }
+
+    if (ud) {
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(row, UI_COLOR_RED_DARK, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(row, fila_click_cb, LV_EVENT_CLICKED, (void *)ud);
+    }
+}
+
+static void tabla_dato(lv_obj_t *padre, const col_t *cols, int n,
+                       const char *const *val)
+{
+    tabla_dato_borrable(padre, cols, n, val, 0);
 }
 
 /* Lista desplazable dentro de una tarjeta. */
@@ -336,7 +391,8 @@ static void tarjeta_cambios(lv_obj_t *padre)
             else        snprintf(dur, sizeof dur, "%d día%s", d, d == 1 ? "" : "s");
         }
         const char *val[NC] = { fecha, dur };
-        tabla_dato(body, COLS_CAMBIOS, NC, val);
+        tabla_dato_borrable(body, COLS_CAMBIOS, NC, val,
+                            ((uintptr_t)s_cambios.cambios[i] << 1) | 0u);
     }
 }
 
@@ -363,7 +419,8 @@ static void tarjeta_compras(lv_obj_t *padre)
         precio_txt(c->precio, c->moneda, imp, sizeof imp);
         if (!imp[0]) snprintf(imp, sizeof imp, "--");   /* sin precio no se inventa un 0 */
         const char *val[NC] = { fecha, ud, imp };
-        tabla_dato(body, COLS_COMPRAS, NC, val);
+        tabla_dato_borrable(body, COLS_COMPRAS, NC, val,
+                            ((uintptr_t)c->epoch << 1) | 1u);
     }
 }
 

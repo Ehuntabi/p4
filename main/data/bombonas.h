@@ -90,6 +90,18 @@ void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
  * llama desde su tarea. */
 void bombonas_compras_cargar(bombonas_compras_t *out);
 
+/* Borra un CAMBIO de bombona del historico (NVS) por su fecha. El CSV de la
+ * tarjeta NO se toca, a proposito: es el diario de lo que se pulso y
+ * reescribirlo es mas peligroso que dejar una linea de mas (mismo criterio que
+ * bombonas_deshacer). Lo pide el duenno el 10-dic-2026: un apunte malo se
+ * quedaba para siempre. */
+bool bombonas_cambio_borrar(uint32_t epoch);
+
+/* Borra una COMPRA del historico (NVS) por su fecha, y su fila del
+ * /sdcard/vehiculo/bombonas.csv si la tiene (para que no vuelva a entrar en una
+ * importacion desde una NVS vacia). */
+bool bombonas_compra_borrar(uint32_t epoch);
+
 #ifdef __cplusplus
 }
 #endif
