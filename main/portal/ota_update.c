@@ -715,7 +715,7 @@ esp_err_t ota_update_page(httpd_req_t *req)
         "</script>"
         "</body>",
         app ? app->version : "?",
-        JB_COMMIT, JB_BUILD_STAMP, JB_BUILD_DIRTY ? " (sin commitear)" : "",
+        JB_COMMIT, JB_BUILD_STAMP, "",   /* la coletilla "sin commitear" sobra al usuario */
         destino ? "" :
             "<p style='color:#b00'><b>Esta pantalla todavia no admite "
             "actualizacion por Wi-Fi.</b> Hay que grabarla una vez por cable con "

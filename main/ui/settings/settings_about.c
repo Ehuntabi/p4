@@ -373,7 +373,7 @@ void create_about_settings_page(ui_state_t *ui, lv_obj_t *page)
     lv_obj_set_style_text_color(lbl_ver_top, UI_COLOR_TEXT_DIM, 0);
     lv_label_set_text_fmt(lbl_ver_top, "Versión: %s   commit %s (%s%s)",
                           raw_ver, JB_COMMIT, JB_BUILD_STAMP,
-                          JB_BUILD_DIRTY ? ", sin commitear" : "");
+                          "");   /* sin la coletilla "sin commitear": en pantalla sobra */
 
     /* Chip + IDF */
     esp_chip_info_t chip = {0};
