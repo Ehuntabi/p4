@@ -57,6 +57,17 @@ void ui_ota_overlay_hide(void);
  * aviso (si no, a los 30 s se quitaria solo en mitad de la grabacion). */
 void ui_ota_overlay_confirm(void);
 
+/* Aviso FLOTANTE de una sola vez: se pinta arriba al centro, por encima de
+ * cualquier pantalla, y se borra solo a los `ms` milisegundos. No es modal, no
+ * roba toques y no bloquea nada, que es justo lo que hace falta para avisar de
+ * algo cuando no hay nadie delante de la pantalla (la importacion de los
+ * historicos de la tarjeta al arrancar, ver main.c).
+ *
+ * Segura de llamar desde CUALQUIER tarea (toma el cerrojo de LVGL dentro, como
+ * ui_ota_overlay_show). Si en 300 ms no se consigue el cerrojo no se pinta y
+ * solo queda una linea en el log: es informacion de cortesia, no un dato. */
+void ui_aviso_breve(const char *txt, uint32_t ms);
+
 void ui_set_freezer_alarm(ui_state_t *ui, bool active);
 /* Estado actual de la alarma del congelador (criterio robusto de main.c).
  * La vista Overview lo consulta en vez de re-evaluar el umbral. */

@@ -1031,6 +1031,22 @@ static void init_telemetry(void)
                           "(sigo arrancando con los de la NVS)");
         } else if (nuevas > 0) {
             ESP_LOGI(TAG, "historicos recuperados de la tarjeta: %d apuntes nuevos", nuevas);
+            /* AVISO EN PANTALLA (pedido del duenno, 10-dic-2026): el resultado
+             * de la importacion solo salia por el log, o sea que habia que
+             * enterarse con el cable puesto. Se avisa SOLO cuando hay algo
+             * nuevo (un arranque sin novedades no merece un cartel), con un
+             * aviso breve que se quita solo: no es modal y no pide ningun toque
+             * (ver ui_aviso_breve en ui.c, con el porque de ese mecanismo).
+             *
+             * AQUI ya existe la UI (se creo en init_display_ui, ~2 s), pero
+             * SEGUIMOS EN LA TAREA DE app_main, no en la de LVGL: el cerrojo lo
+             * coge la propia funcion y si no puede no pinta nada y sigue. El
+             * splash aun esta puesto (se quita 1 s mas tarde en
+             * finish_boot_splash): el aviso se crea en lv_layer_top DESPUES,
+             * asi que se ve encima y sigue en pantalla cuando el splash se va. */
+            char aviso[64];
+            snprintf(aviso, sizeof aviso, "Históricos: %d apuntes de la tarjeta", nuevas);
+            ui_aviso_breve(aviso, 5000);
         }
     }
     /* Produccion solar dia a dia (compara temporadas: placa de 125 W vs la de

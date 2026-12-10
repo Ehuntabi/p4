@@ -77,6 +77,23 @@ bool historicos_sd_exportar(void);
  * que el portal convierte en 500. */
 bool historicos_sd_importar(int *nuevas);
 
+/* Como fue la ULTIMA importacion, leido de la NVS (namespace "hist_sd"): *n
+ * recibe cuantos apuntes trajo (0 si no habia nada) y *epoch cuando se hizo esa
+ * recogida (0 si nunca se ha leido la tarjeta en esta placa).
+ *
+ * POR QUE EXISTE (10-dic-2026): hasta ahora el resultado de la importacion de
+ * arranque solo salia por el log, o sea que el duenno se enteraba con el cable
+ * puesto. Con esto la pantalla (Ajustes -> Autocaravana) puede enseñar
+ * "Ultima recogida de la tarjeta: N apuntes (dd/mm HH:MM)" sin abrir la SD ni
+ * volver a importar nada.
+ *
+ * No hace falta tarjeta ni cerrojo: son dos numeros de la NVS que
+ * historicos_sd_importar() apunta al terminar (tambien cuando fueron 0). Si la
+ * tarjeta fallo, NO se apunta: eso no es una recogida y la ultima buena se
+ * conserva. El epoch es el del reloj del sistema (UTC); la pantalla lo pasa a
+ * hora local. Se puede llamar desde cualquier tarea. */
+void historicos_sd_ultima(int *n, uint32_t *epoch);
+
 /* El JSON tal cual, para la descarga del portal (GET /data/historicos.json):
  * el contenido de /sdcard/vehiculo/historicos.json y, si el fichero no esta (o
  * esta vacio), el que se generaria ahora mismo con lo que hay en la NVS.

@@ -1233,6 +1233,88 @@ else
     mal "max_uri_handlers del servidor pesado = ${plazas:-?} con $puestas URIs: la siguiente no cabria"
 fi
 
+echo "=== 21. La recogida de la tarjeta se ve SIN el cable puesto ==="
+# 10-dic-2026. El resultado de la importacion de /sdcard/vehiculo/historicos.json
+# solo salia por el log, o sea que el duenno se enteraba con la placa enchufada.
+# Lo enseñan dos cosas, y las dos se pierden SIN RUIDO si alguien toca una punta:
+#   - un aviso breve al arrancar, y SOLO cuando hay apuntes nuevos (si se
+#     pintara siempre, saldria un cartel en cada arranque sin motivo);
+#   - una linea fija en Ajustes -> Autocaravana -> Repostajes con cuantos
+#     apuntes trajo la ultima recogida y a que hora, leidos de la NVS.
+# Si la importacion deja de apuntar el resultado, la linea se queda en "--" para
+# siempre y nadie se entera; si el aviso deja de quitarse solo, se queda tapando
+# la pantalla hasta que alguien toque (que es justo lo que NO puede pasar los
+# dias que el duenno no esta delante).
+HS=main/data/historicos_sd.c
+grep -q 'void historicos_sd_ultima' main/data/historicos_sd.h \
+    && ok "historicos_sd_ultima() se declara en historicos_sd.h" \
+    || mal "falta historicos_sd_ultima() en historicos_sd.h: la pantalla no tendria de donde leer"
+grep -q '^void historicos_sd_ultima(int \*n, uint32_t \*epoch)' "$HS" \
+    && ok "historicos_sd_ultima() esta definida" \
+    || mal "historicos_sd_ultima() no esta definida en $HS (o ha cambiado la firma)"
+grep -q '#define HIST_ULT_NS  "hist_sd"' "$HS" && grep -q 'apuntar_ultima(total)' "$HS" \
+    && ok "la importacion apunta el resultado en la NVS (namespace hist_sd)" \
+    || mal "la importacion NO apunta como fue: la linea de Ajustes se quedaria en '--'"
+grep -q 'apuntar_ultima(0)' "$HS" \
+    && ok "una recogida sin nada nuevo tambien se apunta (0 apuntes, no '--')" \
+    || mal "una recogida sin apuntes no se apunta: '0 apuntes' y 'nunca leido' quedarian igual"
+# Y las lineas en las que "no se apunta" (tarjeta que falla) siguen ahi: si
+# alguien apuntara tambien en los return false, un fallo de tarjeta borraria la
+# ultima recogida buena y la pantalla diria que no vino nada cuando no se pudo
+# ni leer. Los dos "no es una recogida" del codigo son el porque.
+grep -q 'no es una recogida' "$HS" \
+    && ok "un fallo de tarjeta NO pisa la ultima recogida buena" \
+    || mal "se ha perdido el criterio de no apuntar cuando la tarjeta falla"
+grep -q 'historicos_sd_ultima' main/ui/settings/repostaje_card.c \
+    && ok "Ajustes -> Autocaravana pinta la ultima recogida de la tarjeta" \
+    || mal "la pantalla de Autocaravana NO lee historicos_sd_ultima()"
+grep -q '%02d/%02d %02d:%02d' main/ui/settings/repostaje_card.c \
+    && ok "la linea lleva fecha y hora (dd/mm HH:MM)" \
+    || mal "la linea de la recogida no lleva fecha/hora con el formato pedido"
+grep -q 'recogida de la tarjeta: --' main/ui/settings/repostaje_card.c \
+    && ok "sin ninguna recogida la linea dice '--' (no un 0 enganoso)" \
+    || mal "la linea no distingue 'nunca leido' de '0 apuntes'"
+grep -q 'repostaje_tarjeta_refresh()' main/ui/settings/settings_panel.c \
+    && ok "la linea se refresca con el timer de 1 s (la pagina se puede abrir antes de los ~14 s)" \
+    || mal "nadie refresca la linea: abierta antes del arranque se quedaria en '--' para siempre"
+grep -q 'void ui_aviso_breve(const char \*txt, uint32_t ms)' main/ui.h \
+    && grep -q 'void ui_aviso_breve(const char \*txt, uint32_t ms)' main/ui.c \
+    && ok "ui_aviso_breve() esta declarada en ui.h y definida en ui.c" \
+    || mal "ui_aviso_breve() no cuadra entre ui.h y ui.c"
+grep -q 'lv_timer_create(aviso_breve_fin_cb' main/ui.c \
+    && ok "el aviso se quita solo (lv_timer), sin pedir ningun toque" \
+    || mal "el aviso de arranque no se quita solo: se quedaria tapando la pantalla"
+# El aviso va SOLO en la rama de "hay apuntes nuevos": con la llamada fuera de
+# ese else-if, cada arranque pintaria un cartel aunque no hubiera nada. Se
+# extrae el bloque contando llaves (no por cercania: el porque de dentro ocupa
+# mas que cualquier ventana de lineas).
+AVISO_BIEN="$(python3 - <<'PYAVISO'
+import pathlib
+t = pathlib.Path('main/main.c').read_text(errors='ignore')
+i = t.find('else if (nuevas > 0)')
+if i < 0:
+    print('no')
+else:
+    k = t.index('{', i)
+    prof, j = 0, k
+    while j < len(t):
+        if t[j] == '{': prof += 1
+        elif t[j] == '}':
+            prof -= 1
+            if prof == 0: break
+        j += 1
+    print('si' if 'ui_aviso_breve(' in t[k:j] else 'no')
+PYAVISO
+)"
+if [ "$AVISO_BIEN" = "si" ]; then
+    ok "el aviso de arranque va dentro de 'nuevas > 0' (no en cada arranque)"
+else
+    mal "el aviso de arranque no esta en la rama de apuntes nuevos: saldria en cada arranque"
+fi
+grep -q 'apuntes de la tarjeta' main/main.c \
+    && ok "el aviso de arranque dice cuantos apuntes vinieron de la tarjeta" \
+    || mal "el aviso de arranque no dice cuantos apuntes vinieron"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

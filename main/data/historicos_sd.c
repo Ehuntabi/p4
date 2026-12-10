@@ -58,6 +58,14 @@
  * Se lee v1 y v2: un fichero v1 (sin "borrados") se importa como siempre, con
  * lista de lapidas vacia, para no dejar tirada una tarjeta de antes. Al
  * escribir siempre se pone v2.
+ *
+ * QUE SE VE SIN EL CABLE (10-dic-2026): el resultado de la importacion solo se
+ * contaba por el log, asi que el duenno se enteraba con la placa enchufada.
+ * Ahora cada importacion que TERMINA deja en la NVS (namespace "hist_sd") los
+ * apuntes que trajo y la hora, `historicos_sd_ultima()` los da, y de ahi salen
+ * el aviso de arranque (ver ui_aviso_breve en main/ui.c) y la linea de
+ * Ajustes -> Autocaravana (ver repostaje_card.c). Los fallos de tarjeta NO se
+ * apuntan: no son una recogida.
  */
 #include "historicos_sd.h"
 
@@ -67,6 +75,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "cJSON.h"
@@ -76,6 +85,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "nvs.h"
 
 #include "bombonas.h"
 #include "historicos_borrados.h"
@@ -122,6 +132,15 @@ static const char *TAG = "historicos_sd";
  * el arranque (la placa no puede quedarse parada) y para la descarga del portal
  * (mejor un 500 que un movil colgado esperando). */
 #define HIST_ESPERA_LECTURA_MS 1000
+
+/* NVS con el resultado de la ULTIMA importacion (ver historicos_sd_ultima).
+ * Namespace propio, como el "hist_del" de las lapidas: son dos numeros que no
+ * tienen nada que ver con el contenido del historico ni con su exportacion, y
+ * asi se pueden leer desde la pantalla sin tocar la SD. Claves cortas porque
+ * aqui se miran a mano con nvs_tool. */
+#define HIST_ULT_NS  "hist_sd"
+#define HIST_ULT_N   "ult_n"   /* int: apuntes que trajo la ultima recogida */
+#define HIST_ULT_T   "ult_t"   /* u32: epoch de esa recogida (0 = nunca hubo) */
 
 static SemaphoreHandle_t s_fich_mtx;  /* un exportar/importar a la vez */
 static SemaphoreHandle_t s_ini_mtx;   /* creacion de la tarea */
@@ -576,6 +595,42 @@ static bool compra_en(const bombonas_compras_t *l, uint32_t epoch)
     return false;
 }
 
+/* ── Apuntar como fue la ultima recogida (para verla en pantalla) ────────── */
+
+/* Guarda en la NVS cuantos apuntes trajo esta pasada y a que hora, que es lo
+ * que enseña Ajustes -> Autocaravana (ver historicos_sd_ultima). Se llama al
+ * TERMINAR la importacion, tambien cuando no habia nada que sumar (el caso
+ * normal de cada arranque): si solo se guardara cuando trae algo, la pantalla
+ * no podria distinguir "la tarjeta se leyo y venia vacia" de "nunca se ha
+ * leido", y el "--" de la linea se quedaria para siempre.
+ *
+ * NO se guarda cuando la tarjeta FALLA (no montada, soltada, fichero ilegible
+ * o JSON roto): una lectura que no se ha podido hacer no es una recogida, y
+ * pisar con un 0 la ultima buena dejaria la pantalla diciendo "0 apuntes"
+ * cuando en la tarjeta puede haber apuntes que aun no se han podido leer.
+ * Mismo criterio que el valor de retorno de historicos_sd_importar().
+ *
+ * Si la NVS rechaza el guardado se avisa y se sigue: es un dato de pantalla,
+ * no algo de lo que dependa el historico (que ya esta en la NVS y en el JSON). */
+static void apuntar_ultima(int n)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(HIST_ULT_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_i32(h, HIST_ULT_N, (int32_t)n);
+        /* El epoch es el del reloj del sistema (UTC) y la pantalla lo pinta en
+         * hora local con localtime_r(). Si el reloj aun no esta en hora queda
+         * un epoch pequeno: quien lo lea decide si hay fecha que enseñar. */
+        if (err == ESP_OK) err = nvs_set_u32(h, HIST_ULT_T, (uint32_t)time(NULL));
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "no he podido apuntar como fue la ultima recogida (%s)",
+                 esp_err_to_name(err));
+    }
+}
+
 bool historicos_sd_importar(int *nuevas)
 {
     if (nuevas != NULL) *nuevas = 0;
@@ -604,6 +659,7 @@ bool historicos_sd_importar(int *nuevas)
     if (no_existe) {
         xSemaphoreGive(s_fich_mtx);
         ESP_LOGI(TAG, "%s no existe: 0 nuevas (no es un error)", HIST_RUTA);
+        apuntar_ultima(0);   /* la tarjeta se ha mirado: es una recogida de 0 */
         return true;
     }
     if (len == 0) {
@@ -611,6 +667,7 @@ bool historicos_sd_importar(int *nuevas)
         heap_caps_free(buf);
         xSemaphoreGive(s_fich_mtx);
         ESP_LOGW(TAG, "%s esta vacio: 0 nuevas", HIST_RUTA);
+        apuntar_ultima(0);
         return true;
     }
     buf[len] = '\0';
@@ -781,6 +838,12 @@ bool historicos_sd_importar(int *nuevas)
     xSemaphoreGive(s_fich_mtx);
 
     if (nuevas != NULL) *nuevas = total;
+    /* Como fue ESTA recogida, para la linea de Ajustes -> Autocaravana. Va aqui
+     * (y no dentro de los dos return de arriba) para que la recogida con
+     * apuntes y la que no traia nada dejen el mismo rastro. Las lapidas no
+     * cuentan como "apuntes": el numero que se enseña es el que devuelve
+     * *nuevas, que es lo que el duenno pidio ver. */
+    apuntar_ultima(total);
     /* Se reexporta solo si hay algo NUEVO que escribir: apuntes que faltaban, o
      * una lapida que no estaba en la NVS / un borrado que ha quitado algo de
      * ella. Si el fichero traia justo lo que esta placa ya sabia (lo normal en
@@ -800,4 +863,21 @@ bool historicos_sd_importar(int *nuevas)
         ESP_LOGI(TAG, "historicos de la tarjeta: nada nuevo que sumar");
     }
     return true;
+}
+
+/* ── La ultima recogida, tal cual, para la pantalla ──────────────────────── */
+
+void historicos_sd_ultima(int *n, uint32_t *epoch)
+{
+    if (n != NULL) *n = 0;
+    if (epoch != NULL) *epoch = 0;
+    /* Sin namespace abierto no hay nada apuntado (nunca se ha leido la tarjeta
+     * en esta placa, o la NVS se borro): se contesta el "--" sin mas. */
+    nvs_handle_t h;
+    if (nvs_open(HIST_ULT_NS, NVS_READONLY, &h) != ESP_OK) return;
+    int32_t nv = 0;
+    uint32_t tv = 0;
+    if (nvs_get_i32(h, HIST_ULT_N, &nv) == ESP_OK && n != NULL) *n = (int)nv;
+    if (nvs_get_u32(h, HIST_ULT_T, &tv) == ESP_OK && epoch != NULL) *epoch = tv;
+    nvs_close(h);
 }

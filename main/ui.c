@@ -944,6 +944,92 @@ void ui_ota_overlay_hide(void)
     }
 }
 
+/* ── Aviso breve que se quita solo (los historicos de la tarjeta al arrancar) ─
+ * Lo pide main.c cuando la importacion de arranque trae apuntes nuevos (ver
+ * historicos_sd.c): el duenno tiene que enterarse SIN el cable puesto, y eso
+ * significa que el aviso se pinta solo, sin que haya nadie delante.
+ *
+ * POR QUE ESTE MECANISMO Y NO OTRO DE LOS QUE YA HAY:
+ *   - `ui_show_info_dialog()` (ui_modal, el cartel de "NVS borrada", el otro
+ *     aviso de arranque que ya existia) NO vale: es un modal que oscurece la
+ *     pantalla y se queda hasta que alguien pulsa OK. El duenno puede tardar
+ *     dias en mirar la placa, y hasta entonces el aviso taparia la pantalla
+ *     (y el modal roba el toque). Este aviso es informacion, no una pregunta.
+ *   - el cartel de la OTA (ui_ota_overlay_show) tampoco: es opaco a pantalla
+ *     completa y bloquea el tactil mientras dura; se hizo asi para tapar el
+ *     parpadeo de la grabacion, no para avisar de algo.
+ *   - los labels de la barra inferior (lbl_clock, lbl_sd...) son ESTADO
+ *     permanente: si se escribe ahi, el mensaje se queda para siempre y ademas
+ *     pisa un dato (la hora, el estado de la SD) que el duenno usa a diario.
+ *   - el patron que si encaja es el del aviso flotante de las alarmas
+ *     (alarma_estado.c): un label hijo de lv_layer_top(), que se ve desde
+ *     CUALQUIER pantalla y no roba toques (no es clickable). La unica pieza
+ *     nueva es un lv_timer que lo borra a los N ms: no hay en el proyecto
+ *     ningun aviso de una sola vez con esa vida, y hacerlo generico (texto +
+ *     duracion) es lo que evita que el proximo aviso de arranque se monte a
+ *     mano otra vez.
+ *
+ * SE LLAMA DESDE OTRA TAREA. La importacion de arranque corre en la tarea de
+ * app_main (main.c -> init_telemetry()), no en la de LVGL, asi que aqui se coge
+ * el cerrojo igual que en ui_ota_overlay_show(). Si no se consigue (300 ms) no
+ * se pinta y se dice: la placa tiene que seguir arrancando aunque el aviso no
+ * quepa en ese momento.
+ *
+ * POSICION: arriba al centro pero 44 px por debajo del aviso de alarma (que va
+ * en TOP_MID y=8, ver alarma_estado.c) para que una alarma activa al arrancar
+ * no se coma este aviso ni al reves. */
+static lv_obj_t *s_aviso_breve = NULL;
+static lv_timer_t *s_aviso_breve_timer = NULL;
+
+/* Se borra a si mismo (uno de una sola vez). Borrarlo dentro de su propio
+ * callback esta permitido en LVGL 8: el handler marca timer_deleted y no vuelve
+ * a tocar el timer. */
+static void aviso_breve_fin_cb(lv_timer_t *t)
+{
+    if (s_aviso_breve) {
+        lv_obj_del(s_aviso_breve);
+        s_aviso_breve = NULL;
+    }
+    s_aviso_breve_timer = NULL;
+    lv_timer_del(t);
+}
+
+void ui_aviso_breve(const char *txt, uint32_t ms)
+{
+    if (txt == NULL || txt[0] == '\0' || ms == 0) return;
+    if (!lvgl_port_lock(300)) {
+        ESP_LOGW(TAG_UI, "aviso sin cerrojo de LVGL: no se pinta ('%s')", txt);
+        return;
+    }
+    if (s_aviso_breve == NULL) {
+        s_aviso_breve = lv_label_create(lv_layer_top());
+        /* IGNORE_LAYOUT: es un hijo de lv_layer_top() que flota, no forma parte
+         * del layout de ninguna pantalla (mismo criterio que el aviso de alarma). */
+        lv_obj_add_flag(s_aviso_breve, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        /* NO clickable: flotando por encima de todo, un rectangulo pulsable
+         * robaria toques a lo que hay debajo. */
+        lv_obj_clear_flag(s_aviso_breve, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_text_font(s_aviso_breve, UI_FONT_TEXT, 0);
+        lv_obj_set_style_text_color(s_aviso_breve, UI_COLOR_TEXT, 0);
+        lv_obj_set_style_bg_color(s_aviso_breve, UI_COLOR_BG, 0);
+        lv_obj_set_style_bg_opa(s_aviso_breve, LV_OPA_90, 0);
+        lv_obj_set_style_border_color(s_aviso_breve, UI_COLOR_GREEN, 0);
+        lv_obj_set_style_border_width(s_aviso_breve, 2, 0);
+        lv_obj_set_style_pad_all(s_aviso_breve, UI_PAD_8, 0);
+        lv_obj_set_style_radius(s_aviso_breve, UI_RADIUS_CTRL, 0);
+        lv_obj_align(s_aviso_breve, LV_ALIGN_TOP_MID, 0, 52);
+    }
+    lv_label_set_text(s_aviso_breve, txt);
+    /* Se rearma en cada llamada (un aviso nuevo sustituye al que estuviera
+     * puesto). Se borra y se crea, que aqui se llama una vez al arrancar. */
+    if (s_aviso_breve_timer) {
+        lv_timer_del(s_aviso_breve_timer);
+        s_aviso_breve_timer = NULL;
+    }
+    s_aviso_breve_timer = lv_timer_create(aviso_breve_fin_cb, ms, NULL);
+    lvgl_port_unlock();
+}
+
 /* ── Auto-volver a Live tras 60 s sin actividad del usuario ──
  * Disparado por s_idle_to_live_timer; reset en ui_notify_user_activity
  * (que solo se llama desde LV_EVENT_PRESSED real del usuario).

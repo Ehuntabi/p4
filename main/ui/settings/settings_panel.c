@@ -70,6 +70,9 @@ void trip_eject_button_create(lv_obj_t *parent);   /* boton "Soltar tarjeta" */
 lv_obj_t *create_bombona_card(lv_obj_t *cont);
 void bombona_label_refresh(void);
 lv_obj_t *create_repostaje_card(lv_obj_t *cont);
+/* Linea "Ultima recogida de la tarjeta" de la tarjeta de Repostajes: se pinta
+ * con lo que hay en la NVS y la repinta el timer de abajo (ver repostaje_card.c). */
+void repostaje_tarjeta_refresh(void);
 static void backup_export_cb(lv_event_t *e);
 static void backup_import_cb(lv_event_t *e);
 static void sd_trip_timer_cb(lv_timer_t *t);
@@ -269,6 +272,13 @@ static void sd_trip_timer_cb(lv_timer_t *t)
      * etiqueta se recalcula aqui igual: la funcion sale sola si la tarjeta no
      * esta visible, asi que no cuesta nada y evita otro timer. */
     bombona_label_refresh();
+
+    /* La linea "Ultima recogida de la tarjeta" (10-dic-2026) por el mismo
+     * motivo y en el mismo timer: la importacion de arranque termina a los
+     * ~14 s y la pagina se puede abrir antes, asi que hay que repintarla
+     * cuando el dato cambie. Tambien cubre la importacion que pide el portal
+     * (/api/historicos/recuperar) mientras la tarjeta esta en pantalla. */
+    repostaje_tarjeta_refresh();
 
     /* --- Chivato de la SD -------------------------------------------------
      * La etiqueta de espacio libre seguia diciendo "X/Y MB libres" aunque TODAS
