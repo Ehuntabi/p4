@@ -548,6 +548,17 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
     memset(out, 0, sizeof *out);
     if (!s_mtx) bombonas_init();
 
+    /* SI LA NVS ESTA VACIA, SE MIRA LA TARJETA AUNQUE LA IMPORTACION YA ESTE
+     * MARCADA (10-dic-2026). El dueño vio que la compra del 30-10 no salia: la
+     * importacion se hace UNA vez y aquella vez el viaje todavia no estaba en la
+     * tarjeta, asi que su apunte no entro nunca. Mientras no haya nada que
+     * borrar, volver a leer es inofensivo (los duplicados los filtra
+     * compra_nvs_poner); en cuanto haya compras, no se toca. */
+    if (s_compras.n == 0) {
+        int nuevas = 0;
+        (void)bombonas_compras_reimportar(&nuevas);
+    }
+
     bool sd_ok = true;
     if (!s_compras_importadas) {
         /* Primera vez tras actualizar (o la NVS se quedo a medias): volcar a la
@@ -618,4 +629,31 @@ bool bombonas_compra_borrar(uint32_t epoch)
                  (unsigned long)epoch, (unsigned)s_compras.n);
     }
     return quitado;
+}
+
+bool bombonas_compras_reimportar(int *nuevas)
+{
+    if (nuevas) *nuevas = 0;
+    if (!s_mtx) bombonas_init();
+
+    bombonas_compras_t tmp;
+    memset(&tmp, 0, sizeof tmp);
+    const bool sd_ok = importar_compras_de_la_sd(&tmp);
+    if (!sd_ok) {
+        ESP_LOGW(TAG, "reimportar: la tarjeta no se ha podido leer entera");
+        return false;
+    }
+
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    int anadidas = 0;
+    for (int i = 0; i < tmp.n; i++) {
+        if (compra_nvs_poner(&tmp.v[i])) anadidas++;
+    }
+    if (anadidas) guardar_compras_locked();
+    xSemaphoreGive(s_mtx);
+
+    if (nuevas) *nuevas = anadidas;
+    ESP_LOGI(TAG, "reimportar compras: %d leidas de la tarjeta, %d nuevas en la NVS",
+             tmp.n, anadidas);
+    return true;
 }

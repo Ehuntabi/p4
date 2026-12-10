@@ -102,6 +102,13 @@ bool bombonas_cambio_borrar(uint32_t epoch);
  * importacion desde una NVS vacia). */
 bool bombonas_compra_borrar(uint32_t epoch);
 
+/* Vuelve a leer los CSV de la tarjeta y SUMA a la NVS lo que falte (dedupe por
+ * fecha). Existe porque la importacion de compras se hace una sola vez y, si el
+ * viaje llego a la tarjeta despues, su compra no aparecia nunca (10-dic-2026).
+ * Ojo: tambien resucitaria una compra que se hubiera borrado de la NVS si su
+ * fila sigue en el CSV de un viaje; por eso es MANUAL y no automatica. */
+bool bombonas_compras_reimportar(int *nuevas);
+
 #ifdef __cplusplus
 }
 #endif
