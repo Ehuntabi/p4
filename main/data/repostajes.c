@@ -356,6 +356,15 @@ void repostajes_cargar(repostajes_t *out)
     memset(out, 0, sizeof *out);
     if (!s_mtx) repostajes_init();
 
+    /* SI LA NVS ESTA VACIA SE MIRA LA TARJETA AUNQUE LA IMPORTACION YA ESTE
+     * MARCADA (10-dic-2026): el duenno vio que el repostaje del 06-12 no salia.
+     * La importacion se hace UNA vez y aquella vez ese viaje no estaba en la
+     * tarjeta de esta placa, asi que su apunte no entro nunca. Mientras no haya
+     * nada que borrar, volver a leer es inofensivo (poner_en filtra duplicados);
+     * en cuanto haya repostajes guardados no se toca. Mismo criterio que las
+     * compras de bombona. */
+    if (s.n == 0) s_importadas = false;
+
     bool sd_ok = true;
     if (!s_importadas) {
         repostajes_t tmp;
