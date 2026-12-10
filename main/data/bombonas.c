@@ -253,10 +253,14 @@ bool bombonas_cambio_poner(uint32_t epoch)
 
 bool bombonas_deshacer(void)
 {
+    uint32_t quitado = 0;
     if (!s_mtx) bombonas_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool ok = (s.n > 0);
     if (ok) {
+        /* El epoch se toma ANTES de tocar nada: es la clave de la lapida, y en
+         * s_nuevo ese cambio ya no va a estar. */
+        quitado = s.cambios[s.n - 1];
         /* Igual que en bombonas_cambio(): se adopta el cambio solo si la NVS lo
          * acepta (A2-05). Si no, el cambio sigue apuntado y se devuelve false. */
         bombonas_t s_nuevo = s;
@@ -272,7 +276,10 @@ bool bombonas_deshacer(void)
     if (ok) {
         ESP_LOGI(TAG, "deshecho el ultimo cambio (quedan %u)", s.n);
         /* Deshacer es un borrado: si el JSON se queda con el cambio, volveria
-         * al llevarse la tarjeta a otra placa. */
+         * al llevarse la tarjeta a otra placa. Por eso deja lapida, igual que
+         * bombonas_cambio_borrar(); solo si la NVS acepto el guardado, porque
+         * si no el cambio sigue apuntado y no hay nada que impedir que vuelva. */
+        historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_CAMBIO, quitado);
         historicos_sd_pedir_exportar();
     }
     return ok;
@@ -527,6 +534,10 @@ void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
     /* Sin fecha buena no se apunta: una compra sin dia estropearia el orden y
      * no se podria enseñar. El apunte de la tarjeta ya se guardo igualmente. */
     if (epoch < 1000000000u) return;
+    /* Lapida: mismo motivo que en repostajes_apuntar(). El portal entra por
+     * esta puerta sin pasar por los CSV, y un reintento suyo no puede resucitar
+     * una compra que se borro a mano. */
+    if (historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA, epoch)) return;
     if (cuantas < 1 || cuantas > 99) cuantas = 1;
     if (!(precio >= 0.0f) || precio > 100000.0f) precio = 0.0f;
     if (!s_mtx) bombonas_init();

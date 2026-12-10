@@ -240,6 +240,11 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
                         float importe, const char *moneda)
 {
     if (!hora_buena(epoch)) return;            /* sin fecha no ordena nada */
+    /* Lapida PRIMERO: esta es la puerta comun del apunte, y el portal
+     * (config_server_viaje.c) entra por aqui sin pasar por los CSV. Si el
+     * repostaje se borro a mano, un reintento del satelite no puede devolverlo
+     * a la NVS aunque su id ya no este en el anillo de dedupe. */
+    if (historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE, epoch)) return;
     if (!s_mtx) repostajes_init();
 
     repostaje_t r;

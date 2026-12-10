@@ -1098,8 +1098,10 @@ echo "=== 20. Lapidas: un apunte borrado no puede resucitar ==="
 # quitado. La lapida (tipo, epoch) se guarda en la NVS y viaja en el JSON (v2).
 # Estas reglas vigilan lo que se pierde sin ruido si alguien toca una punta:
 #   - que los tres borrados dejen lapida,
-#   - que TODOS los caminos de importacion la miren (si se anade uno y se olvida,
-#     el apunte vuelve y nadie se entera hasta que aparece un gasto borrado),
+#   - que TODOS los caminos de entrada la miren -- la importacion de los CSV y
+#     del JSON, y las dos funciones de apuntar por las que entra el portal, que
+#     no pasa por los CSV -- (si se anade uno y se olvida, el apunte vuelve y
+#     nadie se entera hasta que aparece un gasto borrado),
 #   - que el JSON la lleve y siga leyendo la v1,
 #   - y que el servidor pesado tenga plaza para el handler nuevo.
 if [ -f main/data/historicos_borrados.c ] && grep -q 'HIST_LAPIDAS_POR_TIPO' main/data/historicos_borrados.h; then
@@ -1149,10 +1151,15 @@ def cuerpos(ruta):
 # entera (con su tipo) y no el nombre suelto: si en historicos_sd_importar se
 # quitara solo la de repostajes, el nombre seguiria apareciendo por la de
 # compras y la regla diria OK con un camino sin proteger.
+# Las funciones de APUNTAR se vigilan tambien porque son la puerta comun del
+# apunte: el portal (config_server_viaje.c) las llama tal cual, sin pasar por los
+# CSV, asi que la lapida tiene que mirarse dentro de ellas y no en el que llama.
 tabla = [
     ('main/data/repostajes.c', 'repostajes_borrar',
      ['historicos_borrados_anotar(HIST_LAPIDA_REPOSTAJE']),
     ('main/data/repostajes.c', 'leer_fichero',
+     ['historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE']),
+    ('main/data/repostajes.c', 'repostajes_apuntar',
      ['historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE']),
     ('main/data/bombonas.c', 'bombonas_compra_borrar',
      ['historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_COMPRA']),
@@ -1162,6 +1169,8 @@ tabla = [
      ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA']),
     ('main/data/bombonas.c', 'bombonas_cambio_poner',
      ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_CAMBIO']),
+    ('main/data/bombonas.c', 'bombonas_compra_apuntar',
+     ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA']),
     ('main/data/historicos_sd.c', 'historicos_sd_importar',
      ['historicos_borrados_anotar(',
       'historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE',
@@ -1192,7 +1201,7 @@ PYLAP
     fallos=$((fallos+1))
 fi
 if [ -z "$LAPIDAS_FALLOS" ]; then
-    ok "los tres borrados dejan lapida y los cuatro caminos de importacion la miran"
+    ok "los tres borrados dejan lapida y los caminos de entrada (CSV, JSON y portal) la miran"
 elif [ "$LAPIDAS_FALLOS" != "__error__" ]; then
     mal "lapidas: $LAPIDAS_FALLOS"
 fi

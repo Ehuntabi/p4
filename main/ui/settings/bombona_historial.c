@@ -193,7 +193,7 @@ static void fila_click_cb(lv_event_t *e)
     ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
     cfg.title      = s_borrar_es_compra ? "Borrar compra" : "Borrar cambio";
     cfg.msg        = s_borrar_es_compra
-                       ? "Se quita la compra del historico.\nNo se puede deshacer."
+                       ? "Se quita la compra del historico.\nNo se puede deshacer.\n\nOJO: si esta en el CSV de un viaje, SEGUIRA contando en Gastos."
                        : "Se quita el cambio y se recalcula la duracion.\nNo se puede deshacer.";
     cfg.cancel_txt = "Cancelar";
     cfg.ok_txt     = "Borrar";

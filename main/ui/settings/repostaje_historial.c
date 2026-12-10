@@ -176,7 +176,7 @@ static void fila_click_cb(lv_event_t *e)
 
     ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
     cfg.title      = "Borrar repostaje";
-    cfg.msg        = "Se quita del historico y de la NVS.\nNo se puede deshacer.";
+    cfg.msg        = "Se quita del historico y de la NVS.\nNo se puede deshacer.\n\nOJO: si el apunte esta guardado en el CSV de un viaje, SEGUIRA contando en Gastos (de ahi no se borra).";
     cfg.cancel_txt = "Cancelar";
     cfg.ok_txt     = "Borrar";
     cfg.color      = UI_COLOR_RED;

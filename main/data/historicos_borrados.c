@@ -126,6 +126,7 @@ void historicos_borrados_anotar(hist_lapida_tipo_t tipo, uint32_t epoch)
 
     bool ya = false;
     bool guardada = true;
+    bool rechazada = false;
     uint32_t descartada = 0;
     int quedan = 0;
 
@@ -135,20 +136,34 @@ void historicos_borrados_anotar(hist_lapida_tipo_t tipo, uint32_t epoch)
     }
     if (!ya) {
         lapidas_t nueva = s[tipo];
+        bool cabe = true;
         if (nueva.n == HIST_LAPIDAS_POR_TIPO) {
-            /* Llena: se va la mas ANTIGUA (la ultima de la lista). */
-            descartada = nueva.epoch[nueva.n - 1];
-            nueva.n--;
+            /* Llena. La lista va de la mas nueva a la mas vieja, asi que la
+             * ultima es la mas antigua guardada. LA POLITICA ES DESCARTAR LA MAS
+             * ANTIGUA: si la que llega no es mas nueva que esa (epoch <=
+             * ultima), la mas antigua del conjunto es la que llega, y se
+             * descarta ella sin tocar la lista. Tirar una guardada mas nueva
+             * para meter esta dejaria sin proteger un borrado mas reciente, que
+             * es justo el que interesa conservar. */
+            if (epoch <= nueva.epoch[nueva.n - 1]) {
+                cabe = false;
+                rechazada = true;
+            } else {
+                descartada = nueva.epoch[nueva.n - 1];
+                nueva.n--;
+            }
         }
-        /* De la mas nueva a la mas vieja: se busca el hueco desde el final. */
-        int pos = nueva.n;
-        while (pos > 0 && nueva.epoch[pos - 1] < epoch) {
-            nueva.epoch[pos] = nueva.epoch[pos - 1];
-            pos--;
+        if (cabe) {
+            /* De la mas nueva a la mas vieja: se busca el hueco desde el final. */
+            int pos = nueva.n;
+            while (pos > 0 && nueva.epoch[pos - 1] < epoch) {
+                nueva.epoch[pos] = nueva.epoch[pos - 1];
+                pos--;
+            }
+            nueva.epoch[pos] = epoch;
+            nueva.n++;
+            guardada = guardar_locked(tipo, &nueva);
         }
-        nueva.epoch[pos] = epoch;
-        nueva.n++;
-        guardada = guardar_locked(tipo, &nueva);
     }
     quedan = s[tipo].n;
     xSemaphoreGive(s_mtx);
@@ -161,11 +176,20 @@ void historicos_borrados_anotar(hist_lapida_tipo_t tipo, uint32_t epoch)
                  historicos_borrados_nombre(tipo), HIST_LAPIDAS_POR_TIPO,
                  (unsigned long)descartada);
     }
+    if (rechazada) {
+        /* La lista esta llena y esta lapida es mas vieja que todas: se descarta
+         * ella. Se avisa porque es un borrado que se queda sin proteger. */
+        ESP_LOGW(TAG, "lapidas de %s llenas (%d): la nueva (%lu) no es mas nueva "
+                      "que la mas antigua guardada; se descarta ella. Si ese apunte "
+                      "sigue en el CSV de un viaje, podria resucitar",
+                 historicos_borrados_nombre(tipo), HIST_LAPIDAS_POR_TIPO,
+                 (unsigned long)epoch);
+    }
     if (!ya && !guardada) {
         ESP_LOGW(TAG, "no he podido guardar la lapida de %s epoch %lu: si su fila "
                       "sigue en el CSV de un viaje, podria resucitar",
                  historicos_borrados_nombre(tipo), (unsigned long)epoch);
-    } else if (!ya) {
+    } else if (!ya && !rechazada) {
         ESP_LOGI(TAG, "lapida apuntada: %s epoch %lu (%d de %d)",
                  historicos_borrados_nombre(tipo), (unsigned long)epoch, quedan,
                  HIST_LAPIDAS_POR_TIPO);

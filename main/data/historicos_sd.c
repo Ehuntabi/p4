@@ -92,7 +92,9 @@ static const char *TAG = "historicos_sd";
  * placas con la version vieja se niegan a importar en vez de leer mal.
  * v2 = v1 + la clave "borrados" (las lapidas, ver la cabecera). Se ACEPTA v1
  * al leer porque una tarjeta de antes de esta version no tiene lapidas que
- * perder: se importa como siempre y se reescribe ya en v2. */
+ * perder: se importa como siempre. Se reescribe en v2 en cuanto hay algo nuevo
+ * que escribir; si esa v1 no trae novedades, el fichero se queda en v1 (leerlo
+ * no necesita tocarlo) hasta el siguiente cambio real. */
 #define HIST_VERSION  2
 #define HIST_VERSION_MIN 1   /* la mas vieja que se entiende */
 
@@ -635,7 +637,11 @@ bool historicos_sd_importar(int *nuevas)
     }
 
     int total = 0;
-    int lapidas = 0;
+    /* Lo que de verdad ha cambiado con las lapidas: una que no estaba en la NVS
+     * o un apunte que se acaba de quitar de ella. Es lo que decide si se
+     * reescribe el fichero; contar todas las leidas lo reescribia en cada
+     * arranque, porque el JSON lleva tambien las de esta placa. */
+    int novedades_borrados = 0;
     const cJSON *arr = NULL;
     const cJSON *it = NULL;
 
@@ -664,14 +670,20 @@ bool historicos_sd_importar(int *nuevas)
             if (tipo == HIST_LAPIDA_TIPOS) continue;
             const uint32_t ep = epoch_de(it, "epoch");
             if (ep < 1000000000u) continue;          /* reloj sin poner en hora */
+            /* Antes de anotar: lo que decide si hay algo nuevo que exportar. */
+            const bool ya_estaba = historicos_borrados_esta(tipo, ep);
             historicos_borrados_anotar(tipo, ep);
+            /* Los tres borrados devuelven true si han quitado el apunte de la
+             * NVS de esta placa: eso tambien es novedad, aunque la lapida ya la
+             * tuvieramos (el JSON tiene que dejar de llevarlo). */
+            bool quitado_de_nvs = false;
             switch (tipo) {
-                case HIST_LAPIDA_REPOSTAJE:      repostajes_borrar(ep); break;
-                case HIST_LAPIDA_BOMBONA_COMPRA: bombonas_compra_borrar(ep); break;
-                case HIST_LAPIDA_BOMBONA_CAMBIO: bombonas_cambio_borrar(ep); break;
+                case HIST_LAPIDA_REPOSTAJE:      quitado_de_nvs = repostajes_borrar(ep); break;
+                case HIST_LAPIDA_BOMBONA_COMPRA: quitado_de_nvs = bombonas_compra_borrar(ep); break;
+                case HIST_LAPIDA_BOMBONA_CAMBIO: quitado_de_nvs = bombonas_cambio_borrar(ep); break;
                 default: break;
             }
-            ++lapidas;
+            if (!ya_estaba || quitado_de_nvs) ++novedades_borrados;
         }
     }
 
@@ -769,11 +781,14 @@ bool historicos_sd_importar(int *nuevas)
     xSemaphoreGive(s_fich_mtx);
 
     if (nuevas != NULL) *nuevas = total;
-    /* Se reexporta tambien cuando solo han llegado lapidas: la lista de esta
-     * placa acaba de crecer y el fichero tiene que llevarla a la otra. */
-    if (total > 0 || lapidas > 0) {
-        ESP_LOGW(TAG, "importado de la tarjeta: %d apuntes nuevos, %d lapidas aplicadas",
-                 total, lapidas);
+    /* Se reexporta solo si hay algo NUEVO que escribir: apuntes que faltaban, o
+     * una lapida que no estaba en la NVS / un borrado que ha quitado algo de
+     * ella. Si el fichero traia justo lo que esta placa ya sabia (lo normal en
+     * cada arranque, porque el JSON lleva sus propias lapidas), no se toca: leer
+     * la tarjeta no puede reescribirla sin motivo. */
+    if (total > 0 || novedades_borrados > 0) {
+        ESP_LOGW(TAG, "importado de la tarjeta: %d apuntes nuevos, %d lapidas nuevas "
+                      "o aplicadas", total, novedades_borrados);
         /* Se reescribe el fichero completo (lo de esta placa + lo importado):
          * si no, la otra placa se quedaria con la foto vieja y cada cambio de
          * tarjeta iria perdiendo lo de la anterior. */
