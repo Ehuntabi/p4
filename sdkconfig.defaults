@@ -75,6 +75,22 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # Los buffers LVGL residen en PSRAM (buff_spiram = true en bsp_display_cfg_t)
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
 
+# --- Reparto de memoria (auditoria 10-dic-2026; no quitar sin leerla) ---------
+# Lo pequeno (<512 B) a RAM interna y lo demas a PSRAM: con el umbral por
+# defecto (16 KB) casi todo malloc acababa en la interna, que es la escasa y la
+# que necesitan la radio (SDIO), la camara y la SD. Medido: +14 KB internos y
+# +8 KB de DMA. Lo que necesita DMA de verdad se pide con heap_caps/MALLOC_CAP_DMA
+# y no le afecta este umbral.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
+# Los bufers de wifi/lwIP pueden salir de PSRAM (la radio es el C6).
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Arrays grandes (.bss) en PSRAM: los tres del 09-dic y los que vengan detras.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# SIN ESTO LA PLACA NO ARRANCA SIN RADIO: los ~47 KB del mempool SDIO se piden
+# en RAM interna DMA, no caben y salta assert. Trampa #3 de
+# documentacion/C6_FIRMWARE_ACTUALIZACION.md.
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+
 # ── LVGL ──────────────────────────────────────────────────────────────────────
 # RGB565 — 16 bits/px (mismo que el proyecto original)
 CONFIG_LV_COLOR_DEPTH_16=y
