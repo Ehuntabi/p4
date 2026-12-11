@@ -962,6 +962,9 @@ esp_err_t handle_data_index(httpd_req_t *req)
           /* El JSON que viaja en la tarjeta (repostajes, bombonas y lapidas),
            * para bajarlo y mirarlo en el ordenador (10-dic-2026). */
           "<a href='" PORTAL_HEAVY_BASE "/data/historicos.json'>historicos.json</a>"
+          /* El historial de bombonas en CSV, para abrirlo con la hoja de
+           * calculo: cambios (NVS) y compras (CSV), todo por fecha. */
+          "<a href='" PORTAL_HEAVY_BASE "/data/bombonas.csv'>bombonas.csv</a>"
         "</div>"
         "</body></html>";
     httpd_resp_sendstr(req, html);

@@ -1425,6 +1425,50 @@ else
     ok "los enlaces al apunte a mano llevan el puerto del servidor pesado"
 fi
 
+echo "=== 23. El historial de bombonas se puede sacar en CSV ==="
+# 11-dic-2026. Las dos mitades del historial (cambios en NVS, compras en el CSV
+# de la tarjeta) solo se veian en la pantalla de la P4. El dueño pidio sacarlas
+# en un fichero; el endpoint vive solo en main/portal/data_bombonas.c y se pierde
+# sin ruido si alguien toca el registro, el cerrojo de la SD o la cabecera.
+BD=main/portal/data_bombonas.c
+grep -q 'handle_data_bombonas_csv' main/portal/data_bombonas.h \
+    && ok "data_bombonas.h declara el handler" \
+    || mal "data_bombonas.h no declara handle_data_bombonas_csv"
+grep -q 'registrar(server_heavy, &uri_data_bombonas_csv)' main/portal/config_server.c \
+    && ok "/data/bombonas.csv va en el servidor pesado (8081)" \
+    || mal "/data/bombonas.csv no esta registrada en el servidor pesado"
+grep -q 'REQUIRE_AUTH_PORTAL_O_ADMIN(req)' "$BD" \
+    && ok "la descarga pide clave (la del portal o la de admin, como los .csv)" \
+    || mal "la descarga del CSV de bombonas no pide clave"
+# Las dos fuentes: si una deja de leerse, el CSV sale a medias y nadie lo nota
+# (el fichero es correcto, solo le faltan la mitad de las filas).
+grep -q 'bombonas_get(&b)' "$BD" \
+    && ok "lee los cambios de la NVS" \
+    || mal "no lee los cambios de la NVS: el CSV perderia las duraciones"
+grep -q 'bombona_csv_fila(linea, &cab, &c)' "$BD" \
+    && ok "lee las compras de la tarjeta con el parser probado en host" \
+    || mal "no lee las compras con bombona_csv_fila(): el CSV perderia las compras"
+# El cerrojo de la SD durante TODA la lectura (datalogger y 1-wire escriben ahi;
+# un fopen suelto a mitad de una escritura deja la tabla de FATFS tocada).
+grep -q 'sd_reader_abrir()' "$BD" && grep -q 'sd_reader_cerrar()' "$BD" \
+    && ok "la lectura de la tarjeta se declara con sd_reader_abrir/cerrar" \
+    || mal "la lectura del CSV no marca sd_reader_abrir/cerrar: 'Soltar tarjeta' la cortaria"
+grep -q 'la tarjeta esta ocupada' "$BD" \
+    && ok "si la SD esta ocupada se avisa (no se sirve un historial a medias)" \
+    || mal "si la SD esta ocupada se sirve el CSV sin las compras, en silencio"
+# La cabecera que la app y la hoja de calculo esperan. Si cambia el orden o un
+# nombre, el fichero sigue bajando y es el que lo abre quien lo nota.
+grep -qF '"fecha_hora,tipo,dias,cuantas,moneda,precio\n"' "$BD" \
+    && ok "la cabecera es fecha_hora,tipo,dias,cuantas,moneda,precio" \
+    || mal "la cabecera del CSV de bombonas ya no es la que espera la app"
+grep -q '/ 86400u' "$BD" \
+    && ok "los dias de un cambio salen de la resta con el cambio anterior" \
+    || mal "no se calculan los dias de duracion de la bombona"
+# Y llegar a el: enlace en /data (bajar el fichero desde el navegador tambien).
+grep -qF "PORTAL_HEAVY_BASE \"/data/bombonas.csv'" main/portal/charts_svg.c \
+    && ok "/data enlaza bombonas.csv" \
+    || mal "/data NO enlaza bombonas.csv: solo por la app"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"
