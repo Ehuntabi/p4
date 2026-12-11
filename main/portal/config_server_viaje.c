@@ -62,6 +62,11 @@
 
 static const char *TAG = "viaje_srv";
 
+/* Lo que se le dice al usuario cuando el apunte SI se ha guardado pero la
+ * tarjeta no lo ha cogido (SD en error, llena o sin montar). Corto a proposito:
+ * en la pantalla de la P4 se pinta como aviso flotante y en la app como texto. */
+#define AVISO_SIN_TARJETA "guardado en la placa; la tarjeta no lo ha cogido"
+
 /* Definida abajo, con el resto de la telemetria del viaje. Se declara aqui
  * porque el cierre del viaje (op_fin) tiene que bajar a la tarjeta los puntos
  * de ruta que aun estan en RAM antes de dar el viaje por terminado. */
@@ -4753,132 +4758,76 @@ esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
     snprintf(ruta_hoja, sizeof(ruta_hoja), VEHICULO_DIR "/%s", hoja);
     snprintf(ruta_ev, sizeof(ruta_ev), "%s/eventos.csv", VEHICULO_DIR);
 
-    if (!camera_sd_bus_lock(3000)) {
-        motivo_pon(motivo, n, "la tarjeta esta ocupada; espera unos segundos");
-        return ESP_FAIL;
-    }
-    mkdir(VEHICULO_DIR, 0777);   /* el mismo 0777 del resto del portal (FAT) */
+    /* ── LA NVS PRIMERO, LA TARJETA DESPUES (11-dic-2026) ────────────────────
+     *
+     * Antes se escribia primero la tarjeta y, si fallaba, se contestaba 507 SIN
+     * tocar la NVS. Con la tarjeta en error -- justo el dia que mas falta hace
+     * apuntar un repostaje y el dia en que la SD se esta muriendo -- eso dejaba
+     * el apunte SIN GUARDAR EN NINGUN SITIO: "la tarjeta no ha dejado escribir
+     * el apunte".
+     *
+     * La NVS es la fuente de verdad (la pantalla y Gastos leen de ahi) y no
+     * necesita la tarjeta para nada, asi que el apunte va alli SIEMPRE. La
+     * tarjeta es la copia que viaja: si no la coge, se avisa y se sigue. En
+     * cuanto vuelva a haber tarjeta, la exportacion de historicos.json (que ya
+     * pide repostajes_apuntar) deja el historico entero en ella.
+     *
+     * Lo unico que se pierde con la tarjeta muerta es la comprobacion de
+     * duplicado por fecha (csv_ya_tiene lee la hoja): la NVS ya deduplica por
+     * contenido, asi que un apunte repetido sigue sin contarse dos veces. */
 
     /* ── CAMBIO DE BOMBONA ─────────────────────────────────────────────────── */
     if (tipo == APUNTE_MANUAL_BOMBONA_CAMBIO) {
-        /* Marca de agua ANTES de escribir: la NVS es la que manda en los cambios
-         * (bombonas_cambio_poner() puede rechazarlo si no cabe en el anillo), y
-         * si lo rechaza la fila de la tarjeta se deshace para que el reintento no
-         * la duplique. Misma idea que el 507 de op_registro. */
-        const off_t marca = marca_de(ruta_hoja);
-        if (marca < 0) {
-            camera_sd_bus_unlock();
-            anota_fallo_escritura();
-            motivo_pon(motivo, n, "la tarjeta no responde: no se intenta escribir");
-            return ESP_FAIL;
-        }
-        if (!cambios_csv_en(ruta_hoja, cuando, d->epoch)) {
-            marca_deshacer(ruta_hoja, marca);
-            camera_sd_bus_unlock();
-            anota_fallo_escritura();
-            motivo_pon(motivo, n, "la tarjeta no ha dejado escribir el diario de cambios");
-            return ESP_FAIL;
-        }
-        const bool puesto = bombonas_cambio_poner(d->epoch);
-        if (!puesto) marca_deshacer(ruta_hoja, marca);
-        camera_sd_bus_unlock();   /* el cerrojo se tenia desde la marca (ver B3) */
-        if (!puesto) {
+        /* Solo la NVS decide aqui: el anillo puede rechazarlo por antiguo o por
+         * estar ya apuntado, y eso se contesta 409 sin haber tocado nada. */
+        if (!bombonas_cambio_poner(d->epoch)) {
             motivo_pon(motivo, n,
                        "ese cambio ya estaba apuntado, o es mas antiguo que los que "
                        "se guardan (12)");
             return ESP_ERR_INVALID_STATE;
         }
-        anota_escritura_ok();
-        ESP_LOGI(TAG, "cambio de bombona apuntado A MANO: %s", cuando);
+
+        /* Y su linea en bombonas_cambios.csv, sin que su fallo tumbe el apunte. */
+        bool escrita = false;
+        if (camera_sd_bus_lock(3000)) {
+            mkdir(VEHICULO_DIR, 0777);
+            escrita = cambios_csv_en(ruta_hoja, cuando, d->epoch);
+            camera_sd_bus_unlock();
+        }
+        if (escrita) {
+            anota_escritura_ok();
+        } else {
+            anota_fallo_escritura();
+            motivo_pon(motivo, n, AVISO_SIN_TARJETA);
+        }
+        ESP_LOGI(TAG, "cambio de bombona apuntado A MANO: %s%s", cuando,
+                 escrita ? "" : " (la tarjeta no lo ha cogido)");
         return ESP_OK;
     }
 
     /* ── REPOSTAJE / COMPRA DE BOMBONA ─────────────────────────────────────── */
-    /* Un mismo apunte dos veces es un gasto contado dos veces, y estas hojas no
-     * tienen ids: la unica clave es la fecha. Se pregunta AQUI y no antes porque
-     * el diario de CAMBIOS (que ya salio arriba) NO se reimporta -- ver
-     * bombonas.h --, asi que usarlo de llave bloquearia para siempre un cambio
-     * que hubiera que volver a meter si la NVS se queda sin el. En los repostajes
-     * y las compras el CSV SI es una de las fuentes de la importacion, y ahi el
-     * que manda es el mismo criterio (fecha), asi que repetirlo no aporta nada.
+
+    /* 1) ¿YA ESTA en la hoja del vehiculo? Un mismo apunte dos veces es un gasto
+     * contado dos veces, y estas hojas no tienen ids: la unica clave es la
+     * fecha. Se mira SOLO la hoja del vehiculo (donde este camino escribe
+     * siempre); si la tarjeta no se puede leer, no se puede comprobar y se
+     * sigue: la NVS deduplica por contenido.
      *
-     * Se mira SOLO la hoja del vehiculo, que es donde este camino escribe
-     * siempre: recorrer los CSV de todos los viajes de la tarjeta para un POST
-     * que se teclea a mano costaria mucha tarjeta y no quitaria el caso de
-     * verdad (el mismo apunte apuntado a mano y mandado luego por la cabina a la
-     * carpeta de su viaje son dos ficheros distintos: eso queda como riesgo
-     * conocido, ver el comentario del final). */
-    if (csv_ya_tiene(ruta_hoja, cuando)) {
+     * Va aqui y no antes porque el diario de CAMBIOS NO se reimporta: usarlo de
+     * llave bloquearia para siempre un cambio que hubiera que volver a meter si
+     * la NVS se queda sin el. */
+    if (camera_sd_bus_lock(3000)) {
+        mkdir(VEHICULO_DIR, 0777);
+        const bool dup = csv_ya_tiene(ruta_hoja, cuando);
         camera_sd_bus_unlock();
-        motivo_pon(motivo, n,
-                   "ya hay un apunte con esa misma fecha en la tarjeta: no lo repito");
-        return ESP_ERR_INVALID_STATE;
+        if (dup) {
+            motivo_pon(motivo, n,
+                       "ya hay un apunte con esa misma fecha en la tarjeta: no lo repito");
+            return ESP_ERR_INVALID_STATE;
+        }
     }
 
-    /* El 'datos' se compone con LAS MISMAS CLAVES Y EN EL MISMO ORDEN que manda
-     * la cabina (35cabina/main/ui/view_registro.c): csv_por_tipo() compone la
-     * cabecera con estas claves, y si el orden cambiara, el CSV se quedaria con
-     * una cabecera NUEVA en medio de las filas que ya escribio la cabina (los
-     * lectores la saltan, pero es ruido en un fichero que va a durar anos).
-     * "calculado" es la etiqueta de precio/litro que la cabina pinta al teclear;
-     * aqui se calcula igual para que la fila sea exactamente la misma cosa. */
-    cJSON *jd = cJSON_CreateObject();
-    if (!jd) {
-        camera_sd_bus_unlock();
-        motivo_pon(motivo, n, "sin memoria para preparar el apunte");
-        return ESP_FAIL;
-    }
-    if (tipo == APUNTE_MANUAL_REPOSTAJE) {
-        cJSON_AddStringToObject(jd, "moneda", d->moneda);
-        cJSON_AddNumberToObject(jd, "importe", d->importe);
-        cJSON_AddNumberToObject(jd, "litros", d->litros);
-        cJSON_AddNumberToObject(jd, "km", d->km);
-        char calc[40];
-        if (d->litros > 0.0 && d->importe > 0.0)
-            snprintf(calc, sizeof(calc), "%.3f %s/L", d->importe / d->litros,
-                     d->moneda[0] ? d->moneda : "EUR");
-        else
-            snprintf(calc, sizeof(calc), "--");
-        cJSON_AddStringToObject(jd, "calculado", calc);
-    } else {
-        cJSON_AddNumberToObject(jd, "cuantas", (double)d->cuantas);
-        cJSON_AddStringToObject(jd, "moneda", d->moneda);
-        cJSON_AddNumberToObject(jd, "precio", d->precio);
-    }
-
-    /* Marca de agua de los dos ficheros antes de tocarlos: si la tarjeta falla a
-     * medias, se deshace y el reintento entra limpio (auditoria del 13-oct-2026,
-     * aunque aqui no hay satelite reintentando: lo que se evita es dejar una fila
-     * a medias que nadie sabria cuadrar despues). */
-    const off_t marca_ev   = marca_de(ruta_ev);
-    const off_t marca_hoja = marca_de(ruta_hoja);
-    if (marca_ev < 0 || marca_hoja < 0) {
-        cJSON_Delete(jd);
-        camera_sd_bus_unlock();
-        anota_fallo_escritura();
-        motivo_pon(motivo, n, "la tarjeta no responde: no se intenta escribir");
-        return ESP_FAIL;
-    }
-
-    bool escrito = diario_en(VEHICULO_DIR, cuando, evento, "apuntado a mano en el portal");
-    escrito = csv_por_tipo(VEHICULO_DIR, evento, jd, cuando) && escrito;
-    cJSON_Delete(jd);
-    if (!escrito) {
-        marca_deshacer(ruta_ev, marca_ev);
-        marca_deshacer(ruta_hoja, marca_hoja);
-        camera_sd_bus_unlock();
-        anota_fallo_escritura();
-        motivo_pon(motivo, n, "la tarjeta no ha dejado escribir el apunte");
-        return ESP_FAIL;
-    }
-    camera_sd_bus_unlock();
-    anota_escritura_ok();
-
-    /* Y a la NVS, que es lo que lee el historico de la pantalla y lo que viaja en
-     * /sdcard/vehiculo/historicos.json al cambiar de placa. Va con el cerrojo de
-     * la tarjeta ya suelto porque aqui NO hay nada que deshacer si fallara: las
-     * dos funciones de apuntar son silenciosas a proposito (la NVS manda y no
-     * puede tumbar un apunte que ya esta en la tarjeta). */
+    /* 2) A LA NVS, que es lo que de verdad guarda el historico. */
     if (tipo == APUNTE_MANUAL_REPOSTAJE) {
         const uint32_t km = (d->km > 0.0 && d->km < 2000000.0)
                           ? (uint32_t)(d->km + 0.5) : 0u;
@@ -4886,10 +4835,74 @@ esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
     } else {
         bombonas_compra_apuntar(d->epoch, d->cuantas, (float)d->precio, d->moneda);
     }
-    /* El aviso de que ya esta en la NVS lo dan las propias funciones de apuntar
-     * (y piden la copia del JSON para la tarjeta). Aqui solo queda el log del
-     * portal. */
-    ESP_LOGI(TAG, "apunte '%s' apuntado A MANO: %s (%s)", evento, cuando, d->moneda);
+    const bool en_nvs = (tipo == APUNTE_MANUAL_REPOSTAJE)
+                            ? repostajes_tiene(d->epoch)
+                            : bombonas_compra_tiene(d->epoch);
+
+    /* 3) Y la copia en la tarjeta: el diario y la hoja. Si no se puede, el
+     * apunte YA esta guardado; se avisa y se sigue. */
+    bool escrito = false;
+    if (camera_sd_bus_lock(3000)) {
+        mkdir(VEHICULO_DIR, 0777);   /* el mismo 0777 del resto (FAT) */
+
+        /* El 'datos' se compone con LAS MISMAS CLAVES Y EN EL MISMO ORDEN que
+         * manda la cabina (35cabina/main/ui/view_registro.c): csv_por_tipo()
+         * compone la cabecera con estas claves, y si el orden cambiara, el CSV
+         * se quedaria con una cabecera NUEVA en medio de las filas que ya
+         * escribio la cabina. "calculado" es la etiqueta de precio/litro que la
+         * cabina pinta al teclear. */
+        cJSON *jd = cJSON_CreateObject();
+        if (jd) {
+            if (tipo == APUNTE_MANUAL_REPOSTAJE) {
+                cJSON_AddStringToObject(jd, "moneda", d->moneda);
+                cJSON_AddNumberToObject(jd, "importe", d->importe);
+                cJSON_AddNumberToObject(jd, "litros", d->litros);
+                cJSON_AddNumberToObject(jd, "km", d->km);
+                char calc[40];
+                if (d->litros > 0.0 && d->importe > 0.0)
+                    snprintf(calc, sizeof(calc), "%.3f %s/L", d->importe / d->litros,
+                             d->moneda[0] ? d->moneda : "EUR");
+                else
+                    snprintf(calc, sizeof(calc), "--");
+                cJSON_AddStringToObject(jd, "calculado", calc);
+            } else {
+                cJSON_AddNumberToObject(jd, "cuantas", (double)d->cuantas);
+                cJSON_AddStringToObject(jd, "moneda", d->moneda);
+                cJSON_AddNumberToObject(jd, "precio", d->precio);
+            }
+
+            /* Marca de agua de los dos ficheros: si la tarjeta falla a medias,
+             * se deshace y el reintento entra limpio. */
+            const off_t marca_ev   = marca_de(ruta_ev);
+            const off_t marca_hoja = marca_de(ruta_hoja);
+            if (marca_ev >= 0 && marca_hoja >= 0) {
+                escrito = diario_en(VEHICULO_DIR, cuando, evento,
+                                    "apuntado a mano en el portal");
+                escrito = csv_por_tipo(VEHICULO_DIR, evento, jd, cuando) && escrito;
+                if (!escrito) {
+                    marca_deshacer(ruta_ev, marca_ev);
+                    marca_deshacer(ruta_hoja, marca_hoja);
+                }
+            }
+            cJSON_Delete(jd);
+        }
+        camera_sd_bus_unlock();
+    }
+
+    if (escrito) {
+        anota_escritura_ok();
+    } else {
+        anota_fallo_escritura();
+        if (!en_nvs) {
+            /* Ni la NVS ni la tarjeta: NO se ha guardado, y hay que decirlo. */
+            motivo_pon(motivo, n, "no se ha podido guardar el apunte (ni la placa ni la tarjeta)");
+            return ESP_FAIL;
+        }
+        motivo_pon(motivo, n, AVISO_SIN_TARJETA);
+    }
+
+    ESP_LOGI(TAG, "apunte '%s' apuntado A MANO: %s (%s)%s", evento, cuando, d->moneda,
+             escrito ? "" : " [solo en la placa: la tarjeta no lo ha cogido]");
 
     /* RIESGO CONOCIDO, y no se puede cerrar desde aqui: si el mismo apunte lo
      * manda DESPUES la cabina -- el que se quedo en su cola y nunca llego, que es

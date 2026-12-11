@@ -532,7 +532,8 @@ static esp_err_t pagina(httpd_req_t *req, int codigo, const char *aviso,
  * que adivinar: ok + tipo/epoch/cuando si entro, o ok:false + error si no. */
 static esp_err_t responder_json(httpd_req_t *req, int codigo,
                                 const apunte_form_t *f,
-                                const apunte_manual_datos_t *d, const char *error)
+                                const apunte_manual_datos_t *d, const char *error,
+                                const char *aviso)
 {
     char cuerpo[512];
     if (codigo == 200) {
@@ -542,10 +543,23 @@ static esp_err_t responder_json(httpd_req_t *req, int codigo,
         const time_t t = (time_t)d->epoch;
         if (localtime_r(&t, &tm_l))
             strftime(cuando, sizeof cuando, "%Y-%m-%d %H:%M:%S", &tm_l);
-        snprintf(cuerpo, sizeof cuerpo,
-                 "{\"ok\":true,\"tipo\":\"%s\",\"epoch\":%lu,\"cuando\":\"%s\"}",
-                 escapa_json(f->tipo, tipo_esc, sizeof tipo_esc),
-                 (unsigned long)d->epoch, cuando);
+        /* 'aviso': el apunte esta guardado pero la tarjeta no lo ha cogido (SD
+         * en error). La app lo enseña; sin el, el movil diria que todo fue bien
+         * y el CSV se quedaria sin la fila sin que nadie lo supiera. */
+        if (aviso && aviso[0]) {
+            char aviso_esc[192];
+            snprintf(cuerpo, sizeof cuerpo,
+                     "{\"ok\":true,\"tipo\":\"%s\",\"epoch\":%lu,\"cuando\":\"%s\","
+                     "\"aviso\":\"%s\"}",
+                     escapa_json(f->tipo, tipo_esc, sizeof tipo_esc),
+                     (unsigned long)d->epoch, cuando,
+                     escapa_json(aviso, aviso_esc, sizeof aviso_esc));
+        } else {
+            snprintf(cuerpo, sizeof cuerpo,
+                     "{\"ok\":true,\"tipo\":\"%s\",\"epoch\":%lu,\"cuando\":\"%s\"}",
+                     escapa_json(f->tipo, tipo_esc, sizeof tipo_esc),
+                     (unsigned long)d->epoch, cuando);
+        }
     } else {
         char error_esc[384];
         snprintf(cuerpo, sizeof cuerpo, "{\"ok\":false,\"error\":\"%s\"}",
@@ -613,7 +627,7 @@ esp_err_t handle_api_apunte_manual_post(httpd_req_t *req)
         const char *motivo = (leido == -1) ? "el cuerpo del POST es demasiado grande"
                                            : "no se ha podido leer el cuerpo del POST";
         ESP_LOGW(TAG, "apunte a mano RECHAZADO (%d): %s", codigo, motivo);
-        return responder_json(req, codigo, &vacio, &d_vacio, motivo);
+        return responder_json(req, codigo, &vacio, &d_vacio, motivo, NULL);
     }
 
     apunte_form_t f;
@@ -629,7 +643,7 @@ esp_err_t handle_api_apunte_manual_post(httpd_req_t *req)
     if (*p == '{') {
         cJSON *j = cJSON_Parse(body);
         if (!j)
-            return responder_json(req, 400, &vacio, &d_vacio, "el JSON no se entiende");
+            return responder_json(req, 400, &vacio, &d_vacio, "el JSON no se entiende", NULL);
         form_de_json(j, &f);
         const cJSON *jvolver = cJSON_GetObjectItemCaseSensitive(j, "volver");
         pide_html = cJSON_IsTrue(jvolver) ||
@@ -646,9 +660,11 @@ esp_err_t handle_api_apunte_manual_post(httpd_req_t *req)
     apunte_manual_datos_t d;
     char error[192] = "";
     int codigo = validar(&f, &tipo, &d, error, sizeof error);
+    /* Fuera del if: la respuesta (banda o JSON) necesita el aviso de "la tarjeta
+     * no lo ha cogido" cuando el guardado fue bien. */
+    char motivo[160] = "";
 
     if (codigo == 200) {
-        char motivo[160] = "";
         const esp_err_t e = apunte_manual_guardar(tipo, &d, motivo, sizeof motivo);
         if (e == ESP_OK) {
             ESP_LOGI(TAG, "apunte '%s' a mano GUARDADO (epoch %lu)",
@@ -679,11 +695,13 @@ esp_err_t handle_api_apunte_manual_post(httpd_req_t *req)
                            : tipo == APUNTE_MANUAL_BOMBONA_COMPRA ? "Compra de bombona"
                                                                   : "Cambio de bombona";
         snprintf(banda, sizeof banda,
-                 "Apuntado: %s del %s. Ya esta en la tarjeta y en el historico.",
+                 motivo[0] ? "Apuntado: %s del %s. Queda en el historico de la placa, "
+                             "pero la TARJETA no lo ha cogido (esta en error o llena)."
+                           : "Apuntado: %s del %s. Ya esta en la tarjeta y en el historico.",
                  nombre, cuando);
         return pagina(req, 200, banda, &f);
     }
-    if (codigo == 200) return responder_json(req, 200, &f, &d, NULL);
+    if (codigo == 200) return responder_json(req, 200, &f, &d, NULL, motivo);
     if (pide_html)     return pagina(req, codigo, error, &f);
-    return responder_json(req, codigo, &f, &d, error);
+    return responder_json(req, codigo, &f, &d, error, NULL);
 }

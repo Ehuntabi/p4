@@ -43,6 +43,12 @@ void repostajes_init(void);
 void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
                         float importe, const char *moneda);
 
+/* ¿Esta ese apunte en la NVS? Mira SOLO la copia en RAM (no toca la tarjeta ni
+ * la NVS), asi que vale para preguntarlo justo despues de apuntar y desde
+ * cualquier tarea. Existe para el dia que la tarjeta falla: el apunte se guarda
+ * igual en la placa y hay que poder decir si de verdad entro (11-dic-2026). */
+bool repostajes_tiene(uint32_t epoch);
+
 /* Devuelve el historico (NVS, importando de la SD la primera vez). */
 void repostajes_cargar(repostajes_t *out);
 

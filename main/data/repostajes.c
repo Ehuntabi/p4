@@ -356,6 +356,18 @@ bool repostajes_borrar(uint32_t epoch)
     return quitado;
 }
 
+bool repostajes_tiene(uint32_t epoch)
+{
+    if (!s_mtx) repostajes_init();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool esta = false;
+    for (int i = 0; i < s.n && !esta; i++) {
+        if (s.v[i].epoch == epoch) esta = true;
+    }
+    xSemaphoreGive(s_mtx);
+    return esta;
+}
+
 void repostajes_cargar(repostajes_t *out)
 {
     if (!out) return;

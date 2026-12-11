@@ -1527,6 +1527,32 @@ grep -q 'test_fs_publicar.c main/data/fs_publicar.c' test/run.sh \
     && ok "la prueba de host del ayudante sigue en test/run.sh" \
     || mal "falta la prueba de host de fs_publicar.c en test/run.sh"
 
+echo "=== 25. Un apunte a mano se guarda aunque la tarjeta falle ==="
+# 11-dic-2026, cazado en placa: con la SD en error, apuntar un repostaje daba
+# "la tarjeta no ha dejado escribir el apunte" y el apunte NO se guardaba en
+# ningun sitio. La NVS es la fuente de verdad y no necesita tarjeta: el apunte
+# tiene que entrar ahi SIEMPRE, y la tarjeta ser solo la copia que viaja.
+CV=main/portal/config_server_viaje.c
+grep -q 'define AVISO_SIN_TARJETA' "$CV" \
+    && ok "el aviso de 'la tarjeta no lo ha cogido' esta definido" \
+    || mal "no hay aviso para cuando la tarjeta no coge el apunte"
+l_nvs=$(grep -n 'repostajes_apuntar(d->epoch' "$CV" | head -1 | cut -d: -f1)
+l_csv=$(grep -n 'csv_por_tipo(VEHICULO_DIR, evento, jd, cuando)' "$CV" | head -1 | cut -d: -f1)
+if [ -n "$l_nvs" ] && [ -n "$l_csv" ] && [ "$l_nvs" -lt "$l_csv" ]; then
+    ok "la NVS se escribe ANTES que la tarjeta (linea $l_nvs < $l_csv)"
+else
+    mal "el apunte se sigue escribiendo primero en la tarjeta (NVS linea ${l_nvs:-?}, tarjeta ${l_csv:-?}): con la SD en error se perderia"
+fi
+grep -q 'repostajes_tiene(d->epoch)\|bombonas_compra_tiene(d->epoch)' "$CV" \
+    && ok "se comprueba que el apunte entro de verdad en la NVS" \
+    || mal "no se comprueba que el apunte este en la NVS: un fallo silencioso diria que si"
+grep -q '\\"aviso\\":' main/portal/config_server_apunte.c \
+    && ok "el portal devuelve 'aviso' en el 200 (la app lo puede enseñar)" \
+    || mal "el portal no devuelve 'aviso': la app diria que todo fue bien"
+grep -q 's_aviso\[0\]' main/ui/settings/apunte_form.c \
+    && ok "la pantalla de la P4 avisa cuando la tarjeta no lo ha cogido" \
+    || mal "la pantalla de la P4 no avisa del apunte guardado solo en la placa"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

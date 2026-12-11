@@ -46,6 +46,10 @@ typedef struct {
  * este puntero antes de tocar nada (la pantalla puede haberse cerrado). */
 static form_t *s_form = NULL;
 
+/* Aviso del ultimo guardado bueno ("" = todo normal). Lo escribe la tarea que
+ * guarda y lo lee el aviso flotante, ya fuera del cerrojo de LVGL. */
+static char s_aviso[160];
+
 /* Que campo esta editando el teclado abierto. Como solo hay un teclado, un
  * par de enteros basta; se rellenan justo antes de abrirlo. */
 static int  s_editando_valor = -1;    /* V_* que esta editando el teclado */
@@ -164,6 +168,10 @@ static void tarea_guardar(void *arg)
     char motivo[160] = "";
     const esp_err_t r = apunte_manual_guardar(t->tipo, &t->d, motivo, sizeof motivo);
     const bool ok = (r == ESP_OK);
+    /* motivo con texto en un ESP_OK = el apunte esta guardado pero la tarjeta no
+     * lo ha cogido (SD en error). Se guarda ya, porque el formulario puede
+     * haberse cerrado mientras tanto. */
+    snprintf(s_aviso, sizeof s_aviso, "%s", (ok && motivo[0]) ? motivo : "");
 
     /* Pintar el resultado SIEMPRE con el cerrojo de LVGL, y solo si el
      * formulario sigue abierto (el usuario puede haberlo cerrado mientras
@@ -186,7 +194,11 @@ static void tarea_guardar(void *arg)
     }
 
     if (ok) {
-        ui_aviso_breve("Apunte guardado en el historico", 3000);
+        /* Si la tarjeta no lo cogio, el aviso lo dice: es informacion que el
+         * duenno necesita (la copia de la tarjeta es la que viaja). */
+        ui_aviso_breve(s_aviso[0] ? "Guardado en la placa (la tarjeta no lo cogio)"
+                                  : "Apunte guardado en el historico",
+                       4000);
     }
     ESP_LOGI(TAG, "apunte %d: %s%s", (int)t->tipo, ok ? "guardado" : "NO guardado",
              ok ? "" : " (ver el motivo en la pantalla)");
@@ -306,6 +318,7 @@ static void guardar_cb(lv_event_t *e)
 
     /* 3) A escribir, en una tarea aparte (la SD puede tardar). */
     error_poner("");
+    s_aviso[0] = 0;
     s_form->guardando = true;
     if (s_form->btn_ok) lv_obj_add_state(s_form->btn_ok, LV_STATE_DISABLED);
     if (s_form->lbl_btn_ok) lv_label_set_text(s_form->lbl_btn_ok, "Guardando...");

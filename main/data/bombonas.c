@@ -534,6 +534,18 @@ static void guardar_compras_locked(void)
     nvs_close(h);
 }
 
+bool bombonas_compra_tiene(uint32_t epoch)
+{
+    if (!s_mtx) bombonas_init();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool esta = false;
+    for (int i = 0; i < s_compras.n && !esta; i++) {
+        if (s_compras.v[i].epoch == epoch) esta = true;
+    }
+    xSemaphoreGive(s_mtx);
+    return esta;
+}
+
 void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
                              const char *moneda)
 {
