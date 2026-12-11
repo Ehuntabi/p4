@@ -34,6 +34,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_
 echo "=== test del parser de bombonas.csv (compras: cabecera por nombre y fechas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_csv.c main/data/bombona_csv.c
 /tmp/test_bombona_csv
+echo "=== test del CSV de bombonas de /data/bombonas.csv (mezcla, duracion y filas enteras) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombonas_export test/test_bombonas_export.c main/data/bombonas_export.c
+/tmp/test_bombonas_export
 echo "=== test del estimador de gas del frigo (onda, ruido, 12V/220V) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_gas_frigo_logica test/test_gas_frigo_logica.c main/data/gas_frigo_logica.c -lm
 /tmp/test_gas_frigo_logica

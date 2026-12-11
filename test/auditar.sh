@@ -1465,12 +1465,27 @@ grep -q 'la tarjeta esta ocupada' "$BD" \
     || mal "si la SD esta ocupada se sirve el CSV sin las compras, en silencio"
 # La cabecera que la app y la hoja de calculo esperan. Si cambia el orden o un
 # nombre, el fichero sigue bajando y es el que lo abre quien lo nota.
-grep -qF '"fecha_hora,tipo,dias,cuantas,moneda,precio\n"' "$BD" \
+BE=main/data/bombonas_export.h
+grep -qF 'fecha_hora,tipo,dias,cuantas,moneda,precio\n' "$BE" \
     && ok "la cabecera es fecha_hora,tipo,dias,cuantas,moneda,precio" \
     || mal "la cabecera del CSV de bombonas ya no es la que espera la app"
-grep -q '/ 86400u' "$BD" \
+# La mezcla y el formato tienen que estar en el modulo PURO: si alguien vuelve a
+# formatear dentro del handler, la prueba de host deja de cubrir lo que se sirve
+# (el compilador no se queja de eso, y en la placa solo se ve abriendo el CSV).
+grep -q 'bombonas_export_csv(&b, compras, nc' "$BD" \
+    && ok "el handler delega la mezcla en el modulo puro" \
+    || mal "el handler vuelve a mezclar a mano: la prueba de host ya no cubre el CSV"
+if grep -q 'localtime_r\|snprintf(buf + pos' "$BD"; then
+    mal "data_bombonas.c vuelve a formatear filas: eso va en bombonas_export.c (probado en host)"
+else
+    ok "el handler no formatea filas (solo lee la NVS y la tarjeta)"
+fi
+grep -q '/ 86400u' main/data/bombonas_export.c \
     && ok "los dias de un cambio salen de la resta con el cambio anterior" \
     || mal "no se calculan los dias de duracion de la bombona"
+grep -q 'test_bombonas_export.c main/data/bombonas_export.c' test/run.sh \
+    && ok "la prueba del CSV de bombonas sigue en test/run.sh" \
+    || mal "falta la prueba de host del CSV de bombonas en test/run.sh"
 # Y llegar a el: enlace en /data (bajar el fichero desde el navegador tambien).
 grep -qF "PORTAL_HEAVY_BASE \"/data/bombonas.csv'" main/portal/charts_svg.c \
     && ok "/data enlaza bombonas.csv" \

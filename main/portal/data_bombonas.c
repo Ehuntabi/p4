@@ -24,13 +24,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "camera.h"          /* camera_sd_bus_lock/unlock */
 #include "datalogger.h"      /* datalogger_sd_montada */
 #include "data/bombonas.h"
+#include "data/bombonas_export.h"   /* la mezcla y el formato, probados en host */
 #include "data/bombona_csv.h"
 #include "portal/config_server_auth.h"
 #include "portal/config_server_internal.h"
@@ -40,17 +40,6 @@ static const char *TAG = "data_bombonas";
 #define CSV_BOMBONAS "/sdcard/vehiculo/bombonas.csv"
 #define COMPRAS_MAX  64            /* tope de compras que se listan */
 #define SALIDA_MAX   (16 * 1024)   /* tope del fichero generado */
-
-/* "YYYY-MM-DD HH:MM:SS" en hora local, que es como lo apunta la cabina. */
-static void pon_fecha(char *dst, size_t n, uint32_t epoch)
-{
-    if (n) dst[0] = 0;
-    if (epoch < 1000000000u) return;
-    time_t t = (time_t)epoch;
-    struct tm tm;
-    if (!localtime_r(&t, &tm)) return;
-    strftime(dst, n, "%Y-%m-%d %H:%M:%S", &tm);
-}
 
 /* Lee las compras del CSV del vehiculo. Devuelve cuantas ha metido, o -1 si no
  * se pudo leer porque la tarjeta estaba ocupada (que NO es lo mismo que "no hay
@@ -119,41 +108,15 @@ esp_err_t handle_data_bombonas_csv(httpd_req_t *req)
     }
     if (nc > 1) qsort(compras, (size_t)nc, sizeof compras[0], cmp_compra);
 
-    size_t pos = 0;
-    int rc = snprintf(buf, SALIDA_MAX, "fecha_hora,tipo,dias,cuantas,moneda,precio\n");
-    if (rc > 0) pos = (size_t)rc;
-
-    /* Mezcla por fecha: los dos arrays ya vienen ordenados del mas viejo al mas
-     * nuevo (el anillo de NVS y el qsort de arriba). */
-    int ic = 0;      /* siguiente cambio */
-    int ip = 0;      /* siguiente compra */
-    while (pos + 128 < SALIDA_MAX && (ic < b.n || ip < nc)) {
-        const bool toca_cambio = (ip >= nc) ||
-            (ic < b.n && b.cambios[ic] <= compras[ip].epoch);
-        char fecha[24];
-
-        if (toca_cambio) {
-            pon_fecha(fecha, sizeof fecha, b.cambios[ic]);
-            /* Dias que duro la bombona ANTERIOR (el cambio que se hizo ahora
-             * cierra la que estaba puesta). */
-            long dias = -1;
-            if (ic > 0) dias = (long)((b.cambios[ic] - b.cambios[ic - 1]) / 86400u);
-            if (dias >= 0) {
-                rc = snprintf(buf + pos, SALIDA_MAX - pos, "%s,cambio,%ld,,\n", fecha, dias);
-            } else {
-                rc = snprintf(buf + pos, SALIDA_MAX - pos, "%s,cambio,,,\n", fecha);
-            }
-            ic++;
-        } else {
-            pon_fecha(fecha, sizeof fecha, compras[ip].epoch);
-            rc = snprintf(buf + pos, SALIDA_MAX - pos, "%s,compra,,%u,%s,%.2f\n",
-                          fecha, (unsigned)compras[ip].cuantas,
-                          compras[ip].moneda[0] ? compras[ip].moneda : "EUR",
-                          (double)compras[ip].precio);
-            ip++;
-        }
-        if (rc <= 0) break;
-        pos += (size_t)rc;
+    /* La mezcla por fecha y el formato viven en un modulo puro (probado en
+     * host). Aqui solo queda lo que necesita la placa: la NVS, la tarjeta y el
+     * httpd. Con 12 cambios y 64 compras no llega ni al tope, pero si llegara
+     * el CSV se corta por filas enteras y se dice en el log. */
+    bool cortado = false;
+    size_t pos = bombonas_export_csv(&b, compras, nc, buf, SALIDA_MAX, &cortado);
+    if (cortado) {
+        ESP_LOGW(TAG, "el CSV de bombonas no cabe en %d bytes: se corta por filas",
+                 SALIDA_MAX);
     }
 
     httpd_resp_set_type(req, "text/csv");
