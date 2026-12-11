@@ -888,6 +888,18 @@ static void radio_version_task(void *arg)
             } else {
                 ESP_LOGI(TAG, "Radio C6: firmware %u.%u.%u",
                          (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1);
+                /* LA RADIO VA EMPAREJADA CON EL HOST (11-dic-2026, arbitraje):
+                 * este firmware lleva esp_hosted 3.x; con una radio 2.x el AP
+                 * funciona pero el BLE no engancha, y las placas ya se
+                 * migraron. Si alguna vuelve con la radio vieja, que se VEA. */
+                if (v.major1 < 3u) {
+                    ESP_LOGE(TAG, "Radio C6: %u.%u es MAS VIEJA que el host 3.x: el "
+                                  "BLE no enganchara. Actualizala con el transportador "
+                                  "(tools/c6_updater).",
+                             (unsigned)v.major1, (unsigned)v.minor1);
+                    ui_aviso_breve("Radio C6 mas vieja que el firmware: el BLE no "
+                                   "ira. Actualizala con el transportador.", 6000);
+                }
             }
             vTaskDelete(NULL);
             return;

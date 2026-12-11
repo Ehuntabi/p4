@@ -13,6 +13,7 @@
  * lineas (1.009 con wc -l el 2-oct-2026).
  */
 #include "ota_update.h"
+#include <stdlib.h>   /* strtol: comparar versiones */
 #include <string.h>
 #include "esp_log.h"
 #include "esp_ota_ops.h"
@@ -315,6 +316,37 @@ esp_err_t ota_aviso_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Compara dos versiones "vX.Y" (los tags llevan dos numeros desde el
+ * 24-ago-2026; las viejas de tres se comparan por los dos primeros, que es lo
+ * que manda). Cualquier cosa que no empiece por digitos vale 0.0. */
+static void version_partir(const char *v, long *mayor, long *menor)
+{
+    *mayor = 0;
+    *menor = 0;
+    if (!v) return;
+    if (*v == 'v' || *v == 'V') v++;
+    char *fin = NULL;
+    const long a = strtol(v, &fin, 10);
+    if (fin && fin != v) {
+        *mayor = a;
+        if (*fin == '.') {
+            char *fin2 = NULL;
+            const long b = strtol(fin + 1, &fin2, 10);
+            if (fin2 && fin2 != fin + 1) *menor = b;
+        }
+    }
+}
+
+static int version_comparar(const char *a, const char *b)
+{
+    long am, an, bm, bn;
+    version_partir(a, &am, &an);
+    version_partir(b, &bm, &bn);
+    if (am != bm) return am < bm ? -1 : 1;
+    if (an != bn) return an < bn ? -1 : 1;
+    return 0;
+}
+
 esp_err_t ota_update_receive(httpd_req_t *req)
 {
     /* EL AVISO PUESTO POR /ota_aviso SE QUITA EN TODAS LAS SALIDAS (auditoria del
@@ -606,6 +638,43 @@ esp_err_t ota_update_receive(httpd_req_t *req)
                           "No se toca la particion de arranque.",
                      nueva.project_name, proyecto_actual);
             httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, msg);
+            return ESP_OK;
+        }
+    }
+
+    /* ── NO SE BAJA DE VERSION POR EL AIRE (11-dic-2026, arbitraje) ─────────
+     *
+     * El gesto natural cuando algo va raro es "vuelvo al .bin de antes". Hoy
+     * eso deja la pantalla MUDA: la radio C6 lleva esp_hosted 3.1.0 y una radio
+     * 3.x NO habla con un host 2.x (firmware_radio/LEEME.md). Sin radio no hay
+     * AP, ni portal, ni enlace con la cabina, ni OTA de vuelta: solo se arregla
+     * por USB. Y el manual decia justo lo contrario.
+     *
+     * Asi que un .bin MAS ANTIGUO que el que corre se rechaza por aqui, con el
+     * motivo escrito. Por USB se puede volver a lo que sea (y ahi, si hace
+     * falta, primero la radio con el transportador). */
+    {
+        const esp_app_desc_t *actual = esp_app_get_description();
+        const char *v_actual = actual ? actual->version : "?";
+        if (version_comparar(nueva.version, v_actual) < 0) {
+            char msg[320];
+            snprintf(msg, sizeof(msg),
+                     "Ese firmware es MAS ANTIGUO (%s) que el que llevas (%s) y no "
+                     "se instala por aqui. La radio C6 va en 3.1.0 y una radio 3.x "
+                     "no habla con un host 2.x: la pantalla se quedaria SIN Wi-Fi, "
+                     "SIN portal y SIN enlace con la cabina, y solo se arreglaria "
+                     "por USB. No se ha cambiado nada.",
+                     nueva.version, v_actual);
+            ota_pantalla_restaurar();
+            ota_ui_descongelar();
+            ui_ota_overlay_hide();
+            ota_wdt_suspend(false);
+            victron_ble_escanear(true);
+            ESP_LOGW(TAG, "OTA RECHAZADA: '%s' es mas antiguo que '%s' (la radio es "
+                          "3.1.0: un host viejo la dejaria muda).",
+                     nueva.version, v_actual);
+            httpd_resp_set_status(req, "409 Conflict");
             httpd_resp_sendstr(req, msg);
             return ESP_OK;
         }

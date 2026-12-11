@@ -1565,6 +1565,24 @@ grep -q 's_aviso\[0\]' main/ui/settings/apunte_form.c \
     && ok "la pantalla de la P4 avisa cuando la tarjeta no lo ha cogido" \
     || mal "la pantalla de la P4 no avisa del apunte guardado solo en la placa"
 
+echo "=== 27. No se baja de version por el aire (la radio va emparejada) ==="
+# 11-dic-2026, arbitraje del proyecto en conjunto: el gesto "vuelvo al .bin de
+# antes" deja la P4 MUDA, porque la radio lleva 3.1.0 y una radio 3.x no habla
+# con un host 2.x. El OTA tiene que rechazar un firmware mas antiguo.
+OU=main/portal/ota_update.c
+grep -q 'version_comparar(nueva.version' "$OU" \
+    && ok "el OTA compara la version del .bin con la que corre" \
+    || mal "el OTA no compara versiones: se podria instalar un .bin mas antiguo"
+grep -q '409 Conflict' "$OU" \
+    && ok "un .bin mas antiguo se rechaza con 409 y su motivo" \
+    || mal "un .bin mas antiguo no se rechaza (la placa se quedaria sin radio)"
+grep -q 'MAS VIEJA que el host' main/main.c \
+    && ok "si la radio es mas vieja que el host, se dice al arrancar" \
+    || mal "no se avisa de una radio mas vieja que el host (el BLE no iria)"
+grep -q 'no habla con un host 2.x\|no habla con un host 2' main/portal/ota_update.c \
+    && ok "el mensaje del rechazo explica el motivo (radio 3.x / host 2.x)" \
+    || mal "el rechazo no explica el motivo: el usuario no sabria por que"
+
 echo "=== 26. El portal arranca UNA vez (no dos a la carrera) ==="
 # 11-dic-2026, visto en el log de CADA arranque: config_server_start() la llaman
 # main.c y la tarea del ciclo del AP casi a la vez; las dos montaban SPIFFS y

@@ -1,3 +1,22 @@
+# Actualizar la radio (C6): el transportador
+
+> **LÉEME PRIMERO, 11-dic-2026.** Lo de abajo describe la migración de la era
+> 2.12.13. **Hoy la radio va en 3.1.0** y el procedimiento es el de la
+> **cuarta actualización** de `documentacion/C6_FIRMWARE_ACTUALIZACION.md`
+> (`TAG=v5.64`, `IMAGEN=network_adapter_3.1.0.bin`, `./aplicar.sh flash-sin-sd`).
+> Los valores por defecto de `aplicar.sh` ya son esos.
+>
+> **La pareja host/radio va emparejada**: una radio 3.x **no habla** con un host
+> 2.x (la placa se queda sin Wi-Fi, sin portal, sin BLE y sin OTA de vuelta), y
+> con un host 3.x y radio 2.x el AP va pero **el BLE no engancha**. Por eso el
+> OTA de la P4 **rechaza un firmware más antiguo** desde la v5.76 y la placa
+> avisa al arrancar si la radio es más vieja que el host.
+>
+> **El kit de rescate** (para llevar en la furgo junto al portátil):
+> `~/joint-releases/transportador-radio-c6-v5.64.bin` (el transportador ya
+> compilado, también como asset de la Release de la P4) +
+> `~/joint/firmware_radio/network_adapter_3.1.0.bin` + este LEEME.
+
 # Actualizar la radio (C6) de una placa que todavía tiene la vieja
 
 **Para qué:** una placa que aún lleva el firmware de radio anterior al

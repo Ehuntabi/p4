@@ -35,7 +35,11 @@
 set -euo pipefail
 
 REPO="${REPO:-$HOME/joint/p4}"
-TAG="${TAG:-v3.14}"                 # ultimo firmware con el host viejo (0.0.27)
+# TAG: el "transportador" es un firmware ANTIGUO que sabe grabar el C6 y que
+# habla con la radio que tenga la placa. Desde el 10-dic-2026 el bueno es
+# **v5.64** (host 2.13.1), que ademas entiende la API de OTA de la 3.x con las
+# macros de compatibilidad. Se puede pisar con TAG=... (v3.14 era la era 0.0.27).
+TAG="${TAG:-v5.64}"
 ARBOL="${ARBOL:-$HOME/joint/.scratch/c6_carrier}"
 PUERTO="${PUERTO:-}"
 IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5/export.sh}"
@@ -48,7 +52,10 @@ case "$QUE" in
 esac
 
 # Imagen de la radio que se graba (la buena esta en ~/joint/firmware_radio/).
-IMAGEN="${IMAGEN:-$HOME/joint/firmware_radio/network_adapter_2.12.13.bin}"
+# Imagen de la radio que se graba. Desde el 10-dic-2026 la buena es la 3.1.0
+# (con el host 3.x hay que grabar esta; la 2.13.1 solo para placas atrasadas de
+# verdad). Se puede pisar con IMAGEN=...
+IMAGEN="${IMAGEN:-$HOME/joint/firmware_radio/network_adapter_3.1.0.bin}"
 
 paso() { printf '\n\033[1m── %s\033[0m\n' "$*"; }
 ok()   { printf '   [ok] %s\n' "$*"; }
