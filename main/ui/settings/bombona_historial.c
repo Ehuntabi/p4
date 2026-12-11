@@ -30,6 +30,7 @@
 #include "ui.h"
 #include "ui/widgets/ui_card.h"
 #include "ui/widgets/ui_modal.h"
+#include "ui/settings/apunte_form.h"   /* apuntar a mano desde el panel (11-dic) */
 #include "data/bombonas.h"
 
 #include <stdio.h>
@@ -473,6 +474,27 @@ static void hist_task(void *arg)
     }
 }
 
+/* ── Apuntar a mano (11-dic-2026) ────────────────────────────────────────── */
+
+/* Recarga la pantalla desde la NVS. La usa el formulario al guardar: la fila
+ * nueva sale sin cerrar y abrir el historico. */
+static void hist_recargar(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+static void nueva_compra_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_apunte_form_abrir(APUNTE_MANUAL_BOMBONA_COMPRA, hist_recargar);
+}
+
+static void nuevo_cambio_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_apunte_form_abrir(APUNTE_MANUAL_BOMBONA_CAMBIO, hist_recargar);
+}
+
 /* ── Abrir / cerrar ──────────────────────────────────────────────────────── */
 
 static void cerrar_cb(lv_event_t *e)
@@ -484,6 +506,8 @@ static void cerrar_cb(lv_event_t *e)
 void ui_close_bombona_historial(void)
 {
     if (!s_scr) return;
+    /* El formulario de apuntar vive sobre esta pantalla: se va con ella. */
+    ui_apunte_form_cerrar();
     lv_obj_t *mio  = s_scr;
     lv_obj_t *prev = s_prev ? s_prev : lv_disp_get_scr_prev(NULL);
     if (prev && lv_scr_act() == mio) lv_scr_load(prev);
@@ -530,6 +554,32 @@ void ui_show_bombona_historial(ui_state_t *ui)
     lv_obj_set_style_text_font(lbl, UI_FONT_TEXT, 0);
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cerrar_cb, LV_EVENT_CLICKED, NULL);
+
+    /* Dos botones, uno por cada historico de esta pantalla: una COMPRA (gasto)
+     * y un CAMBIO (cuando se pone la bombona, que es lo que da la duracion).
+     * Son cosas distintas y cada uno escribe en su CSV, asi que van separados
+     * y con el nombre de lo que apuntan. */
+    lv_obj_t *btn_cambio = lv_btn_create(s_scr);
+    lv_obj_set_size(btn_cambio, 130, 44);
+    lv_obj_set_style_bg_color(btn_cambio, UI_COLOR_ORANGE, 0);
+    lv_obj_set_style_radius(btn_cambio, UI_RADIUS_CTRL, 0);
+    lv_obj_align(btn_cambio, LV_ALIGN_TOP_RIGHT, -124, 10);
+    lv_obj_t *lbl_cambio = lv_label_create(btn_cambio);
+    lv_label_set_text(lbl_cambio, "+ Cambio");
+    lv_obj_set_style_text_font(lbl_cambio, UI_FONT_TEXT, 0);
+    lv_obj_center(lbl_cambio);
+    lv_obj_add_event_cb(btn_cambio, nuevo_cambio_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *btn_compra = lv_btn_create(s_scr);
+    lv_obj_set_size(btn_compra, 130, 44);
+    lv_obj_set_style_bg_color(btn_compra, UI_COLOR_GREEN, 0);
+    lv_obj_set_style_radius(btn_compra, UI_RADIUS_CTRL, 0);
+    lv_obj_align(btn_compra, LV_ALIGN_TOP_RIGHT, -266, 10);
+    lv_obj_t *lbl_compra = lv_label_create(btn_compra);
+    lv_label_set_text(lbl_compra, "+ Compra");
+    lv_obj_set_style_text_font(lbl_compra, UI_FONT_TEXT, 0);
+    lv_obj_center(lbl_compra);
+    lv_obj_add_event_cb(btn_compra, nueva_compra_cb, LV_EVENT_CLICKED, NULL);
 
     /* Cuerpo fijo: cabecera (84) + resumen (104) + hueco (16) + columnas (384)
      * = 588, con 12 px de margen inferior. No se desplaza entero: cada lista

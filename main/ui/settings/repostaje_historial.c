@@ -27,6 +27,7 @@
 #include "ui.h"
 #include "ui/widgets/ui_card.h"
 #include "ui/widgets/ui_modal.h"
+#include "ui/settings/apunte_form.h"   /* apuntar a mano desde el panel (11-dic) */
 #include "data/repostajes.h"
 
 #include <stdio.h>
@@ -434,6 +435,24 @@ static void hist_task(void *arg)
     }
 }
 
+/* ── Apuntar a mano (11-dic-2026) ────────────────────────────────────────── */
+
+/* Pide a la tarea del historico que vuelva a leer la NVS y repinte. Se usa al
+ * volver del formulario con el apunte ya guardado: la fila nueva aparece sin
+ * cerrar y abrir la pantalla. */
+static void hist_recargar(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+static void nuevo_cb(lv_event_t *e)
+{
+    (void)e;
+    /* El formulario es modal y escribe en la SD en su propia tarea: aqui solo
+     * se abre. Al guardar, avisa a hist_recargar(). */
+    ui_apunte_form_abrir(APUNTE_MANUAL_REPOSTAJE, hist_recargar);
+}
+
 /* ── Abrir / cerrar ──────────────────────────────────────────────────────── */
 
 static void cerrar_cb(lv_event_t *e)
@@ -445,6 +464,9 @@ static void cerrar_cb(lv_event_t *e)
 void ui_close_repostaje_historial(void)
 {
     if (!s_scr) return;
+    /* Si el formulario de apuntar estaba abierto, se cierra con la pantalla (si
+     * estaba guardando, la tarea termina igual y el apunte queda escrito). */
+    ui_apunte_form_cerrar();
     lv_obj_t *mio  = s_scr;
     lv_obj_t *prev = s_prev ? s_prev : lv_disp_get_scr_prev(NULL);
     if (prev && lv_scr_act() == mio) lv_scr_load(prev);
@@ -491,6 +513,20 @@ void ui_show_repostaje_historial(ui_state_t *ui)
     lv_obj_set_style_text_font(lbl, UI_FONT_TEXT, 0);
     lv_obj_center(lbl);
     lv_obj_add_event_cb(btn, cerrar_cb, LV_EVENT_CLICKED, NULL);
+
+    /* "Anadir": apuntar un repostaje que se olvido (o que no se pudo apuntar
+     * porque el portal no estaba a mano). Va aqui, en el historico, porque es
+     * donde se nota que falta uno. */
+    lv_obj_t *btn_nuevo = lv_btn_create(s_scr);
+    lv_obj_set_size(btn_nuevo, 140, 44);
+    lv_obj_set_style_bg_color(btn_nuevo, UI_COLOR_GREEN, 0);
+    lv_obj_set_style_radius(btn_nuevo, UI_RADIUS_CTRL, 0);
+    lv_obj_align(btn_nuevo, LV_ALIGN_TOP_RIGHT, -124, 10);
+    lv_obj_t *lbl_nuevo = lv_label_create(btn_nuevo);
+    lv_label_set_text(lbl_nuevo, "+ Repostaje");
+    lv_obj_set_style_text_font(lbl_nuevo, UI_FONT_TEXT, 0);
+    lv_obj_center(lbl_nuevo);
+    lv_obj_add_event_cb(btn_nuevo, nuevo_cb, LV_EVENT_CLICKED, NULL);
 
     /* Cuerpo fijo: cabecera (84) + resumen (112) + hueco (16) + tabla (376)
      * = 588, con 12 px de margen inferior. */
