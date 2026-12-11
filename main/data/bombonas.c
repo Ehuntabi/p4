@@ -83,6 +83,9 @@ static esp_err_t guardar_nvs_locked(const bombonas_t *b)
 
 void bombonas_init(void)
 {
+    /* Un corte entre los dos rename deja el CSV bueno en .bak: se recupera. */
+    fs_publicar_recuperar(CSV_RUTA);
+    fs_publicar_recuperar(CSV_CAMBIOS);
     if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
     memset(&s, 0, sizeof(s));
     memset(&s_compras, 0, sizeof(s_compras));
@@ -286,6 +289,11 @@ bool bombonas_deshacer(void)
     return ok;
 }
 
+/* Declaradas aqui porque se usan antes de definirse (estan junto a las lecturas
+ * de CSV, mas abajo). */
+static void cambio_csv_quitar_fila(uint32_t epoch);
+static void compra_csv_quitar_fila(uint32_t epoch);
+
 bool bombonas_cambio_borrar(uint32_t epoch)
 {
     if (!s_mtx) bombonas_init();
@@ -312,6 +320,7 @@ bool bombonas_cambio_borrar(uint32_t epoch)
         /* La LAPIDA: el CSV de cambios no se reimporta hoy, pero el apunte
          * borrado puede estar en la otra placa y volver con la tarjeta. */
         historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_CAMBIO, epoch);
+        cambio_csv_quitar_fila(epoch);   /* y su fila del diario de la tarjeta */
         ESP_LOGW(TAG, "cambio de bombona borrado: epoch %lu (quedan %u)",
                  (unsigned long)epoch, s.n);
     }
@@ -488,19 +497,27 @@ static bool compra_nvs_poner(const bombona_compra_t *c)
 
 /* Quita del CSV del vehiculo la fila de esa compra (fecha al principio). Se
  * reescribe en .tmp y se renombra, como en repostajes. */
-static void compra_csv_quitar_fila(uint32_t epoch)
+/* Quita del CSV [ruta] la fila que empieza por la fecha de ese epoch. Se
+ * reescribe a .tmp y se publica con fs_publicar_tmp (el rename de FatFs NO pisa
+ * el destino; ver fs_publicar.h). Lo usan las COMPRAS (bombonas.csv) y los
+ * CAMBIOS (bombonas_cambios.csv): antes el cambio no llamaba a esto y su fila
+ * se quedaba en la tarjeta aunque desapareciera del historico (11-dic-2026). */
+static void csv_quitar_fila_de(const char *ruta, uint32_t epoch)
 {
+    if (!ruta) return;
     char fecha[24];
     time_t t = (time_t)epoch;
     struct tm tm_l;
     if (!localtime_r(&t, &tm_l)) return;
     if (!strftime(fecha, sizeof fecha, "%Y-%m-%d %H:%M:%S", &tm_l)) return;
 
-    const char *ruta = "/sdcard/vehiculo/bombonas.csv";
+    char tmp[96];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", ruta) >= (int)sizeof tmp) return;
+
     if (!camera_sd_bus_lock(3000)) return;
     FILE *in = fopen(ruta, "r");
     if (!in) { camera_sd_bus_unlock(); return; }
-    FILE *out = fopen("/sdcard/vehiculo/bombonas.csv.tmp", "w");
+    FILE *out = fopen(tmp, "w");
     if (!out) { fclose(in); camera_sd_bus_unlock(); return; }
     char linea[512];
     bool quitada = false;
@@ -510,18 +527,31 @@ static void compra_csv_quitar_fila(uint32_t epoch)
     }
     fclose(in);
     bool ok = (fflush(out) == 0) && (fclose(out) == 0);
+    bool publicada = false;
     if (ok && quitada) {
-        /* rename() NO pisa el destino en FatFs: ver fs_publicar.h. */
-        const fs_pub_resultado_t pub =
-            fs_publicar_tmp("/sdcard/vehiculo/bombonas.csv.tmp", ruta);
-        if (pub != FS_PUB_OK)
+        const fs_pub_resultado_t pub = fs_publicar_tmp(tmp, ruta);
+        publicada = (pub == FS_PUB_OK);
+        if (!publicada)
             ESP_LOGE(TAG, "la fila NO se ha podido quitar de %s: %s", ruta,
                      fs_publicar_texto(pub));
     } else {
-        remove("/sdcard/vehiculo/bombonas.csv.tmp");
+        remove(tmp);
     }
     camera_sd_bus_unlock();
-    if (quitada) ESP_LOGW(TAG, "fila %s quitada de %s", fecha, ruta);
+    /* Solo se dice "quitada" si de verdad se publico (antes se decia aunque el
+     * rename hubiera fallado: arbitraje del 11-dic-2026). */
+    if (quitada && publicada) ESP_LOGW(TAG, "fila %s quitada de %s", fecha, ruta);
+    else if (quitada) ESP_LOGE(TAG, "la fila %s SIGUE en %s", fecha, ruta);
+}
+
+static void compra_csv_quitar_fila(uint32_t epoch)
+{
+    csv_quitar_fila_de(CSV_RUTA, epoch);
+}
+
+static void cambio_csv_quitar_fila(uint32_t epoch)
+{
+    csv_quitar_fila_de(CSV_CAMBIOS, epoch);
 }
 
 static void guardar_compras_locked(void)

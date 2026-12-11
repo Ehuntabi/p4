@@ -206,9 +206,9 @@ static void msg_borrar(uint32_t epoch, char *out, size_t n)
     }
     if (p < 0 || p >= (int)n) return;
     snprintf(out + p, n - (size_t)p,
-             "\nSe quita del historico y de la NVS.\nNo se puede deshacer.\n\n"
-             "OJO: si el apunte esta guardado en el CSV de un viaje, SEGUIRA "
-             "contando en Gastos (de ahi no se borra).");
+             "\nSe quita del histórico y de la NVS.\nNo se puede deshacer.\n\n"
+             "OJO: si el apunte está guardado en el CSV de un viaje, SEGUIRÁ "
+             "contando en Gastos (de ahí no se borra).");
 }
 
 static char s_msg_borrar[512];
@@ -319,7 +319,7 @@ static void tarjeta_resumen(void)
         lv_obj_set_style_text_font(l, UI_FONT_VALUE, 0);
         lv_obj_set_style_text_color(l, UI_COLOR_TEXT, 0);
         lv_label_set_text(l, "Sin repostajes todavía");
-        texto_vacio(col, "Se apuntan desde el cuaderno de la cabina.");
+        texto_vacio(col, "Se apuntan desde el cuaderno de la cabina o con \"+ Repostaje\".");
         return;
     }
 
@@ -511,9 +511,12 @@ static void cerrar_cb(lv_event_t *e)
 void ui_close_repostaje_historial(void)
 {
     if (!s_scr) return;
-    /* Si el formulario de apuntar estaba abierto, se cierra con la pantalla (si
-     * estaba guardando, la tarea termina igual y el apunte queda escrito). */
+    /* El formulario de apuntar y el dialogo de borrar viven sobre esta pantalla:
+     * se van con ella (si no, el dialogo se quedaba flotando sobre Live; ver el
+     * arbitraje del 11-dic-2026). Si estaba guardando, la tarea termina igual. */
     ui_apunte_form_cerrar();
+    if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
+    s_borrar_epoch = 0;
     lv_obj_t *mio  = s_scr;
     lv_obj_t *prev = s_prev ? s_prev : lv_disp_get_scr_prev(NULL);
     if (prev && lv_scr_act() == mio) lv_scr_load(prev);

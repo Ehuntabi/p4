@@ -1491,6 +1491,16 @@ grep -qF "PORTAL_HEAVY_BASE \"/data/bombonas.csv'" main/portal/charts_svg.c \
     && ok "/data enlaza bombonas.csv" \
     || mal "/data NO enlaza bombonas.csv: solo por la app"
 
+# (Regla 20 ampliada el 11-dic-2026, cazado en placa): el borrado de un CAMBIO
+# limpiaba la NVS y dejaba la lapida, pero su fila se quedaba en
+# bombonas_cambios.csv de la tarjeta. La compra y el repostaje si la quitaban.
+if awk '/bool bombonas_cambio_borrar\(/{f=1} f&&/cambio_csv_quitar_fila\(/{print;exit}' \
+       main/data/bombonas.c | grep -q .; then
+    ok "borrar un CAMBIO quita tambien su fila del CSV de la tarjeta"
+else
+    mal "borrar un CAMBIO no quita su fila de bombonas_cambios.csv: se queda en la tarjeta"
+fi
+
 echo "=== 24. Un .tmp se publica con fs_publicar_tmp (FatFs no pisa el destino) ==="
 # 11-dic-2026, cazado con una prueba EN PLACA (no en host): el rename() de FatFs
 # NO pisa el destino, al contrario que el de POSIX. El patron ".tmp + rename()"

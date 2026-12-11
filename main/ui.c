@@ -36,6 +36,8 @@
 #include "rtc_rx8025t.h"
 #include "datalogger.h"
 #include "portal/config_server_viaje.h"   /* viaje_fallos_escritura(): el icono de la SD */
+#include "ui/settings/apunte_form.h"      /* ui_apunte_form_abierto(): no cerrar con el formulario */
+#include "ui/widgets/ui_keypad.h"         /* ui_keypad_abierto() */
 #include "data/dashboard_state.h"
 #include "data/trip_computer.h"
 #include "data/solar_daily.h"
@@ -237,8 +239,10 @@ static void volume_icon_timer_cb(lv_timer_t *t)
 static const char *device_type_name(victron_record_type_t type);
 static void clock_timer_cb(lv_timer_t *timer);
 static void idle_to_live_timer_cb(lv_timer_t *t);
+static void idle_to_live_timer_body(lv_timer_t *t);
 static void nav_btn_event_cb(lv_event_t *e);
 static void settings_auto_return_cb(lv_timer_t *t);
+static void settings_auto_return_body(lv_timer_t *t);
 static void nav_icon_sync_cb(lv_event_t *e);
 static void volume_btn_event_cb(lv_event_t *e);
 static void wifi_btn_event_cb(lv_event_t *e);
@@ -1038,6 +1042,15 @@ void ui_aviso_breve(const char *txt, uint32_t ms)
  * arranque en main, no en la subpagina donde quedo. */
 static void idle_to_live_timer_cb(lv_timer_t *t)
 {
+    /* Con el formulario de apuntar o el teclado abiertos NO se cierra nada: el
+     * dueño puede estar mirando el ticket y perderia lo tecleado (arbitraje del
+     * 11-dic-2026). */
+    if (ui_apunte_form_abierto() || ui_keypad_abierto()) return;
+    idle_to_live_timer_body(t);
+}
+
+static void idle_to_live_timer_body(lv_timer_t *t)
+{
     ui_state_t *ui = t ? (ui_state_t *)t->user_data : ui_get_state();
     if (!ui || !ui->tabview) return;
     /* No interferir con el screensaver: si está activo, deja que rote/atenúe */
@@ -1265,6 +1278,14 @@ static void nav_icon_sync_cb(lv_event_t *e)
 /* Timer que vuelve a Live tras 60 s sin tocar la pantalla cuando se está
  * en Settings. Si NO estamos en Settings, no hace nada. */
 static void settings_auto_return_cb(lv_timer_t *t)
+{
+    /* Con el formulario de apuntar o el teclado abiertos no se vuelve a Live:
+     * se perderia lo tecleado (arbitraje del 11-dic-2026). */
+    if (ui_apunte_form_abierto() || ui_keypad_abierto()) return;
+    settings_auto_return_body(t);
+}
+
+static void settings_auto_return_body(lv_timer_t *t)
 {
     ui_state_t *ui = (ui_state_t *)t->user_data;
     if (!ui || !ui->tabview) return;

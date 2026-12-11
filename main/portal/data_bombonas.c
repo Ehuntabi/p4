@@ -49,7 +49,10 @@ static const char *TAG = "data_bombonas";
 static int leer_compras(bombona_compra_t *out, int max)
 {
     const datalogger_sd_estado_t est = datalogger_sd_estado();
-    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA || est == DL_SD_FALLOS) return 0;
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) return 0;
+    /* CON LA TARJETA EN FALLOS NO SE SIRVE UN HISTORIAL A MEDIAS: se contesta
+     * 500, que es lo que dice el comentario de arriba (arbitraje del 11-dic). */
+    if (est == DL_SD_FALLOS) return -1;
     if (!camera_sd_bus_lock(3000)) return -1;
     sd_reader_abrir();   /* que "Soltar tarjeta" no la desmonte a mitad */
 

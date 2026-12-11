@@ -36,15 +36,20 @@ typedef struct {
     char     moneda[8];  /* "EUR"...; vacia = no se anota */
 } apunte_manual_datos_t;
 
-/* Apunta el apunte en /sdcard/vehiculo (CSV) y en la NVS, que es el mismo doble
- * camino que hace el apunte de la cabina. Devuelve:
- *   ESP_OK                 -> esta en los dos sitios (200)
+/* Apunta el apunte en la NVS (que es la fuente de verdad y NO necesita tarjeta)
+ * y, si se puede, en /sdcard/vehiculo (CSV + diario), que es la copia que viaja.
+ * Desde la v5.72 la NVS va PRIMERO a proposito: con la tarjeta en error el
+ * apunte no puede perderse. Devuelve:
+ *   ESP_OK                 -> esta en la NVS (200). Si 'motivo' vuelve con
+ *                             texto, la TARJETA no lo ha cogido (aviso: la
+ *                             copia del CSV se hara cuando funcione).
  *   ESP_ERR_INVALID_ARG    -> los datos no valen (400): lo normal es que el que
  *                             llama ya los haya validado (ver apunte_campos.h)
- *   ESP_ERR_INVALID_STATE  -> ya hay un apunte con esa fecha en la tarjeta, o se
- *                             borro a mano (lapida), o el cambio no cabe en el
- *                             anillo de la NVS (409). NO se ha escrito nada.
- *   ESP_FAIL               -> la tarjeta no quiso (507). NO se ha escrito nada.
+ *   ESP_ERR_INVALID_STATE  -> ya hay un apunte con esa fecha, o se borro a mano
+ *                             (lapida), o el cambio no cabe en el anillo (409).
+ *                             NO se ha escrito nada.
+ *   ESP_FAIL               -> ni la NVS ni la tarjeta (507): no hay nada
+ *                             guardado.
  * El motivo, ya en castellano para el usuario, se deja en 'motivo'.
  *
  * Hace I/O de tarjeta (hasta 3 s esperando el cerrojo): NO llamarla desde la

@@ -202,6 +202,8 @@ static bool importar_de_la_sd(repostajes_t *tmp)
 
 void repostajes_init(void)
 {
+    /* Un corte entre los dos rename deja el CSV bueno en .bak: se recupera. */
+    fs_publicar_recuperar(CSV_RUTA);
     if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
     memset(&s, 0, sizeof(s));
     s_importadas = false;

@@ -14,9 +14,27 @@
  * (/sdcard/vehiculo/historicos.json.bak), y FatFs admite 255 por componente. */
 #define SUFIJO_BAK ".bak"
 
+bool fs_publicar_recuperar(const char *final)
+{
+    if (!final || !final[0]) return false;
+    char bak[256];
+    if (snprintf(bak, sizeof(bak), "%s%s", final, SUFIJO_BAK) >= (int)sizeof(bak))
+        return false;
+
+    struct stat st;
+    if (stat(final, &st) == 0) return false;      /* el bueno esta: nada que hacer */
+    if (stat(bak, &st) != 0) return false;        /* tampoco hay respaldo */
+    /* Se corto entre los dos rename: el bueno se quedo en .bak. */
+    return rename(bak, final) == 0;
+}
+
 fs_pub_resultado_t fs_publicar_tmp(const char *tmp, const char *final)
 {
     if (!tmp || !final || !tmp[0] || !final[0]) return FS_PUB_SIN_TMP;
+
+    /* Si un intento anterior se corto entre los dos rename, se recupera antes de
+     * nada (ver fs_publicar_recuperar). */
+    fs_publicar_recuperar(final);
 
     struct stat st;
     if (stat(tmp, &st) != 0) return FS_PUB_SIN_TMP;
@@ -44,7 +62,12 @@ fs_pub_resultado_t fs_publicar_tmp(const char *tmp, const char *final)
         return FS_PUB_NO_APARTAR;
     }
     if (rename(tmp, final) != 0) {    /* 2) poner el nuevo */
-        rename(bak, final);           /* 3) devolver el original a su sitio */
+        /* 3) devolver el original a su sitio. Si ESTO tambien falla, el bueno se
+         * queda en el .bak: el proximo fs_publicar_recuperar() lo devuelve. */
+        if (rename(bak, final) != 0) {
+            remove(tmp);
+            return FS_PUB_NO_PONER;
+        }
         remove(tmp);
         return FS_PUB_NO_PONER;
     }

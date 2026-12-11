@@ -159,6 +159,11 @@ static void tarea_hist_sd(void *arg);
  * desde pedir_exportar() y desde exportar()/importar(). */
 static void asegurar(void)
 {
+    /* Si un corte de corriente pillo la publicacion entre los dos rename, el
+     * JSON bueno se quedo en .bak: se devuelve a su sitio ANTES de leerlo (que
+     * es lo primero que hace el arranque). Idempotente y sin efectos si no hay
+     * nada que recuperar. */
+    fs_publicar_recuperar(HIST_RUTA);
     if (s_fich_mtx == NULL) s_fich_mtx = xSemaphoreCreateMutex();
     if (s_ini_mtx == NULL) s_ini_mtx = xSemaphoreCreateMutex();
     if (s_fich_mtx == NULL || s_ini_mtx == NULL || s_tarea != NULL) return;

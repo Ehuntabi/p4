@@ -61,6 +61,8 @@ v = pathlib.Path("main/portal/config_server_viaje.c").read_text()
 f = pathlib.Path("main/data/fs_publicar.c").read_text()
 piezas = [
     extrae(v, "static bool publicar_resumen(const char *ruta_tmp, const char *ruta)"),
+    # fs_publicar_tmp() ahora recupera antes un corte a mitad: las dos van juntas.
+    extrae(f, "bool fs_publicar_recuperar(const char *final)"),
     extrae(f, "fs_pub_resultado_t fs_publicar_tmp(const char *tmp, const char *final)"),
 ]
 pathlib.Path(sys.argv[1]).write_text("\n\n".join(piezas) + "\n")

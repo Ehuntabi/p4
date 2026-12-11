@@ -171,13 +171,18 @@ static lv_obj_t *s_borrar_modal = NULL;
 static uint32_t  s_borrar_epoch = 0;
 static bool      s_borrar_es_compra = false;
 static void hist_pintar(void);
+static void hist_recargar(void);
 
 static void borrar_modal_cb(lv_event_t *e)
 {
     if (lv_event_get_user_data(e) != NULL) {           /* OK */
         const bool ok = s_borrar_es_compra ? bombonas_compra_borrar(s_borrar_epoch)
                                            : bombonas_cambio_borrar(s_borrar_epoch);
-        if (ok) hist_pintar();
+        /* hist_recargar() y NO hist_pintar(): pintar repinta con las copias que
+         * se leyeron al abrir la pantalla, asi que la fila borrada seguia
+         * viendose (y los contadores y la bombona en curso, viejos). Lo cazo el
+         * arbitraje del 11-dic-2026. */
+        if (ok) hist_recargar();
     }
     if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
 }
@@ -201,16 +206,24 @@ static void msg_borrar(uint32_t epoch, bool es_compra, char *out, size_t n)
         if (c && imp[0] && strcmp(imp, "--") != 0) {
             snprintf(out, n,
                      "Compra del %s\n%u bombona%s  -  %s\n\n"
-                     "Se quita la compra del historico y de la NVS.\n"
+                     "Se quita la compra del histórico y de la NVS.\n"
                      "No se puede deshacer.\n\n"
-                     "OJO: si esta en el CSV de un viaje, SEGUIRA contando en Gastos.",
+                     "OJO: si está en el CSV de un viaje, SEGUIRÁ contando en Gastos.",
                      fecha, (unsigned)c->cuantas, c->cuantas == 1 ? "" : "s", imp);
+        } else if (c) {
+            /* Sin precio apuntado: al menos, cuantas eran. */
+            snprintf(out, n,
+                     "Compra del %s\n%u bombona%s\n\n"
+                     "Se quita la compra del histórico y de la NVS.\n"
+                     "No se puede deshacer.\n\n"
+                     "OJO: si está en el CSV de un viaje, SEGUIRÁ contando en Gastos.",
+                     fecha, (unsigned)c->cuantas, c->cuantas == 1 ? "" : "s");
         } else {
             snprintf(out, n,
                      "Compra del %s\n\n"
-                     "Se quita la compra del historico y de la NVS.\n"
+                     "Se quita la compra del histórico y de la NVS.\n"
                      "No se puede deshacer.\n\n"
-                     "OJO: si esta en el CSV de un viaje, SEGUIRA contando en Gastos.",
+                     "OJO: si está en el CSV de un viaje, SEGUIRÁ contando en Gastos.",
                      fecha);
         }
         return;
@@ -223,19 +236,19 @@ static void msg_borrar(uint32_t epoch, bool es_compra, char *out, size_t n)
     }
     char dur[48] = "Sin duracion apuntada.";
     if (idx == 0) {
-        snprintf(dur, sizeof dur, "Es el primer cambio: sin duracion.");
+        snprintf(dur, sizeof dur, "Es el primer cambio: sin duración.");
     } else if (idx > 0) {
         if (s_cambios.cambios[idx] <= s_cambios.cambios[idx - 1]) {
-            snprintf(dur, sizeof dur, "Sin duracion apuntada.");
+            snprintf(dur, sizeof dur, "Sin duración apuntada.");
         } else {
             const int d = (int)((s_cambios.cambios[idx] - s_cambios.cambios[idx - 1]) / 86400);
-            if (d == 0) snprintf(dur, sizeof dur, "La anterior duro menos de un dia.");
-            else snprintf(dur, sizeof dur, "La anterior duro %d dia%s.", d, d == 1 ? "" : "s");
+            if (d == 0) snprintf(dur, sizeof dur, "La anterior duró menos de un día.");
+            else snprintf(dur, sizeof dur, "La anterior duró %d día%s.", d, d == 1 ? "" : "s");
         }
     }
     snprintf(out, n,
              "Cambio del %s\n%s\n\n"
-             "Se quita el cambio y se recalcula la duracion.\n"
+             "Se quita el cambio y se recalcula la duración.\n"
              "No se puede deshacer.",
              fecha, dur[0] ? dur : "");
 }
@@ -339,7 +352,7 @@ static void tarjeta_resumen(void)
         lv_obj_set_style_text_font(l, UI_FONT_VALUE, 0);
         lv_obj_set_style_text_color(l, UI_COLOR_TEXT, 0);
         lv_label_set_text(l, "Sin cambios todavía");
-        texto_vacio(col, "Pulsa \"Cambio de bombona\" al poner una nueva.");
+        texto_vacio(col, "Con \"+ Cambio\" al poner una nueva, o \"+ Compra\" al comprarla.");
         return;
     }
 
@@ -566,8 +579,11 @@ static void cerrar_cb(lv_event_t *e)
 void ui_close_bombona_historial(void)
 {
     if (!s_scr) return;
-    /* El formulario de apuntar vive sobre esta pantalla: se va con ella. */
+    /* El formulario de apuntar y el dialogo de borrar viven sobre esta pantalla:
+     * se van con ella (si no, el dialogo se quedaba flotando sobre Live y el
+     * "Borrar" borraba un apunte fuera de contexto; arbitraje del 11-dic). */
     ui_apunte_form_cerrar();
+    if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
     lv_obj_t *mio  = s_scr;
     lv_obj_t *prev = s_prev ? s_prev : lv_disp_get_scr_prev(NULL);
     if (prev && lv_scr_act() == mio) lv_scr_load(prev);

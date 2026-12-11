@@ -73,17 +73,24 @@ static void pintar_fechas(void)
     }
 }
 
-static void ahora_mismo(void)
+/* Pone la FECHA de hoy (y NO la hora) o la HORA de ahora (y NO la fecha). Antes
+ * eran lo mismo y tocar "Hoy" para arreglar el dia te cambiaba tambien la hora
+ * que habias puesto a mano (arbitraje del 11-dic-2026). */
+static void poner_hoy(bool fecha, bool hora)
 {
     if (!s_form) return;
     const time_t t = time(NULL);
     struct tm tm_l;
     if (!localtime_r(&t, &tm_l)) return;
-    s_form->anno = tm_l.tm_year + 1900;
-    s_form->mes  = tm_l.tm_mon + 1;
-    s_form->dia  = tm_l.tm_mday;
-    s_form->hora = tm_l.tm_hour;
-    s_form->min  = tm_l.tm_min;
+    if (fecha) {
+        s_form->anno = tm_l.tm_year + 1900;
+        s_form->mes  = tm_l.tm_mon + 1;
+        s_form->dia  = tm_l.tm_mday;
+    }
+    if (hora) {
+        s_form->hora = tm_l.tm_hour;
+        s_form->min  = tm_l.tm_min;
+    }
     pintar_fechas();
 }
 
@@ -107,15 +114,27 @@ static void mover_dias(int dias)
     pintar_fechas();
 }
 
-/* Mueve la hora [mins] minutos dentro del mismo dia (da la vuelta a las 24 h). */
+/* Mueve la hora [mins] minutos, cambiando de dia si hace falta: 23:50 +15 son
+ * las 00:05 del dia siguiente, no las 00:05 de hoy (que serian 23 h antes de lo
+ * que se quiere). Se hace sobre el epoch para que mktime resuelva los cambios
+ * de hora y de dia. */
 static void mover_minutos(int mins)
 {
     if (!s_form) return;
-    int total = s_form->hora * 60 + s_form->min + mins;
-    total %= 24 * 60;
-    if (total < 0) total += 24 * 60;
-    s_form->hora = total / 60;
-    s_form->min  = total % 60;
+    struct tm tm_l;
+    memset(&tm_l, 0, sizeof tm_l);
+    tm_l.tm_year = s_form->anno - 1900;
+    tm_l.tm_mon  = s_form->mes - 1;
+    tm_l.tm_mday = s_form->dia;
+    tm_l.tm_hour = s_form->hora;
+    tm_l.tm_min  = s_form->min + mins;
+    tm_l.tm_isdst = -1;
+    if (mktime(&tm_l) == (time_t)-1) return;
+    s_form->anno = tm_l.tm_year + 1900;
+    s_form->mes  = tm_l.tm_mon + 1;
+    s_form->dia  = tm_l.tm_mday;
+    s_form->hora = tm_l.tm_hour;
+    s_form->min  = tm_l.tm_min;
     pintar_fechas();
 }
 
@@ -196,8 +215,8 @@ static void tarea_guardar(void *arg)
     if (ok) {
         /* Si la tarjeta no lo cogio, el aviso lo dice: es informacion que el
          * duenno necesita (la copia de la tarjeta es la que viaja). */
-        ui_aviso_breve(s_aviso[0] ? "Guardado en la placa (la tarjeta no lo cogio)"
-                                  : "Apunte guardado en el historico",
+        ui_aviso_breve(s_aviso[0] ? "Guardado en la placa (la tarjeta no lo cogió)"
+                                  : "Apunte guardado en el histórico",
                        4000);
     }
     ESP_LOGI(TAG, "apunte %d: %s%s", (int)t->tipo, ok ? "guardado" : "NO guardado",
@@ -259,7 +278,7 @@ static void guardar_cb(lv_event_t *e)
     /* 1) La fecha, con el mismo parser que el portal y la tarjeta. */
     const uint32_t epoch = fecha_a_epoch();
     if (epoch == 0) {
-        error_poner("La fecha no vale: el día tiene que existir en el calendario.");
+        error_poner("La fecha no vale: revisa el día, el mes y el año.");
         return;
     }
     if (!apunte_fecha_creible(epoch)) {
@@ -268,9 +287,15 @@ static void guardar_cb(lv_event_t *e)
     }
     /* Del futuro no se apunta, pero eso solo se puede juzgar si el reloj de la
      * P4 vale: sin GPS ni RTC arranca en 1970 y CUALQUIER fecha seria "el
-     * futuro" (la misma regla y el mismo margen de un dia que el portal). */
+     * futuro". Margen de 15 min para desfases de reloj (antes eran 24 h: se
+     * podia apuntar algo de esta noche a las 13:00). */
     const time_t ahora = time(NULL);
-    if (ahora > (time_t)1577836800 && (long long)epoch > (long long)ahora + 86400LL) {
+    if (ahora < (time_t)1577836800) {
+        error_poner("El reloj de la P4 no está en hora: espera al GPS y vuelve a "
+                    "guardar el apunte.");
+        return;
+    }
+    if ((long long)epoch > (long long)ahora + 900LL) {
         error_poner("Esa fecha está en el futuro: un apunte no se puede apuntar "
                     "antes de que pase.");
         return;
@@ -517,11 +542,19 @@ static void minutos_cb(lv_event_t *e)
     mover_minutos((int)(intptr_t)lv_event_get_user_data(e));
 }
 
+static void hoy_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_form || s_form->guardando) return;
+    poner_hoy(true, false);   /* solo la fecha */
+    error_poner("");
+}
+
 static void ahora_cb(lv_event_t *e)
 {
     (void)e;
     if (!s_form || s_form->guardando) return;
-    ahora_mismo();
+    poner_hoy(false, true);   /* solo la hora */
     error_poner("");
 }
 
@@ -556,10 +589,15 @@ void ui_apunte_form_cerrar(void)
 {
     ui_keypad_cerrar();          /* el teclado siempre muere con el formulario */
     if (!s_form) return;
+    form_t *form = s_form;
     lv_obj_t *raiz = s_form->raiz;
     s_form->raiz = NULL;
     s_form = NULL;               /* antes de borrar: los callbacks ya no ven nada */
     if (raiz) lv_obj_del(raiz);
+    /* Y la estructura: sin esto se perdian ~116 B de heap interno en CADA
+     * apertura (lo cazo el arbitraje: la prueba de 20 vueltas bajaba ~110 B por
+     * vuelta y no volvia). */
+    free(form);
     s_editando_valor = -1;
     s_lbl_editando = NULL;
 }
@@ -578,7 +616,7 @@ void ui_apunte_form_abrir(apunte_manual_tipo_t tipo, void (*on_guardado)(void))
     snprintf(s_form->num[V_CUANTAS], sizeof s_form->num[0], "1");
     snprintf(s_form->num[V_IMPORTE], sizeof s_form->num[0], "%s", "");
     snprintf(s_form->num[V_PRECIO],  sizeof s_form->num[0], "%s", "");
-    ahora_mismo();
+    poner_hoy(true, true);   /* abre con la fecha y la hora de ahora */
 
     /* Overlay: pantalla completa, oscurece y se come los toques de debajo. */
     s_form->raiz = lv_obj_create(lv_layer_top());
@@ -622,8 +660,8 @@ void ui_apunte_form_abrir(apunte_manual_tipo_t tipo, void (*on_guardado)(void))
     /* FECHA: [-7] [-1] [dd/mm/aaaa] [+1] [+7] [Hoy] */
     lv_obj_t *f = fila(card, 56);
     rotulo(f, "FECHA");
-    btn_peq(f, LV_SYMBOL_LEFT LV_SYMBOL_LEFT, dias_cb, (void *)(intptr_t)-7);
-    btn_peq(f, LV_SYMBOL_LEFT, dias_cb, (void *)(intptr_t)-1);
+    btn_peq(f, "-7", dias_cb, (void *)(intptr_t)-7);
+    btn_peq(f, "-1", dias_cb, (void *)(intptr_t)-1);
     lv_obj_t *bf = lv_btn_create(f);
     lv_obj_set_size(bf, 180, 52);
     lv_obj_set_style_radius(bf, UI_RADIUS_CTRL, 0);
@@ -636,9 +674,9 @@ void ui_apunte_form_abrir(apunte_manual_tipo_t tipo, void (*on_guardado)(void))
     lv_obj_set_style_text_color(s_form->lbl_fecha, UI_COLOR_TEXT, 0);
     lv_obj_center(s_form->lbl_fecha);
     lv_obj_add_event_cb(bf, fecha_click_cb, LV_EVENT_CLICKED, NULL);
-    btn_peq(f, LV_SYMBOL_RIGHT, dias_cb, (void *)(intptr_t)1);
-    btn_peq(f, LV_SYMBOL_RIGHT LV_SYMBOL_RIGHT, dias_cb, (void *)(intptr_t)7);
-    btn_peq(f, "Hoy", ahora_cb, NULL);
+    btn_peq(f, "+1", dias_cb, (void *)(intptr_t)1);
+    btn_peq(f, "+7", dias_cb, (void *)(intptr_t)7);
+    btn_peq(f, "Hoy", hoy_cb, NULL);
 
     /* HORA: [-1h] [-15m] [hh:mm] [+15m] [+1h] [Ahora] */
     f = fila(card, 56);

@@ -49,6 +49,15 @@ fs_pub_resultado_t fs_publicar_tmp(const char *tmp, const char *final);
 /* El resultado en castellano, para el log de quien llama. */
 const char *fs_publicar_texto(fs_pub_resultado_t r);
 
+/* RECUPERACION de un corte a mitad (11-dic-2026, arbitraje): entre
+ * rename(final,bak) y rename(tmp,final) hay un instante en el que `final` no
+ * existe. Si se corta la corriente ahi, el fichero bueno se queda en .bak. Esta
+ * funcion, si `final` no esta y `final.bak` si, lo devuelve a su sitio. Se llama
+ * al arrancar (con la tarjeta ya montada) para el JSON y los dos CSV, y tambien
+ * al principio de fs_publicar_tmp por si acaso. Devuelve true si ha recuperado
+ * algo. */
+bool fs_publicar_recuperar(const char *final);
+
 #ifdef __cplusplus
 }
 #endif

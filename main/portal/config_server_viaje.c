@@ -4889,6 +4889,17 @@ esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
         camera_sd_bus_unlock();
     }
 
+    if (escrito && !en_nvs) {
+        /* La tarjeta lo cogio pero la memoria de la placa no: el historico de la
+         * pantalla NO lo tendra (una comprobacion contra la RAM no basta, ver el
+         * arbitraje del 11-dic-2026). Se avisa en vez de decir que esta todo. */
+        anota_escritura_ok();
+        motivo_pon(motivo, n,
+                   "apuntado en la tarjeta, pero NO en la memoria de la placa "
+                   "(revisa el estado de la NVS)");
+        ESP_LOGE(TAG, "apunte '%s' en la tarjeta pero NO en la NVS", evento);
+        return ESP_OK;
+    }
     if (escrito) {
         anota_escritura_ok();
     } else {

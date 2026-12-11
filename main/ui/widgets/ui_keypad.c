@@ -17,6 +17,7 @@ static struct {
     lv_obj_t *display;  /* lo que se esta tecleando */
     char      texto[16];
     size_t    max_len;
+    bool      fresco;   /* true = la proxima tecla SUSTITUYE el texto inicial */
     ui_keypad_modo_t modo;
     void    (*on_ok)(const char *texto);
 } s_kb;
@@ -70,6 +71,14 @@ static void pintar_display(void)
 
 static void meter_char(char c)
 {
+    /* La PRIMERA tecla sustituye lo que venia puesto (la fecha entera, la hora,
+     * el "1" de cuantas, un importe ya escrito). Sin esto, el teclado abria con
+     * 8 digitos de fecha y no dejaba teclear nada hasta pulsar "C", y en
+     * cuantas teclear "2" daba 12 (arbitraje del 11-dic-2026). */
+    if (s_kb.fresco) {
+        s_kb.texto[0] = 0;
+        s_kb.fresco = false;
+    }
     const size_t n = strlen(s_kb.texto);
     if (n >= s_kb.max_len) return;              /* ya esta lleno */
     s_kb.texto[n] = c;
@@ -92,8 +101,10 @@ static void tecla_cb(lv_event_t *e)
 
     if (strcmp(c, "C") == 0) {                  /* borrar todo */
         s_kb.texto[0] = 0;
+        s_kb.fresco = false;
         pintar_display();
     } else if (strcmp(c, "<") == 0) {           /* borrar el ultimo */
+        s_kb.fresco = false;
         borrar_uno();
     } else {
         /* Una sola coma: "104,1" vale, "1,1,1" no. */
@@ -134,6 +145,7 @@ void ui_keypad_cerrar(void)
     }
     s_kb.display = NULL;
     s_kb.on_ok = NULL;
+    s_kb.fresco = false;
     s_kb.texto[0] = 0;
     s_kb.max_len = 0;
 }
@@ -191,6 +203,7 @@ lv_obj_t *ui_keypad_open(const ui_keypad_cfg_t *cfg)
     if (s_kb.max_len > sizeof s_kb.texto - 1) s_kb.max_len = sizeof s_kb.texto - 1;
     s_kb.modo = cfg->modo;
     s_kb.on_ok = cfg->on_ok;
+    s_kb.fresco = true;   /* la primera tecla borra lo que venga puesto */
     snprintf(s_kb.texto, sizeof s_kb.texto, "%s", cfg->inicial ? cfg->inicial : "");
     if (!teclas_validas(cfg->modo, s_kb.texto)) s_kb.texto[0] = 0;
     if (strlen(s_kb.texto) > s_kb.max_len) s_kb.texto[s_kb.max_len] = 0;

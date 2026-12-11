@@ -118,6 +118,25 @@ int main(void)
     if (!existe(bak)) ok(".bak viejo: se limpia");
     else mal(".bak viejo: se limpia", "sigue ahi");
 
+    /* 4b) Corte entre los dos rename: el bueno se quedo en .bak y se recupera. */
+    remove(fin);
+    escribir(bak, "rescatado\n");
+    if (fs_publicar_recuperar(fin)) ok("corte a mitad: recupera el .bak");
+    else mal("corte a mitad: recupera el .bak", "devuelve false");
+    leer(fin, buf, sizeof buf);
+    if (strcmp(buf, "rescatado") == 0) ok("corte a mitad: el contenido es el respaldo");
+    else mal("corte a mitad: contenido", buf);
+    if (!existe(bak)) ok("corte a mitad: el .bak ya no esta");
+    else mal("corte a mitad: el .bak sigue", "sobra");
+    /* Y con el bueno en su sitio no toca nada. */
+    escribir(fin, "bueno\n");
+    escribir(bak, "viejo\n");
+    if (!fs_publicar_recuperar(fin)) ok("con el bueno en su sitio: no hace nada");
+    else mal("con el bueno en su sitio: no hace nada", "devuelve true");
+    leer(fin, buf, sizeof buf);
+    if (strcmp(buf, "bueno") == 0) ok("con el bueno en su sitio: lo deja igual");
+    else mal("con el bueno en su sitio: contenido", buf);
+
     /* 5) Nombres vacios: no se inventa nada. */
     if (fs_publicar_tmp("", fin) == FS_PUB_SIN_TMP &&
         fs_publicar_tmp(tmp, "") == FS_PUB_SIN_TMP) {

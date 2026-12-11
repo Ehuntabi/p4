@@ -138,6 +138,17 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
         }
         if (de->d_type == DT_DIR) continue;
 
+        /* LOS .tmp Y .bak NO VIAJAN (arbitraje del 11-dic-2026): son restos de
+         * una escritura atomica (fs_publicar_tmp) o de un corte a mitad. En un
+         * .tar solo confunden -- el .tmp puede ser un parcial mas nuevo que el
+         * bueno -- y el que los lee en el PC no sabe cual es el fichero de
+         * verdad. */
+        const size_t nlen = strlen(de->d_name);
+        if ((nlen > 4 && strcmp(de->d_name + nlen - 4, ".tmp") == 0) ||
+            (nlen > 4 && strcmp(de->d_name + nlen - 4, ".bak") == 0)) {
+            continue;
+        }
+
         /* El campo "name" del ustar son 100 bytes, y con prefijo la entrada es
          * "<prefix>/<fichero>". Lo que no quepa se OMITE en vez de servirlo con
          * el nombre cortado (dos ficheros que compartan el principio saldrian
