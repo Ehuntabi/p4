@@ -1553,6 +1553,27 @@ grep -q 's_aviso\[0\]' main/ui/settings/apunte_form.c \
     && ok "la pantalla de la P4 avisa cuando la tarjeta no lo ha cogido" \
     || mal "la pantalla de la P4 no avisa del apunte guardado solo en la placa"
 
+echo "=== 26. El portal arranca UNA vez (no dos a la carrera) ==="
+# 11-dic-2026, visto en el log de CADA arranque: config_server_start() la llaman
+# main.c y la tarea del ciclo del AP casi a la vez; las dos montaban SPIFFS y
+# las dos pedian el puerto 80, y la segunda se comia "error in listen (112)"
+# (EADDRINUSE). El pestillo s_arrAncando deja que lo haga una sola.
+CS=main/portal/config_server.c
+grep -q 's_arrAncando' "$CS" \
+    && ok "config_server_start() tiene el pestillo de 'uno a la vez'" \
+    || mal "han quitado el pestillo de config_server_start(): volveria el doble arranque"
+grep -q 'config_server_start_body' "$CS" \
+    && ok "el cuerpo del arranque esta separado del envoltorio" \
+    || mal "config_server_start() ya no delega en su cuerpo: revisa el pestillo"
+# Y que no haya un httpd_start suelto por ahi fuera de las dos funciones que lo
+# hacen a proposito (los dos servidores).
+N=$(grep -c 'httpd_start(' "$CS")
+if [ "$N" -eq 2 ]; then
+    ok "solo hay dos httpd_start (ligero y pesado)"
+else
+    mal "hay $N httpd_start en config_server.c (se esperan 2: ligero y pesado)"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

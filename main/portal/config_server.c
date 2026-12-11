@@ -63,6 +63,22 @@
 
 static const char *TAG = "cfg_srv";
 
+/* ── UN ARRANQUE A LA VEZ (11-dic-2026) ──────────────────────────────────────
+ *
+ * config_server_start() la llaman DOS sitios que caen casi a la vez al
+ * arrancar: main.c (despues de wifi_ap_init) y la tarea del ciclo del AP
+ * (CFG_JOB_START, cuando el AP queda verificado). El "idempotente" de abajo no
+ * basta: las dos comprobaban s_httpd ANTES de que la primera lo pusiera, asi
+ * que las dos montaban SPIFFS y las dos llamaban a httpd_start. La segunda se
+ * comia un "httpd_server_init: error in listen (112)" (EADDRINUSE) en CADA
+ * arranque: ruido en el log y, si el orden caia al reves, un arranque a medias.
+ *
+ * Esto NO es un cerrojo para esperar: la segunda llamada se va y deja que lo
+ * haga la primera (que es lo mismo que pretendia). Si esa primera falla, el
+ * rearme del portal (PORTAL_REARME_MIN_MS) lo reintenta. */
+static portMUX_TYPE s_start_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_arrAncando = false;
+
 static httpd_handle_t s_httpd = NULL;
 static httpd_handle_t s_httpd_heavy = NULL;   /* .tar/OTA/vigilancia, ver PORTAL_HEAVY_BASE */
 /* Tope para no reintentar el servidor pesado en bucle (ver config_server_start). */
@@ -1340,7 +1356,31 @@ registrar(server_heavy, &uri_hist);
     return ESP_OK;
 }
 
+static esp_err_t config_server_start_body(void);
+
 esp_err_t config_server_start(void) {
+    /* Un arranque a la vez (ver el comentario de s_start_mux). */
+    portENTER_CRITICAL(&s_start_mux);
+    const bool ya_va = s_arrAncando;
+    if (!ya_va) s_arrAncando = true;
+    portEXIT_CRITICAL(&s_start_mux);
+    if (ya_va) {
+        ESP_LOGD(TAG, "config_server: otro arranque en curso, no lo repito");
+        return ESP_OK;
+    }
+
+    const esp_err_t r = config_server_start_body();
+
+    portENTER_CRITICAL(&s_start_mux);
+    s_arrAncando = false;
+    portEXIT_CRITICAL(&s_start_mux);
+    return r;
+}
+
+/* El cuerpo de siempre, con el nombre cambiado (lo llama el envoltorio de
+ * arriba, que es el que pone el pestillo). */
+static esp_err_t config_server_start_body(void)
+{
     /* Idempotente: si ya esta TODO arriba no hacemos nada. */
     if (s_httpd && s_httpd_heavy) {
         ESP_LOGD(TAG, "config_server ya activo, skip");
