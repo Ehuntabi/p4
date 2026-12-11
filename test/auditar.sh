@@ -1499,7 +1499,6 @@ echo "=== 24. Un .tmp se publica con fs_publicar_tmp (FatFs no pisa el destino) 
 # decir nada util) y las filas borradas del historico se quedaban en el CSV del
 # vehiculo. El ayudante data/fs_publicar.c hace el baile .bak -> nuevo ->
 # restaurar si falla. Aqui se vigila que los que publican un .tmp lo usen.
-FP=main/data/fs_publicar.c
 for f in main/data/repostajes.c main/data/bombonas.c main/data/historicos_sd.c; do
     if grep -q 'fs_publicar_tmp(' "$f"; then
         ok "$f publica su .tmp con fs_publicar_tmp()"
@@ -1523,6 +1522,9 @@ grep -q 'fs_publicar_tmp(ruta_tmp, ruta)' main/portal/config_server_viaje.c \
 grep -q 'fat_rename' test/viaje_cierre_arnes.c \
     && ok "el arnes del cierre sigue simulando el rename de FatFs" \
     || mal "el arnes del cierre ya no simula el rename de FatFs: no probaria nada"
+grep -q 'fs_publicar_tmp' main/data/fs_publicar.c \
+    && ok "el ayudante fs_publicar_tmp() esta en data/fs_publicar.c" \
+    || mal "falta fs_publicar_tmp() en data/fs_publicar.c"
 grep -q 'test_fs_publicar.c main/data/fs_publicar.c' test/run.sh \
     && ok "la prueba de host del ayudante sigue en test/run.sh" \
     || mal "falta la prueba de host de fs_publicar.c en test/run.sh"
