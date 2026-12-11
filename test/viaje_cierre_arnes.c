@@ -20,6 +20,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* El tipo del resultado del publicador (el .bak + rename), que es donde vive el
+ * patron que se prueba desde el 11-dic-2026. */
+#include "data/fs_publicar.h"
+
 /* El registro no interesa para lo que se prueba (y ensuciaria la salida). */
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)

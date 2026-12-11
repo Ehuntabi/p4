@@ -54,16 +54,24 @@ def extrae(src, firma):
     raise SystemExit("llaves sin cerrar extrayendo: " + firma)
 
 v = pathlib.Path("main/portal/config_server_viaje.c").read_text()
+# 11-dic-2026: publicar_resumen() delega el patron .bak+rename en
+# fs_publicar_tmp(), que usan tambien los CSV y historicos.json. Se extraen las
+# DOS del fuente de verdad: el rename de FatFs (el de verdad, el que falla con
+# el destino ocupado) tiene que aplicarse igual a las dos.
+f = pathlib.Path("main/data/fs_publicar.c").read_text()
 piezas = [
     extrae(v, "static bool publicar_resumen(const char *ruta_tmp, const char *ruta)"),
+    extrae(f, "fs_pub_resultado_t fs_publicar_tmp(const char *tmp, const char *final)"),
 ]
 pathlib.Path(sys.argv[1]).write_text("\n\n".join(piezas) + "\n")
 PY
 
 # Las medidas, leidas de su fuente (no copiadas a mano): RUTA_MAX es el tamano
-# del buffer del .bak dentro de la funcion.
+# del buffer del .bak dentro de la funcion, y SUFIJO_BAK el respaldo del
+# publicador.
 { grep -E "^#define (CARPETA_MAX|RUTA_MAX|DESTINO_MAX) " \
-      main/portal/config_server_viaje.c || true; } > "$TMP/medidas.h"
+      main/portal/config_server_viaje.c || true
+  grep -E "^#define SUFIJO_BAK " main/data/fs_publicar.c || true; } > "$TMP/medidas.h"
 
 python3 - "$TMP/test.c" "$TMP/piezas.c" "$TMP/medidas.h" <<'PY'
 import sys, pathlib
@@ -76,5 +84,6 @@ arnes = arnes.replace('/*__PIEZAS__*/',
 pathlib.Path(sys.argv[1]).write_text(arnes)
 PY
 
-gcc -std=gnu17 -Wall -Wextra -Wno-unused-parameter -o "$TMP/test_viaje_cierre" "$TMP/test.c"
+# -Imain: el arnes incluye data/fs_publicar.h (el tipo del resultado).
+gcc -std=gnu17 -Wall -Wextra -Wno-unused-parameter -Imain -o "$TMP/test_viaje_cierre" "$TMP/test.c"
 "$TMP/test_viaje_cierre"

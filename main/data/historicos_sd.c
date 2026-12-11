@@ -3,7 +3,7 @@
  *
  * Mismo patron que los lectores de repostajes.c y bombonas.c: el cerrojo del
  * bus SD (camera_sd_bus_lock) alrededor de TODO el uso del FILE*, y escritura
- * atomica a .tmp + rename() (como csv_quitar_fila), que es lo que deja el
+ * atomica a .tmp + fs_publicar_tmp() (como csv_quitar_fila), que es lo que deja el
  * fichero bueno si se corta la corriente a mitad.
  *
  * TRES DECISIONES QUE NO SON OBVIAS:
@@ -88,6 +88,7 @@
 #include "nvs.h"
 
 #include "bombonas.h"
+#include "fs_publicar.h"          /* .tmp -> nombre bueno pisando el de antes */
 #include "historicos_borrados.h"
 #include "repostajes.h"
 
@@ -499,9 +500,17 @@ bool historicos_sd_exportar(void)
              * se comprueba, como en ne185_vlog.c/datalogger.c. */
             if (fflush(f) != 0) escrito = false;
             if (fclose(f) != 0) escrito = false;
-            if (escrito && rename(HIST_RUTA_TMP, HIST_RUTA) != 0) {
-                ESP_LOGW(TAG, "no he podido publicar %s (%s)", HIST_RUTA, strerror(errno));
-                escrito = false;
+            /* fs_publicar_tmp() y no rename(): el rename de FatFs NO pisa el
+             * destino, asi que desde que el JSON existia TODAS las
+             * actualizaciones fallaban (y se reintentaban cada 5 s) sin que se
+             * notara mas que en el log (11-dic-2026). */
+            if (escrito) {
+                const fs_pub_resultado_t pub = fs_publicar_tmp(HIST_RUTA_TMP, HIST_RUTA);
+                if (pub != FS_PUB_OK) {
+                    ESP_LOGW(TAG, "no he podido publicar %s: %s", HIST_RUTA,
+                             fs_publicar_texto(pub));
+                    escrito = false;
+                }
             }
             if (!escrito) remove(HIST_RUTA_TMP);   /* nunca un .tmp a medias */
         }

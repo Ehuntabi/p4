@@ -1491,6 +1491,42 @@ grep -qF "PORTAL_HEAVY_BASE \"/data/bombonas.csv'" main/portal/charts_svg.c \
     && ok "/data enlaza bombonas.csv" \
     || mal "/data NO enlaza bombonas.csv: solo por la app"
 
+echo "=== 24. Un .tmp se publica con fs_publicar_tmp (FatFs no pisa el destino) ==="
+# 11-dic-2026, cazado con una prueba EN PLACA (no en host): el rename() de FatFs
+# NO pisa el destino, al contrario que el de POSIX. El patron ".tmp + rename()"
+# de toda la vida, por tanto, falla EN SILENCIO en cuanto el fichero bueno
+# existe: historicos.json dejaba de actualizarse (y se reintentaba cada 5 s sin
+# decir nada util) y las filas borradas del historico se quedaban en el CSV del
+# vehiculo. El ayudante data/fs_publicar.c hace el baile .bak -> nuevo ->
+# restaurar si falla. Aqui se vigila que los que publican un .tmp lo usen.
+FP=main/data/fs_publicar.c
+for f in main/data/repostajes.c main/data/bombonas.c main/data/historicos_sd.c; do
+    if grep -q 'fs_publicar_tmp(' "$f"; then
+        ok "$f publica su .tmp con fs_publicar_tmp()"
+    else
+        mal "$f NO usa fs_publicar_tmp(): un rename() a pelo falla si el destino existe"
+    fi
+    # Y que no quede un rename a pelo (fuera de comentarios): el fallo no se
+    # nota hasta que el fichero bueno ya existe, o sea, el dia que mas importa.
+    if grep -vE '^\s*(/\*|\*)' "$f" | grep -qE 'rename\(' ; then
+        mal "$f sigue llamando a rename() para publicar: usa fs_publicar_tmp()"
+    else
+        ok "$f no llama a rename() a pelo"
+    fi
+done
+grep -q 'fs_publicar_tmp(HIST_RUTA_TMP, HIST_RUTA)' main/data/historicos_sd.c \
+    && ok "historicos.json se publica con el ayudante (era el que mas fallaba)" \
+    || mal "historicos.json y su .tmp no pasan por fs_publicar_tmp()"
+grep -q 'fs_publicar_tmp(ruta_tmp, ruta)' main/portal/config_server_viaje.c \
+    && ok "el cierre del viaje usa el mismo ayudante" \
+    || mal "publicar_resumen() ya no usa fs_publicar_tmp()"
+grep -q 'fat_rename' test/viaje_cierre_arnes.c \
+    && ok "el arnes del cierre sigue simulando el rename de FatFs" \
+    || mal "el arnes del cierre ya no simula el rename de FatFs: no probaria nada"
+grep -q 'test_fs_publicar.c main/data/fs_publicar.c' test/run.sh \
+    && ok "la prueba de host del ayudante sigue en test/run.sh" \
+    || mal "falta la prueba de host de fs_publicar.c en test/run.sh"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

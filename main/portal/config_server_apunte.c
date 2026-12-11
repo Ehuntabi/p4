@@ -32,6 +32,7 @@
 #include "config_server_apunte.h"
 #include "config_server_viaje.h"      /* apunte_manual_guardar: el CSV + la NVS */
 #include "data/bombona_csv.h"         /* apunte_csv_hora: fecha local -> epoch */
+#include "data/apunte_campos.h"       /* numero + topes, probados en host */
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -41,8 +42,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <math.h>
-#include <errno.h>
 #include <ctype.h>   /* isxdigit: decodificar el formulario */
 #include <time.h>
 
@@ -93,28 +92,6 @@ static void solo_clave(char *out, size_t n, const char *in)
  * España), los espacios de fuera se ignoran y NO valen "12abc", "inf" ni "nan"
  * -- strtod se traga estos dos ultimos y acabarian en el CSV como un importe
  * imposible que luego nadie sabe de donde sale. */
-static bool campo_num(const char *txt, double *out)
-{
-    char buf[24];
-    size_t k = 0;
-    for (const char *p = txt; p && *p; p++) {
-        char c = *p;
-        if (c == ' ' || c == '\t') continue;
-        if (c == ',') c = '.';
-        if (k + 1 >= sizeof buf) return false;
-        buf[k++] = c;
-    }
-    buf[k] = 0;
-    if (!k) return false;
-    errno = 0;
-    char *fin = NULL;
-    const double d = strtod(buf, &fin);
-    if (errno != 0 || !fin || fin == buf || *fin) return false;
-    if (!isfinite(d)) return false;
-    *out = d;
-    return true;
-}
-
 /* Un campo del formulario por su nombre. Devuelve false si ese campo no es de
  * los nuestros (p.ej. "volver"): se ignora a proposito. */
 static bool campo_poner(apunte_form_t *f, const char *clave, const char *valor,
@@ -295,6 +272,14 @@ static int validar(const apunte_form_t *f, apunte_manual_tipo_t *tipo,
                  "se puede apuntar antes de que pase", hoy[0] ? hoy : "presente");
         return 400;
     }
+    /* Y por abajo: antes de 2020 no hay nada que apuntar, y ademas la NVS lo
+     * rechazaria sin decirlo (el CSV se quedaria escrito y el apunte no
+     * saldria en el historico). Mejor un 400 claro que un 200 mentiroso. */
+    if (!apunte_fecha_creible(epoch)) {
+        snprintf(error, nerror,
+                 "esa fecha es demasiado antigua: el historico empieza en 2020");
+        return 400;
+    }
     d->epoch = epoch;
 
     /* 3) Los numeros de cada tipo. */
@@ -303,8 +288,8 @@ static int validar(const apunte_form_t *f, apunte_manual_tipo_t *tipo,
             snprintf(error, nerror, "falta el importe del repostaje");
             return 400;
         }
-        if (!campo_num(f->importe, &d->importe) ||
-            d->importe <= 0.0 || d->importe > 100000.0) {
+        if (!apunte_numero(f->importe, &d->importe) ||
+            !apunte_campo_vale(APUNTE_CAMPO_IMPORTE, d->importe)) {
             snprintf(error, nerror,
                      "el importe no vale ('%.20s'): un numero mayor que 0, con "
                      "punto decimal (104.12)", f->importe);
@@ -313,14 +298,15 @@ static int validar(const apunte_form_t *f, apunte_manual_tipo_t *tipo,
         /* Litros y kilometros son OPCIONALES: un repostaje del que solo se sabe
          * lo que costo sigue siendo un gasto que hay que apuntar. */
         if (f->litros[0]) {
-            if (!campo_num(f->litros, &d->litros) ||
-                d->litros <= 0.0 || d->litros > 2000.0) {
+            if (!apunte_numero(f->litros, &d->litros) ||
+                !apunte_campo_vale(APUNTE_CAMPO_LITROS, d->litros)) {
                 snprintf(error, nerror, "los litros no valen ('%.20s')", f->litros);
                 return 400;
             }
         }
         if (f->km[0]) {
-            if (!campo_num(f->km, &d->km) || d->km < 0.0 || d->km > 2000000.0) {
+            if (!apunte_numero(f->km, &d->km) ||
+                !apunte_campo_vale(APUNTE_CAMPO_KM, d->km)) {
                 snprintf(error, nerror, "los kilometros no valen ('%.20s')", f->km);
                 return 400;
             }
@@ -330,8 +316,8 @@ static int validar(const apunte_form_t *f, apunte_manual_tipo_t *tipo,
             snprintf(error, nerror, "falta el precio de la bombona");
             return 400;
         }
-        if (!campo_num(f->precio, &d->precio) ||
-            d->precio <= 0.0 || d->precio > 100000.0) {
+        if (!apunte_numero(f->precio, &d->precio) ||
+            !apunte_campo_vale(APUNTE_CAMPO_PRECIO, d->precio)) {
             snprintf(error, nerror,
                      "el precio no vale ('%.20s'): un numero mayor que 0, con "
                      "punto decimal (19.90)", f->precio);
@@ -340,7 +326,8 @@ static int validar(const apunte_form_t *f, apunte_manual_tipo_t *tipo,
         d->cuantas = 1;   /* el mismo defecto que la cabina y que los CSV viejos */
         if (f->cuantas[0]) {
             double c = 0.0;
-            if (!campo_num(f->cuantas, &c) || c < 1.0 || c > 99.0) {
+            if (!apunte_numero(f->cuantas, &c) ||
+                !apunte_campo_vale(APUNTE_CAMPO_CUANTAS, c)) {
                 snprintf(error, nerror,
                          "cuantas tiene que ser un numero entero de 1 a 99 ('%.20s')",
                          f->cuantas);

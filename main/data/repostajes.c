@@ -28,6 +28,7 @@
 #include "freertos/semphr.h"
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
+#include "data/fs_publicar.h"
 #include "historicos_sd.h"   /* copia de los historicos en la tarjeta (10-dic-2026) */
 #include "historicos_borrados.h"  /* lapidas: un apunte borrado no puede volver */
 
@@ -310,12 +311,17 @@ static void csv_quitar_fila(uint32_t epoch)
     fclose(in);
     bool ok = (fflush(out) == 0) && (fclose(out) == 0);
     if (ok && quitada) {
-        if (rename(CSV_RUTA ".tmp", CSV_RUTA) != 0) remove(CSV_RUTA ".tmp");
+        /* OJO: rename() NO pisa el destino en FatFs. Sin fs_publicar_tmp() el
+         * CSV se quedaba con la fila y no habia ni un aviso (11-dic-2026). */
+        const fs_pub_resultado_t pub = fs_publicar_tmp(CSV_RUTA ".tmp", CSV_RUTA);
+        ok = (pub == FS_PUB_OK);
+        if (!ok) ESP_LOGE(TAG, "no he podido publicar %s: %s", CSV_RUTA, fs_publicar_texto(pub));
     } else {
         remove(CSV_RUTA ".tmp");     /* no habia fila o fallo: no se toca nada */
     }
     camera_sd_bus_unlock();
-    if (quitada) ESP_LOGW(TAG, "fila %s quitada de %s", fecha, CSV_RUTA);
+    if (quitada && ok) ESP_LOGW(TAG, "fila %s quitada de %s", fecha, CSV_RUTA);
+    else if (quitada) ESP_LOGE(TAG, "la fila %s NO se ha podido quitar de %s", fecha, CSV_RUTA);
 }
 
 bool repostajes_borrar(uint32_t epoch)

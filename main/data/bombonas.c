@@ -12,6 +12,7 @@
 #include "freertos/semphr.h"
 #include "camera.h"          /* camera_sd_bus_lock: la SD se comparte con el GDMA */
 #include "datalogger.h"      /* datalogger_sd_estado(): si hay tarjeta que leer */
+#include "data/fs_publicar.h"
 #include "historicos_sd.h"   /* copia de los historicos en la tarjeta (10-dic-2026) */
 #include "historicos_borrados.h"  /* lapidas: un apunte borrado no puede volver */
 #include "portal/config_server_viaje.h"   /* viaje_apunta_evento(): diario del viaje */
@@ -510,7 +511,12 @@ static void compra_csv_quitar_fila(uint32_t epoch)
     fclose(in);
     bool ok = (fflush(out) == 0) && (fclose(out) == 0);
     if (ok && quitada) {
-        if (rename("/sdcard/vehiculo/bombonas.csv.tmp", ruta) != 0) remove("/sdcard/vehiculo/bombonas.csv.tmp");
+        /* rename() NO pisa el destino en FatFs: ver fs_publicar.h. */
+        const fs_pub_resultado_t pub =
+            fs_publicar_tmp("/sdcard/vehiculo/bombonas.csv.tmp", ruta);
+        if (pub != FS_PUB_OK)
+            ESP_LOGE(TAG, "la fila NO se ha podido quitar de %s: %s", ruta,
+                     fs_publicar_texto(pub));
     } else {
         remove("/sdcard/vehiculo/bombonas.csv.tmp");
     }

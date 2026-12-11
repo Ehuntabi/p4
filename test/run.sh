@@ -34,6 +34,12 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_
 echo "=== test del parser de bombonas.csv (compras: cabecera por nombre y fechas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_csv.c main/data/bombona_csv.c
 /tmp/test_bombona_csv
+echo "=== test del publicador de .tmp (nombre bueno pisando al de antes) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_fs_publicar test/test_fs_publicar.c main/data/fs_publicar.c
+/tmp/test_fs_publicar
+echo "=== test de los numeros de un apunte a mano (coma decimal, topes y cuantas enteras) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_apunte_campos test/test_apunte_campos.c main/data/apunte_campos.c -lm
+/tmp/test_apunte_campos
 echo "=== test del CSV de bombonas de /data/bombonas.csv (mezcla, duracion y filas enteras) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombonas_export test/test_bombonas_export.c main/data/bombonas_export.c
 /tmp/test_bombonas_export

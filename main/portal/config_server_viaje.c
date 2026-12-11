@@ -34,6 +34,7 @@
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
 #include "data/repostajes.h"
+#include "data/fs_publicar.h"          /* .tmp -> nombre bueno pisando el de antes */
 #include "data/historicos_borrados.h"   /* lapidas: un apunte borrado no vuelve */
 #include "gps/gps.h"
 #include "frigo.h"
@@ -2426,38 +2427,16 @@ static esp_err_t op_inicio(httpd_req_t *req, const cJSON *j, uint32_t id)
  * se aparta nada: un solo rename, que en FAT es atomico. */
 static bool publicar_resumen(const char *ruta_tmp, const char *ruta)
 {
-    struct stat st;
-    if (stat(ruta, &st) != 0) {
-        if (rename(ruta_tmp, ruta) == 0) return true;
-        ESP_LOGE(TAG, "no he podido renombrar %s a %s: el viaje sigue sin cerrar",
-                 ruta_tmp, ruta);
-        remove(ruta_tmp);
-        return false;
-    }
-
-    char bak[RUTA_MAX + 8];
-    if (snprintf(bak, sizeof(bak), "%s.bak", ruta) >= (int)sizeof(bak)) {
-        remove(ruta_tmp);
-        return false;
-    }
-    remove(bak);                        /* resto de un intento anterior */
-    if (rename(ruta, bak) != 0) {       /* 1) apartar el original */
-        ESP_LOGE(TAG, "no he podido apartar %s: el resumen se queda como estaba", ruta);
-        remove(ruta_tmp);
-        return false;
-    }
-    if (rename(ruta_tmp, ruta) != 0) {  /* 2) poner el nuevo */
-        ESP_LOGE(TAG, "no he podido poner el resumen nuevo en %s", ruta);
-        if (rename(bak, ruta) != 0)     /* 3) devolver el original a su sitio */
-            ESP_LOGE(TAG, "OJO: el resumen viejo se ha quedado en %s", bak);
-        remove(ruta_tmp);
-        return false;
-    }
-    /* 4) ya sobra el respaldo. Si no se deja borrar, el proximo cierre lo aparta
-     * otra vez; es un .bak dentro de la carpeta del viaje y el .tar se lo
-     * llevaria, por eso se intenta y se dice. */
-    if (remove(bak) != 0) ESP_LOGW(TAG, "no he podido borrar %s (sobra)", bak);
-    return true;
+    /* El patron (.bak aparte, poner el nuevo, restaurar si falla) vive ahora en
+     * data/fs_publicar.c, porque el mismo fallo -- rename() de FatFs NO pisa el
+     * destino -- dejaba sin actualizar historicos.json y sin limpiar las filas
+     * borradas de los CSV (11-dic-2026). Aqui solo queda el "que significa
+     * fallar", que es de este cierre: el viaje se queda sin resumen. */
+    const fs_pub_resultado_t pub = fs_publicar_tmp(ruta_tmp, ruta);
+    if (pub == FS_PUB_OK) return true;
+    ESP_LOGE(TAG, "no he podido publicar %s (%s): el viaje sigue sin cerrar", ruta,
+             fs_publicar_texto(pub));
+    return false;
 }
 
 /* resumen.txt: lo que uno quiere saber al volver, en castellano llano y no en
