@@ -1565,6 +1565,31 @@ grep -q 's_aviso\[0\]' main/ui/settings/apunte_form.c \
     && ok "la pantalla de la P4 avisa cuando la tarjeta no lo ha cogido" \
     || mal "la pantalla de la P4 no avisa del apunte guardado solo en la placa"
 
+echo "=== 29. Todos los apuntes quedan en el archivo de la tarjeta ==="
+# 11-dic-2026: con un viaje abierto el apunte se escribia SOLO en la carpeta de
+# ese viaje, asi que /sdcard/vehiculo no tenia el historial completo y lo unico
+# con "todo" era el anillo de la NVS (que se llena). Ahora todo apunte se copia
+# tambien a vehiculo/apuntes.csv, sea del tipo que sea.
+CV=main/portal/config_server_viaje.c
+grep -q 'archivar_apunte(cuando, tipo, jd)' "$CV" \
+    && ok "el apunte de la cabina se archiva en vehiculo/apuntes.csv" \
+    || mal "el apunte de la cabina NO se archiva: con viaje abierto solo queda en su carpeta"
+grep -q 'archivar_apunte(cuando, evento, jd)' "$CV" \
+    && ok "el apunte a mano se archiva tambien" \
+    || mal "el apunte a mano no se archiva"
+grep -q 'apunte_archivo_ya_esta' "$CV" \
+    && ok "el archivo no repite un apunte (fecha + tipo)" \
+    || mal "el archivo no comprueba si el apunte ya estaba: se duplicaria"
+grep -q 'data/apunte_archivo.h' main/portal/config_server_viaje.c \
+    && grep -q 'test_apunte_archivo.c main/data/apunte_archivo.c' test/run.sh \
+    && ok "el modulo del archivo tiene su prueba de host en test/run.sh" \
+    || mal "falta la prueba de host del archivo en test/run.sh"
+# La tarea que escribe el JSON: con los anillos en la pila se quedo sin ella
+# (stack protection fault, 11-dic-2026). 12 KB es el suelo.
+grep -q 'xTaskCreate(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
+    && ok "la tarea del JSON tiene 12 KB de pila (construir_json lleva los anillos)" \
+    || mal "la tarea del JSON vuelve a 8 KB: construir_json se sale de la pila"
+
 echo "=== 28. Gastos y el CSV no pierden un apunte que solo esta en la NVS ==="
 # 11-dic-2026: con la tarjeta caida el apunte a mano se guarda en la NVS pero no
 # en el CSV. Gastos suma los CSV, asi que el importe desaparecia del total. Se

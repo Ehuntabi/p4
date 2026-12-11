@@ -23,6 +23,12 @@
 #include <stdint.h>
 #include "repostaje_csv.h"
 
+/* 40 (11-dic-2026: se probo con 80 y NO se puede sin mover antes los locales a
+ * la PSRAM: construir_json() y la importacion llevan una copia de esta
+ * estructura en la pila, y con 80 apuntes (~1,9 KB) la tarea de 8 KB se
+ * desbordaba -- "Stack protection fault" en placa). 40 son ~10 meses a un
+ * repostaje por semana y mas de 3 anos a dos por mes. Lo que se cae del anillo
+ * sigue en /sdcard/vehiculo/apuntes.csv, que es el archivo completo. */
 #define REPOSTAJES_MAX 40
 
 typedef struct {

@@ -34,6 +34,7 @@
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
 #include "data/repostajes.h"
+#include "data/apunte_archivo.h"     /* el archivo completo (vehiculo/apuntes.csv) */
 #include "data/fs_publicar.h"          /* .tmp -> nombre bueno pisando el de antes */
 #include "data/historicos_borrados.h"   /* lapidas: un apunte borrado no vuelve */
 #include "gps/gps.h"
@@ -4099,6 +4100,9 @@ static void moneda_de_datos(const cJSON *jd, char *moneda, size_t n)
     moneda[k] = 0;
 }
 
+/* Ver archivar_apunte(), mas abajo: el archivo completo de la tarjeta. */
+static void archivar_apunte(const char *cuando, const char *tipo, const cJSON *jd);
+
 static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
 {
     const cJSON *jt = cJSON_GetObjectItem(j, "tipo");
@@ -4400,6 +4404,10 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
 
     bool escrito = diario_en(carpeta, cuando, tipo, detalle);
     escrito = csv_por_tipo(carpeta, tipo, jd, cuando) && escrito;
+    /* Y al ARCHIVO completo del vehiculo, aunque el apunte haya ido a la carpeta
+     * de un viaje: asi /sdcard/vehiculo/apuntes.csv tiene TODO y no depende de
+     * que uno se acuerde de copiar cada viaje (11-dic-2026). */
+    if (escrito) archivar_apunte(cuando, tipo, jd);
     /* El "donde" va en su propio fichero (ver punto_con_posicion). Si falla, el
      * apunte entero se deshace y se reintenta: una bombona sin sitio es justo lo
      * que el dueno reporto. */
@@ -4698,6 +4706,92 @@ static bool cambios_csv_en(const char *ruta, const char *cuando, uint32_t epoch)
     return (fclose(f) == 0);
 }
 
+/* ── EL ARCHIVO DE TODOS LOS APUNTES (11-dic-2026) ───────────────────────────
+ *
+ * /sdcard/vehiculo/apuntes.csv: una fila por apunte, de CUALQUIER tipo, haya
+ * viaje abierto o no. Es la copia completa que no se cae del anillo de la NVS y
+ * la que uno se lleva al PC. No la lee nadie para sumar (Gastos sigue con los
+ * CSV de siempre): es el archivo.
+ *
+ * Se llama con el cerrojo de la SD YA tomado y solo cuando el apunte quedo
+ * escrito en su CSV. Si algo falla (tarjeta ocupada, fichero enorme) se avisa y
+ * el apunte sigue: su CSV ya lo tiene, esto es una copia mas.
+ *
+ * La clave para no repetir es fecha + tipo, como en todo el proyecto. */
+#define ARCHIVO_RUTA VEHICULO_DIR "/apuntes.csv"
+#define ARCHIVO_LEER_MAX (64 * 1024)   /* el archivo crece ~100 B por apunte */
+
+static void archivar_apunte(const char *cuando, const char *tipo, const cJSON *jd)
+{
+    FILE *f = fopen(ARCHIVO_RUTA, "r");
+    char *contenido = NULL;
+    long leido = 0;
+    if (f) {
+        if (fseek(f, 0, SEEK_END) == 0) {
+            leido = ftell(f);
+            rewind(f);
+            if (leido > 0 && leido <= ARCHIVO_LEER_MAX) {
+                contenido = heap_caps_malloc((size_t)leido + 1,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!contenido) contenido = malloc((size_t)leido + 1);
+                if (contenido) {
+                    const size_t n = fread(contenido, 1, (size_t)leido, f);
+                    contenido[n] = 0;
+                    leido = (long)n;
+                }
+            }
+        }
+        fclose(f);
+    }
+
+    if (contenido && apunte_archivo_ya_esta(contenido, (size_t)leido, cuando, tipo)) {
+        free(contenido);
+        return;                       /* ya estaba: no se repite */
+    }
+    free(contenido);
+    if (leido > ARCHIVO_LEER_MAX) {
+        ESP_LOGW(TAG, "el archivo %s pasa de %d KB: no lo miro, apunto la fila",
+                 ARCHIVO_RUTA, ARCHIVO_LEER_MAX / 1024);
+    }
+
+    apunte_archivo_t a;
+    memset(&a, 0, sizeof a);
+    a.fecha = cuando;
+    a.tipo = tipo;
+    /* Lo que traiga el apunte: no todos los tipos tienen todos los campos. */
+    const cJSON *ji = jd ? cJSON_GetObjectItem(jd, "importe") : NULL;
+    const cJSON *jl = jd ? cJSON_GetObjectItem(jd, "litros") : NULL;
+    const cJSON *jk = jd ? cJSON_GetObjectItem(jd, "km") : NULL;
+    const cJSON *jc = jd ? cJSON_GetObjectItem(jd, "cuantas") : NULL;
+    const cJSON *jp = jd ? cJSON_GetObjectItem(jd, "precio") : NULL;
+    const cJSON *jm = jd ? cJSON_GetObjectItem(jd, "moneda") : NULL;
+    if (cJSON_IsNumber(ji)) a.importe = ji->valuedouble;
+    if (cJSON_IsNumber(jl)) a.litros = jl->valuedouble;
+    if (cJSON_IsNumber(jk)) a.km = jk->valuedouble;
+    if (cJSON_IsNumber(jc)) a.cuantas = (unsigned)(jc->valuedouble + 0.5);
+    if (cJSON_IsNumber(jp)) a.precio = jp->valuedouble;
+    if (cJSON_IsString(jm)) a.moneda = jm->valuestring;
+
+    char fila[256];
+    if (apunte_archivo_fila(fila, sizeof fila, &a) < 0) {
+        ESP_LOGW(TAG, "el apunte %s no cabe en una fila del archivo: no se copia", cuando);
+        return;
+    }
+
+    f = fopen(ARCHIVO_RUTA, "a");
+    if (!f) {
+        ESP_LOGW(TAG, "no puedo abrir %s para archivar el apunte", ARCHIVO_RUTA);
+        return;
+    }
+    /* La cabecera, si el fichero es nuevo (o quedo vacio por un corte). */
+    bool nuevo = true;
+    if (leido > 0) nuevo = false;
+    if (nuevo) fputs(APUNTE_ARCHIVO_CABECERA, f);
+    fputs(fila, f);
+    if (fflush(f) != 0) ESP_LOGW(TAG, "fflush fallo archivando el apunte %s", cuando);
+    if (fclose(f) != 0) ESP_LOGW(TAG, "fclose fallo archivando el apunte %s", cuando);
+}
+
 esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
                                 const apunte_manual_datos_t *d,
                                 char *motivo, size_t n)
@@ -4792,6 +4886,7 @@ esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
         if (camera_sd_bus_lock(3000)) {
             mkdir(VEHICULO_DIR, 0777);
             escrita = cambios_csv_en(ruta_hoja, cuando, d->epoch);
+            if (escrita) archivar_apunte(cuando, "bombona_cambio", NULL);
             camera_sd_bus_unlock();
         }
         if (escrita) {
@@ -4879,6 +4974,7 @@ esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
                 escrito = diario_en(VEHICULO_DIR, cuando, evento,
                                     "apuntado a mano en el portal");
                 escrito = csv_por_tipo(VEHICULO_DIR, evento, jd, cuando) && escrito;
+                if (escrito) archivar_apunte(cuando, evento, jd);
                 if (!escrito) {
                     marca_deshacer(ruta_ev, marca_ev);
                     marca_deshacer(ruta_hoja, marca_hoja);

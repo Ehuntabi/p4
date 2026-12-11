@@ -172,7 +172,11 @@ static void asegurar(void)
      * creen dos tareas. */
     if (xSemaphoreTake(s_ini_mtx, pdMS_TO_TICKS(100)) != pdTRUE) return;
     if (s_tarea == NULL) {
-        if (xTaskCreate(tarea_hist_sd, "hist_sd", 8192, NULL, 3, &s_tarea) != pdPASS) {
+        /* 12 KB y no 8 (11-dic-2026): construir_json() lleva en su pila una
+         * copia de los anillos (repostajes_t son ~1,9 KB con 80 apuntes, mas
+         * las compras) y con 8 KB se desbordaba al crecer los anillos. Lo cazo
+         * una prueba en placa ("Stack protection fault" en hist_sd). */
+        if (xTaskCreate(tarea_hist_sd, "hist_sd", 12288, NULL, 3, &s_tarea) != pdPASS) {
             s_tarea = NULL;
             ESP_LOGE(TAG, "no he podido crear la tarea que guarda el historico: "
                           "solo se escribira cuando lo pida el portal");

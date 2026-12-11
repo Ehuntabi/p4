@@ -34,6 +34,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_alarma_logica test/test_alarma_
 echo "=== test del parser de bombonas.csv (compras: cabecera por nombre y fechas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_csv.c main/data/bombona_csv.c
 /tmp/test_bombona_csv
+echo "=== test del archivo completo de apuntes (vehiculo/apuntes.csv) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_apunte_archivo test/test_apunte_archivo.c main/data/apunte_archivo.c
+/tmp/test_apunte_archivo
 echo "=== test del publicador de .tmp (nombre bueno pisando al de antes) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_fs_publicar test/test_fs_publicar.c main/data/fs_publicar.c
 /tmp/test_fs_publicar

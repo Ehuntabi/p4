@@ -20,7 +20,8 @@ extern "C" {
  * entre dos cambios consecutivos. Por eso la bombona EN CURSO no tiene duracion
  * todavia: se sabra cuando se cambie la siguiente. */
 
-#define BOMBONAS_MAX 12   /* ~12 cambios de historico; a 2 meses cada una, 2 anos */
+#define BOMBONAS_MAX 12   /* ~12 cambios; a 2 meses cada una, 2 anos. Lo que se
+                           * cae del anillo sigue en vehiculo/apuntes.csv */
 
 typedef struct {
     uint32_t cambios[BOMBONAS_MAX];  /* epoch de cada cambio, del mas VIEJO al mas nuevo */
@@ -85,7 +86,7 @@ float bombonas_media_dias(void);
  * NVS; a partir de ahi ya no se toca la tarjeta.
  *
  * Se guardan las MAX mas recientes, ordenadas de la mas nueva a la mas vieja. */
-#define BOMBONAS_COMPRAS_MAX 40
+#define BOMBONAS_COMPRAS_MAX 40   /* a dos compras al ano, decadas */
 
 typedef struct {
     bombona_compra_t v[BOMBONAS_COMPRAS_MAX];   /* de la mas nueva a la mas vieja */
