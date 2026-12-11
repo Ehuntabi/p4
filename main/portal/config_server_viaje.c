@@ -34,6 +34,7 @@
 #include "data/trip_computer.h"
 #include "data/bombonas.h"
 #include "data/repostajes.h"
+#include "data/historicos_borrados.h"   /* lapidas: un apunte borrado no vuelve */
 #include "gps/gps.h"
 #include "frigo.h"
 #include "ne185/ne185.h"
@@ -4608,6 +4609,320 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
 
     ESP_LOGI(TAG, "apunte '%s' guardado en %s", tipo, carpeta);
     responde_con_hueco(req, "ok");
+    return ESP_OK;
+}
+
+/* ── APUNTE A MANO DESDE EL PORTAL (11-dic-2026) ─────────────────────────────
+ *
+ * PARA QUE: el duenno olvida apuntar un repostaje, una compra de bombona o un
+ * cambio de bombona en su momento, o el tactil de la P4 se rompe y no se puede
+ * llegar a Ajustes. El portal sigue vivo (la P4 levanta su AP y sirve HTTP
+ * aunque el panel este muerto), asi que es la unica via que no depende del
+ * dedo. El HTTP vive en config_server_apunte.c.
+ *
+ * POR QUE LA ESCRITURA ESTA AQUI Y NO ALLI: csv_por_tipo(), diario_en() y las
+ * marcas de deshacer son static DE ESTE FICHERO, y el apunte manual tiene que
+ * quedar escrito EXACTAMENTE igual que el que manda la cabina -- el analizador
+ * del PC y la pestaña de Gastos de la app leen esos mismos CSV, y basta que la
+ * cabecera o el formato cambien para que una fila se cuente mal.
+ *
+ * DONDE SE ESCRIBE: SIEMPRE en /sdcard/vehiculo, NUNCA en la carpeta de un
+ * viaje. Un apunte a mano es de hace dias (u horas) y no se puede saber a que
+ * viaje pertenece: meterlo en el viaje abierto falsearia su resumen
+ * (totales_sumar_en) y el viaje se cerraria con un gasto que no es suyo. El
+ * historial del vehiculo SI entra en la pestaña de Gastos (gastos_logica suma
+ * las hojas de VEHICULO_DIR), asi que el gasto no se pierde de vista.
+ *
+ * LO QUE NO HACE, A PROPOSITO: ni toca los totales del viaje, ni el contador de
+ * aplicados, ni el anillo de ids -- eso es del canal de las cabinas, y aqui no
+ * hay ninguna cabina esperando un 200. Tampoco escribe chincheta en
+ * puntos.csv: el GPS de AHORA no dice donde se reposto hace tres dias (ver
+ * punto_con_posicion). */
+
+static void motivo_pon(char *motivo, size_t n, const char *txt)
+{
+    if (motivo && n) snprintf(motivo, n, "%s", txt);
+}
+
+/* ¿Ya hay una fila con esa fecha en el CSV? El fichero no tiene ids: la unica
+ * clave de un apunte es su fecha, que ademas es la PRIMERA columna siempre
+ * (csv_por_tipo la pone la primera). Sirve para que un doble toque en el
+ * formulario del movil -- o un reintento del navegador -- no deje el mismo
+ * gasto dos veces, que es lo unico que de verdad molesta aqui: la app suma
+ * filas, no apuntes.
+ *
+ * CUANDO SE USA: solo en las hojas de GASTOS (repostajes y compras). El porque
+ * de no usarlo tambien con los cambios de bombona esta en el llamador, junto a
+ * la llamada (apunte_manual_guardar). */
+static bool csv_ya_tiene(const char *ruta, const char *cuando)
+{
+    const size_t n = strlen(cuando);
+    FILE *f = fopen(ruta, "r");
+    if (!f) return false;              /* sin fichero no hay nada repetido */
+    char linea[192];
+    bool ya = false;
+    while (!ya && fgets(linea, sizeof(linea), f)) {
+        if (strncmp(linea, cuando, n) != 0) continue;
+        /* La fecha sola no basta: "2026-12-06 16:38" y "2026-12-06 16:38:07"
+         * comparten los primeros 16 caracteres. Tiene que acabar ahi. */
+        const char sig = linea[n];
+        if (sig == ',' || sig == '\n' || sig == '\r' || sig == 0) ya = true;
+    }
+    fclose(f);
+    return ya;
+}
+
+/* Una fila del diario de CAMBIOS de bombona, con el MISMO formato que escribe
+ * bombonas_cambio() desde Ajustes ("fecha_hora,dias_de_la_anterior"). Los dias
+ * son los de la bombona que ACABA de terminar, y se sacan del cambio anterior
+ * que ya hay en la NVS: un apunte a mano entra EN SU SITIO del anillo (no
+ * siempre al final), asi que el "anterior" no es "el ultimo". Si no hay ninguno
+ * antes (es mas viejo que los 12 que se guardan), se deja vacio, igual que hace
+ * Ajustes con el primero de todos.
+ *
+ * Con el cerrojo de la tarjeta YA tomado. Devuelve false si la tarjeta no dejo
+ * escribirlo. */
+static bool cambios_csv_en(const char *ruta, const char *cuando, uint32_t epoch)
+{
+    bombonas_t b;
+    bombonas_get(&b);
+    uint32_t prev = 0;
+    for (int i = 0; i < b.n; i++)
+        if (b.cambios[i] < epoch && b.cambios[i] > prev) prev = b.cambios[i];
+
+    struct stat st;
+    const bool nuevo = !(stat(ruta, &st) == 0 && st.st_size > 0);
+
+    FILE *f = fopen(ruta, "a");
+    if (!f) { ESP_LOGW(TAG, "no puedo escribir %s", ruta); return false; }
+    if (nuevo) fprintf(f, "fecha_hora,dias_de_la_anterior\n");
+    if (prev) {
+        const double dias = (double)(epoch - prev) / 86400.0;
+        fprintf(f, "%s,%.1f\n", cuando, dias);
+    } else {
+        fprintf(f, "%s,\n", cuando);
+    }
+    /* fflush + fsync + fclose: fclose es quien delata un disco lleno y fsync
+     * quien impide que la fila se quede en la cache de la tarjeta (mismo motivo
+     * que diario_en y csv_por_tipo). */
+    fflush(f);
+    if (fsync(fileno(f)) != 0) {
+        ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
+        fclose(f);
+        return false;
+    }
+    return (fclose(f) == 0);
+}
+
+esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
+                                const apunte_manual_datos_t *d,
+                                char *motivo, size_t n)
+{
+    if (motivo && n) motivo[0] = 0;
+    if (!d) {
+        motivo_pon(motivo, n, "faltan los datos del apunte");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* La hoja y el nombre del EVENTO, con el vocabulario de la cabina: el CSV es
+     * "<evento>s.csv" (repostajes.csv / bombonas.csv) y la linea del diario
+     * (eventos.csv) apunta el mismo evento que cuando el apunte llega del
+     * satelite. El cambio de bombona va aparte porque no es un gasto: su diario
+     * es bombonas_cambios.csv, con otras columnas. */
+    const char *evento = "";            /* "repostaje" / "bombona" */
+    const char *hoja   = "";            /* el CSV, sin la carpeta */
+    hist_lapida_tipo_t lapida = HIST_LAPIDA_REPOSTAJE;
+    switch (tipo) {
+        case APUNTE_MANUAL_REPOSTAJE:
+            evento = "repostaje"; hoja = "repostajes.csv";
+            lapida = HIST_LAPIDA_REPOSTAJE;                            break;
+        case APUNTE_MANUAL_BOMBONA_COMPRA:
+            evento = "bombona";   hoja = "bombonas.csv";
+            lapida = HIST_LAPIDA_BOMBONA_COMPRA;                       break;
+        case APUNTE_MANUAL_BOMBONA_CAMBIO:
+            hoja = "bombonas_cambios.csv";
+            lapida = HIST_LAPIDA_BOMBONA_CAMBIO;                       break;
+        default:
+            motivo_pon(motivo, n, "tipo de apunte desconocido");
+            return ESP_ERR_INVALID_ARG;
+    }
+
+    /* La fecha, al formato de SIEMPRE en los CSV ("YYYY-MM-DD HH:MM:SS" hora
+     * local). Se vuelve a componer desde el epoch en vez de copiar lo que tecleo
+     * el usuario: el CSV no puede acabar con la misma fecha escrita de dos
+     * formas, o la dedupe por fecha (csv_ya_tiene) dejaria de verlo. */
+    char cuando[20] = "";
+    struct tm tm_l;
+    const time_t t = (time_t)d->epoch;
+    if (!localtime_r(&t, &tm_l) ||
+        strftime(cuando, sizeof(cuando), "%Y-%m-%d %H:%M:%S", &tm_l) == 0) {
+        motivo_pon(motivo, n, "la fecha del apunte no se puede convertir");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* LAPIDA: si el apunte se borro a mano del historico, no vuelve. Es la misma
+     * regla que aplican repostajes_apuntar() y bombonas_compra_apuntar() por
+     * dentro; se pregunta aqui ANTES de escribir para poder decirlo con un 409 en
+     * vez de dejar media fila en la tarjeta y nada en la NVS. */
+    if (historicos_borrados_esta(lapida, d->epoch)) {
+        motivo_pon(motivo, n,
+                   "ese apunte se borro a mano del historico: no vuelve solo");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    char ruta_hoja[RUTA_MAX], ruta_ev[RUTA_MAX];
+    snprintf(ruta_hoja, sizeof(ruta_hoja), VEHICULO_DIR "/%s", hoja);
+    snprintf(ruta_ev, sizeof(ruta_ev), "%s/eventos.csv", VEHICULO_DIR);
+
+    if (!camera_sd_bus_lock(3000)) {
+        motivo_pon(motivo, n, "la tarjeta esta ocupada; espera unos segundos");
+        return ESP_FAIL;
+    }
+    mkdir(VEHICULO_DIR, 0777);   /* el mismo 0777 del resto del portal (FAT) */
+
+    /* ── CAMBIO DE BOMBONA ─────────────────────────────────────────────────── */
+    if (tipo == APUNTE_MANUAL_BOMBONA_CAMBIO) {
+        /* Marca de agua ANTES de escribir: la NVS es la que manda en los cambios
+         * (bombonas_cambio_poner() puede rechazarlo si no cabe en el anillo), y
+         * si lo rechaza la fila de la tarjeta se deshace para que el reintento no
+         * la duplique. Misma idea que el 507 de op_registro. */
+        const off_t marca = marca_de(ruta_hoja);
+        if (marca < 0) {
+            camera_sd_bus_unlock();
+            anota_fallo_escritura();
+            motivo_pon(motivo, n, "la tarjeta no responde: no se intenta escribir");
+            return ESP_FAIL;
+        }
+        if (!cambios_csv_en(ruta_hoja, cuando, d->epoch)) {
+            marca_deshacer(ruta_hoja, marca);
+            camera_sd_bus_unlock();
+            anota_fallo_escritura();
+            motivo_pon(motivo, n, "la tarjeta no ha dejado escribir el diario de cambios");
+            return ESP_FAIL;
+        }
+        const bool puesto = bombonas_cambio_poner(d->epoch);
+        if (!puesto) marca_deshacer(ruta_hoja, marca);
+        camera_sd_bus_unlock();   /* el cerrojo se tenia desde la marca (ver B3) */
+        if (!puesto) {
+            motivo_pon(motivo, n,
+                       "ese cambio ya estaba apuntado, o es mas antiguo que los que "
+                       "se guardan (12)");
+            return ESP_ERR_INVALID_STATE;
+        }
+        anota_escritura_ok();
+        ESP_LOGI(TAG, "cambio de bombona apuntado A MANO: %s", cuando);
+        return ESP_OK;
+    }
+
+    /* ── REPOSTAJE / COMPRA DE BOMBONA ─────────────────────────────────────── */
+    /* Un mismo apunte dos veces es un gasto contado dos veces, y estas hojas no
+     * tienen ids: la unica clave es la fecha. Se pregunta AQUI y no antes porque
+     * el diario de CAMBIOS (que ya salio arriba) NO se reimporta -- ver
+     * bombonas.h --, asi que usarlo de llave bloquearia para siempre un cambio
+     * que hubiera que volver a meter si la NVS se queda sin el. En los repostajes
+     * y las compras el CSV SI es una de las fuentes de la importacion, y ahi el
+     * que manda es el mismo criterio (fecha), asi que repetirlo no aporta nada.
+     *
+     * Se mira SOLO la hoja del vehiculo, que es donde este camino escribe
+     * siempre: recorrer los CSV de todos los viajes de la tarjeta para un POST
+     * que se teclea a mano costaria mucha tarjeta y no quitaria el caso de
+     * verdad (el mismo apunte apuntado a mano y mandado luego por la cabina a la
+     * carpeta de su viaje son dos ficheros distintos: eso queda como riesgo
+     * conocido, ver el comentario del final). */
+    if (csv_ya_tiene(ruta_hoja, cuando)) {
+        camera_sd_bus_unlock();
+        motivo_pon(motivo, n,
+                   "ya hay un apunte con esa misma fecha en la tarjeta: no lo repito");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* El 'datos' se compone con LAS MISMAS CLAVES Y EN EL MISMO ORDEN que manda
+     * la cabina (35cabina/main/ui/view_registro.c): csv_por_tipo() compone la
+     * cabecera con estas claves, y si el orden cambiara, el CSV se quedaria con
+     * una cabecera NUEVA en medio de las filas que ya escribio la cabina (los
+     * lectores la saltan, pero es ruido en un fichero que va a durar anos).
+     * "calculado" es la etiqueta de precio/litro que la cabina pinta al teclear;
+     * aqui se calcula igual para que la fila sea exactamente la misma cosa. */
+    cJSON *jd = cJSON_CreateObject();
+    if (!jd) {
+        camera_sd_bus_unlock();
+        motivo_pon(motivo, n, "sin memoria para preparar el apunte");
+        return ESP_FAIL;
+    }
+    if (tipo == APUNTE_MANUAL_REPOSTAJE) {
+        cJSON_AddStringToObject(jd, "moneda", d->moneda);
+        cJSON_AddNumberToObject(jd, "importe", d->importe);
+        cJSON_AddNumberToObject(jd, "litros", d->litros);
+        cJSON_AddNumberToObject(jd, "km", d->km);
+        char calc[40];
+        if (d->litros > 0.0 && d->importe > 0.0)
+            snprintf(calc, sizeof(calc), "%.3f %s/L", d->importe / d->litros,
+                     d->moneda[0] ? d->moneda : "EUR");
+        else
+            snprintf(calc, sizeof(calc), "--");
+        cJSON_AddStringToObject(jd, "calculado", calc);
+    } else {
+        cJSON_AddNumberToObject(jd, "cuantas", (double)d->cuantas);
+        cJSON_AddStringToObject(jd, "moneda", d->moneda);
+        cJSON_AddNumberToObject(jd, "precio", d->precio);
+    }
+
+    /* Marca de agua de los dos ficheros antes de tocarlos: si la tarjeta falla a
+     * medias, se deshace y el reintento entra limpio (auditoria del 13-oct-2026,
+     * aunque aqui no hay satelite reintentando: lo que se evita es dejar una fila
+     * a medias que nadie sabria cuadrar despues). */
+    const off_t marca_ev   = marca_de(ruta_ev);
+    const off_t marca_hoja = marca_de(ruta_hoja);
+    if (marca_ev < 0 || marca_hoja < 0) {
+        cJSON_Delete(jd);
+        camera_sd_bus_unlock();
+        anota_fallo_escritura();
+        motivo_pon(motivo, n, "la tarjeta no responde: no se intenta escribir");
+        return ESP_FAIL;
+    }
+
+    bool escrito = diario_en(VEHICULO_DIR, cuando, evento, "apuntado a mano en el portal");
+    escrito = csv_por_tipo(VEHICULO_DIR, evento, jd, cuando) && escrito;
+    cJSON_Delete(jd);
+    if (!escrito) {
+        marca_deshacer(ruta_ev, marca_ev);
+        marca_deshacer(ruta_hoja, marca_hoja);
+        camera_sd_bus_unlock();
+        anota_fallo_escritura();
+        motivo_pon(motivo, n, "la tarjeta no ha dejado escribir el apunte");
+        return ESP_FAIL;
+    }
+    camera_sd_bus_unlock();
+    anota_escritura_ok();
+
+    /* Y a la NVS, que es lo que lee el historico de la pantalla y lo que viaja en
+     * /sdcard/vehiculo/historicos.json al cambiar de placa. Va con el cerrojo de
+     * la tarjeta ya suelto porque aqui NO hay nada que deshacer si fallara: las
+     * dos funciones de apuntar son silenciosas a proposito (la NVS manda y no
+     * puede tumbar un apunte que ya esta en la tarjeta). */
+    if (tipo == APUNTE_MANUAL_REPOSTAJE) {
+        const uint32_t km = (d->km > 0.0 && d->km < 2000000.0)
+                          ? (uint32_t)(d->km + 0.5) : 0u;
+        repostajes_apuntar(d->epoch, km, (float)d->litros, (float)d->importe, d->moneda);
+    } else {
+        bombonas_compra_apuntar(d->epoch, d->cuantas, (float)d->precio, d->moneda);
+    }
+    /* El aviso de que ya esta en la NVS lo dan las propias funciones de apuntar
+     * (y piden la copia del JSON para la tarjeta). Aqui solo queda el log del
+     * portal. */
+    ESP_LOGI(TAG, "apunte '%s' apuntado A MANO: %s (%s)", evento, cuando, d->moneda);
+
+    /* RIESGO CONOCIDO, y no se puede cerrar desde aqui: si el mismo apunte lo
+     * manda DESPUES la cabina -- el que se quedo en su cola y nunca llego, que es
+     * justo el caso de "se me olvido apuntarlo" cuando en el cuaderno SI quedo --,
+     * la NVS no se duplica (repostajes_apuntar y bombonas_compra_apuntar
+     * deduplican por contenido, fecha incluida), pero la cabina lo escribe en la
+     * carpeta de su VIAJE, que es otro fichero, y Gastos suma los dos: el gasto
+     * saldria dos veces. Se queda asi porque la alternativa -- buscar la misma
+     * fecha en los CSV de todos los viajes de la tarjeta en cada POST a mano --
+     * cuesta muchos fopen y no cubre el caso de un viaje que aun no ha llegado a
+     * la tarjeta. En la practica esto se usa cuando la cabina NO lo mando: si hay
+     * duda, mirar Gastos antes de apuntarlo. */
     return ESP_OK;
 }
 

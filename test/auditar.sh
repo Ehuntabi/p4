@@ -1315,6 +1315,116 @@ grep -q 'apuntes de la tarjeta' main/main.c \
     && ok "el aviso de arranque dice cuantos apuntes vinieron de la tarjeta" \
     || mal "el aviso de arranque no dice cuantos apuntes vinieron"
 
+echo "=== 22. Apuntar a mano un apunte (sin tactil y sin cable) ==="
+# 11-dic-2026. Para cuando se olvida apuntar un repostaje o una bombona, o cuando
+# el tactil de la P4 se rompe: la via es el PORTAL, que sigue sirviendo aunque el
+# panel este muerto. Lo que se pierde SIN RUIDO si alguien toca una punta:
+#   - los handlers dejan de pedir clave (o desaparecen del registro), y el apunte
+#     queda abierto a cualquiera que entre al AP, o la pagina deja de existir;
+#   - el POST deja de validar el TIPO o la FECHA: el tipo elige el nombre del
+#     fichero y la fecha es la clave con la que se deduplica, asi que un apunte
+#     con la fecha inventada entra en el historico y ya no hay forma de saber
+#     cual es (la NVS guarda fechas, no ids);
+#   - el apunte deja de ir a los DOS sitios (CSV + NVS): sale en Gastos pero no
+#     en la pantalla, o al reves, o no viaja en la tarjeta;
+#   - se cae el enlace de /data o del Dashboard: la pagina existe pero no se
+#     llega a ella, que es justo lo que no se le puede pedir a alguien con la
+#     pantalla rota (saberse la URL de memoria).
+AP=main/portal/config_server_apunte.c
+grep -q 'esp_err_t handle_api_apunte_manual_get(httpd_req_t' "$AP" \
+    && grep -q 'esp_err_t handle_api_apunte_manual_post(httpd_req_t' "$AP" \
+    && ok "estan los dos handlers del apunte a mano (la pagina y el POST)" \
+    || mal "falta alguno de los dos handlers del apunte a mano ($AP)"
+# La regla 5 ya recorre los handlers registrados, pero aqui se dice con nombre y
+# apellidos: el que se deje un REQUIRE_AUTH se lleva el aviso en las dos.
+for fn in handle_api_apunte_manual_get handle_api_apunte_manual_post; do
+    if awk -v fn="$fn" '
+        index($0, "esp_err_t " fn "(httpd_req_t") > 0 { dentro = 1 }
+        dentro {
+            if (index($0, "REQUIRE_AUTH") > 0) { encontrado = 1 }
+            n = gsub(/\{/, "{"); m = gsub(/\}/, "}")
+            llaves += n - m
+            if (llaves <= 0 && index($0, "}") > 0) { dentro = 0 }
+        }
+        END { exit encontrado ? 0 : 1 }
+    ' "$AP"; then
+        ok "$fn() pide clave"
+    else
+        mal "$fn() se ha quedado SIN clave: cualquiera en el AP apuntaria gastos"
+    fi
+done
+# Los dos en el servidor PESADO (8081), que es el unico que puede tardar en la SD.
+grep -q 'registrar(server_heavy, &uri_apunte_pagina)' main/portal/config_server.c \
+    && grep -q 'registrar(server_heavy, &uri_apunte_post)' main/portal/config_server.c \
+    && ok "los dos van en el servidor pesado (8081): escribir en la SD no deja mudo /api/state" \
+    || mal "los handlers del apunte a mano no estan registrados en el servidor pesado"
+grep -q 'handle_api_apunte_manual_get' main/portal/config_server.c \
+    && grep -q 'handle_api_apunte_manual_post' main/portal/config_server.c \
+    && ok "config_server.c conoce los dos handlers (incluye config_server_apunte.h)" \
+    || mal "config_server.c no declara los handlers del apunte a mano"
+# Lo que valida el POST. Sin esto, un apunte mal tecleado entra igual y no hay
+# forma de distinguirlo despues de uno bueno.
+grep -q 'apunte_csv_hora(fecha, &epoch)' "$AP" \
+    && ok "la fecha se valida con el parser probado en host (apunte_csv_hora)" \
+    || mal "la fecha del apunte a mano no pasa por apunte_csv_hora(): entraria cualquier cosa"
+grep -q 'tipo desconocido' "$AP" \
+    && ok "el tipo se valida (repostaje / bombona_compra / bombona_cambio)" \
+    || mal "el POST no rechaza un tipo que no sea de los tres"
+grep -q 'return 400' "$AP" \
+    && ok "un pedido que no cuadra se contesta 400" \
+    || mal "no hay ningun 400: un apunte mal formado se apuntaria igual"
+grep -q '\\"error\\"' "$AP" \
+    && ok 'la respuesta de error lleva la clave "error" (la app puede decir que pasa)' \
+    || mal 'la respuesta de error no lleva "error"'
+grep -q '\\"epoch\\"' "$AP" \
+    && ok 'la respuesta buena lleva "epoch" (la app puede comprobar la fecha)' \
+    || mal 'la respuesta buena no lleva "epoch"'
+# El formulario tiene que funcionar SIN JavaScript: un POST normal a la misma
+# URI, y la pagina devuelve el resultado. Con fetch() obligatorio, el dia que el
+# movil no ejecute JS no se puede apuntar nada.
+grep -q "action='/api/apunte/manual'" "$AP" \
+    && ok "el formulario es un POST normal a la misma URI (sin JavaScript obligatorio)" \
+    || mal "el formulario no apunta al POST del apunte: el boton no haria nada"
+grep -q "<input type='datetime-local'" "$AP" \
+    && ok "la fecha se pide con el selector del movil (y se puede teclear a mano)" \
+    || mal "la pagina no tiene campo de fecha"
+# Los dos sitios: CSV (lo que lee Gastos y el analizador del PC) y NVS (lo que
+# enseña el historico y lo que viaja en historicos.json).
+grep -q 'csv_por_tipo(VEHICULO_DIR' main/portal/config_server_viaje.c \
+    && ok "escribe el CSV con csv_por_tipo() (la misma cabecera que el apunte de la cabina)" \
+    || mal "el apunte a mano no usa csv_por_tipo(): su hoja no cuadraria con la de la cabina"
+grep -q 'repostajes_apuntar(d->epoch' main/portal/config_server_viaje.c \
+    && ok "el repostaje a mano se apunta tambien en la NVS" \
+    || mal "el repostaje a mano NO llega a la NVS: no saldria en el historico de la pantalla"
+grep -q 'bombonas_compra_apuntar(d->epoch' main/portal/config_server_viaje.c \
+    && ok "la compra de bombona a mano se apunta tambien en la NVS" \
+    || mal "la compra de bombona a mano NO llega a la NVS"
+grep -q 'bombonas_cambio_poner(d->epoch)' main/portal/config_server_viaje.c \
+    && ok "el cambio de bombona a mano se apunta con bombonas_cambio_poner()" \
+    || mal "el cambio a mano no usa bombonas_cambio_poner(): se quedaria solo en el CSV"
+grep -q 'cambios_csv_en(ruta_hoja' main/portal/config_server_viaje.c \
+    && ok "el cambio a mano deja su fila en bombonas_cambios.csv (el diario de la tarjeta)" \
+    || mal "el cambio a mano no escribe su CSV: no quedaria en la tarjeta"
+# Y las lapidas: el apunte manual es una puerta de entrada mas, y un apunte
+# borrado a mano no puede resucitar por ella (regla 20 para el resto de puertas).
+grep -q 'historicos_borrados_esta(lapida' main/portal/config_server_viaje.c \
+    && ok "el apunte a mano mira las lapidas (no resucita lo borrado a mano)" \
+    || mal "el apunte a mano no mira las lapidas: un apunte borrado volveria por aqui"
+# Y los enlaces: la pagina existe, pero hay que poder LLEGAR a ella.
+grep -qF "PORTAL_HEAVY_BASE \"/api/apunte/manual" main/portal/charts_svg.c \
+    && ok "/data enlaza la pagina del apunte a mano" \
+    || mal "/data NO enlaza el apunte a mano: solo se llegaria escribiendo la URL entera"
+grep -qF "PORTAL_HEAVY_BASE \"/api/apunte/manual" main/portal/config_server.c \
+    && ok "el Dashboard enlaza la pagina del apunte a mano" \
+    || mal "el Dashboard NO enlaza el apunte a mano"
+# Y con PORTAL_HEAVY_BASE delante: un href relativo lo pediria al puerto 80, donde
+# ese endpoint no existe (404 y a otra cosa). Ya paso con los .tar el 09-sep-2026.
+if grep -q "href='/api/apunte/manual'" main/portal/charts_svg.c main/portal/config_server.c; then
+    mal "hay un enlace al apunte a mano SIN PORTAL_HEAVY_BASE: lo pediria al puerto 80 (404)"
+else
+    ok "los enlaces al apunte a mano llevan el puerto del servidor pesado"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

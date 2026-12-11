@@ -53,6 +53,50 @@ bool viaje_apunta_evento(const char *evento, const char *detalle);
  * si la tarjeta fallo. */
 bool viaje_gpx_generar(const char *carpeta);
 
+/* ── APUNTE A MANO (11-dic-2026) ────────────────────────────────────────────
+ *
+ * Para cuando el duenno OLVIDO apuntar un repostaje / una compra de bombona / un
+ * cambio de bombona, o cuando el tactil de la P4 esta roto y no se puede llegar a
+ * Ajustes: el portal web (AP P4Config) sigue sirviendo aunque el panel este
+ * muerto, asi que es la unica via que no depende de la pantalla.
+ *
+ * El HTTP vive en config_server_apunte.c; la ESCRITURA se hace en
+ * config_server_viaje.c porque csv_por_tipo(), diario_en() y las marcas de
+ * deshacer son static de alli, y el apunte manual tiene que quedar escrito
+ * EXACTAMENTE igual que los de la cabina (los lee el analizador del PC y la
+ * pestaña de Gastos de la app). Estos dos nombres son los mismos que viajan en
+ * historicos.json (ver historicos_borrados.h): un solo vocabulario para los
+ * apuntes en todo el proyecto. */
+typedef enum {
+    APUNTE_MANUAL_REPOSTAJE = 0,
+    APUNTE_MANUAL_BOMBONA_COMPRA,
+    APUNTE_MANUAL_BOMBONA_CAMBIO,
+} apunte_manual_tipo_t;
+
+typedef struct {
+    uint32_t epoch;      /* hora LOCAL del apunte, la misma que lleva el CSV */
+    double   importe;    /* repostaje */
+    double   litros;     /* repostaje; 0 = no se anoto */
+    double   km;         /* repostaje; 0 = no se sabe el cuentakilometros */
+    double   precio;     /* bombona_compra */
+    unsigned cuantas;    /* bombona_compra (1..99) */
+    char     moneda[8];  /* "EUR"...; vacia = no se anota */
+} apunte_manual_datos_t;
+
+/* Apunta el apunte en /sdcard/vehiculo (CSV) y en la NVS, que es el mismo doble
+ * camino que hace el apunte de la cabina. Devuelve:
+ *   ESP_OK                 -> esta en los dos sitios (200)
+ *   ESP_ERR_INVALID_ARG    -> los datos no valen (400): lo normal es que el que
+ *                             llama ya los haya validado
+ *   ESP_ERR_INVALID_STATE  -> ya hay un apunte con esa fecha en la tarjeta, o se
+ *                             borro a mano (lapida), o el cambio no cabe en el
+ *                             anillo de la NVS (409). NO se ha escrito nada.
+ *   ESP_FAIL               -> la tarjeta no quiso (507). NO se ha escrito nada.
+ * El motivo, ya en castellano para el usuario, se deja en 'motivo'. */
+esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
+                                const apunte_manual_datos_t *d,
+                                char *motivo, size_t n);
+
 /* Vuelca a la SD lo unico que vive en RAM y se perderia en un reinicio: los
  * puntos de ruta del viaje abierto (hasta 5 min de traza). Se llama desde TODOS
  * los caminos de reinicio menos el del watchdog, que no puede hacer I/O de

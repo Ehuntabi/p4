@@ -933,6 +933,14 @@ esp_err_t handle_data_index(httpd_req_t *req)
         "<h1>Logs historicos</h1>"
         "<a class='btn' href='" PORTAL_HEAVY_BASE "/data/frigo'>FRIGO</a>"
         "<a class='btn' href='" PORTAL_HEAVY_BASE "/data/bateria'>BATERIA</a>"
+        /* APUNTAR A MANO (11-dic-2026): el formulario para meter un repostaje /
+         * una bombona que se olvidaron de apuntar, o para cuando el tactil de la
+         * P4 no responde. Se enlaza desde aqui porque /data es la pagina de los
+         * datos del vehiculo y es donde el duenno mira estas cosas; sin el
+         * enlace habria que saberse la URL entera, que es justo lo que no se
+         * puede pedir con la pantalla rota. */
+        "<a class='btn' href='" PORTAL_HEAVY_BASE "/api/apunte/manual'>"
+          "APUNTAR A MANO</a>"
         "<h2>Volcado por WiFi: elige la carpeta a descargar (.tar)</h2>"
         "<div class='dl'>"
           /* .tar sirve desde la instancia httpd "pesada" (puerto separado,

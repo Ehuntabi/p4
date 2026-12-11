@@ -10,6 +10,7 @@
 #include "data_export_tar.h"
 #include "config_server_vigilancia.h"
 #include "config_server_viaje.h"
+#include "config_server_apunte.h"   /* apuntar a mano (portal, 11-dic-2026) */
 #include "config_server_auth.h"
 #include "config_server_gastos.h"
 #include "contrato_app.h"   /* /ausente: los campos que lee la app, probados en el CI */
@@ -818,6 +819,10 @@ static const char DASHBOARD_HTML[] =
       "<a href='/data'>Logs</a>"
       "<a href='/keys'>Keys</a>"
       "<a href='" PORTAL_HEAVY_BASE "/pantallas'>Pantallas</a>"
+      /* Puerta al formulario de apunte a mano (11-dic-2026): tiene que estar en
+       * algo que se vea al entrar, o la pagina no se encuentra justo el dia que
+       * el tactil esta roto y no hay otra forma de apuntar un gasto. */
+      "<a href='" PORTAL_HEAVY_BASE "/api/apunte/manual'>Apuntar a mano</a>"
     "</nav>"
     "<h1>Victron Dashboard</h1>"
     "<div class='grid'>"
@@ -1242,7 +1247,7 @@ static esp_err_t arranca_pesado(void)
     cfg_heavy.recv_wait_timeout = 30;
     cfg_heavy.max_open_sockets = 4;
     cfg_heavy.lru_purge_enable = true;
-    cfg_heavy.max_uri_handlers = 29;   /* 28 registrados (10-dic-2026) */
+    cfg_heavy.max_uri_handlers = 31;   /* 30 registrados (11-dic-2026) */
     cfg_heavy.max_resp_headers = 16;
     esp_err_t e = httpd_start(&server_heavy, &cfg_heavy);
     if (e != ESP_OK) {
@@ -1315,6 +1320,15 @@ registrar(server_heavy, &uri_hist);
     /* Y el fichero en si, para bajarlo al ordenador (10-dic-2026). */
     httpd_uri_t uri_data_hist_json = { .uri = "/data/historicos.json", .method = HTTP_GET, .handler = handle_data_historicos_json };
     registrar(server_heavy, &uri_data_hist_json);
+    /* APUNTAR A MANO un repostaje o una bombona (11-dic-2026). Va en el PESADO
+     * por lo mismo que los .tar: escribe en la tarjeta con el cerrojo del bus. Y
+     * la pagina se sirve desde el mismo puerto para que su formulario pueda
+     * llevar una accion relativa. La puerta de entrada esta enlazada desde /data
+     * y desde el Dashboard (ver PORTAL_HEAVY_BASE). */
+    httpd_uri_t uri_apunte_pagina = { .uri = "/api/apunte/manual", .method = HTTP_GET, .handler = handle_api_apunte_manual_get };
+    registrar(server_heavy, &uri_apunte_pagina);
+    httpd_uri_t uri_apunte_post = { .uri = "/api/apunte/manual", .method = HTTP_POST, .handler = handle_api_apunte_manual_post };
+    registrar(server_heavy, &uri_apunte_post);
     httpd_register_err_handler(server_heavy, HTTPD_404_NOT_FOUND, http_404_error_handler);
     ESP_LOGI(TAG, "servidor pesado (puerto %d) arriba", PORTAL_HEAVY_PORT);
     return ESP_OK;
