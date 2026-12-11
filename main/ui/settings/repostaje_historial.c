@@ -170,14 +170,61 @@ static void borrar_modal_cb(lv_event_t *e)
     if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
 }
 
+/* El texto del dialogo, con los DATOS del apunte (11-dic-2026, lo pidio el
+ * duenno): el modal tapa la fila que se acaba de pulsar, asi que sin esto no se
+ * sabe cual se va a borrar. Se compone con lo que trae la fila, saltando lo que
+ * no hay ("--" no se enseña). */
+static void msg_borrar(uint32_t epoch, char *out, size_t n)
+{
+    const repostaje_t *r = NULL;
+    for (int i = 0; i < s_rep.n; i++) {
+        if (s_rep.v[i].epoch == epoch) { r = &s_rep.v[i]; break; }
+    }
+
+    char fecha[24] = "";
+    fecha_txt(epoch, fecha, sizeof fecha, true);
+    int p = snprintf(out, n, "%s del %s\n", r ? "Repostaje" : "Apunte", fecha);
+
+    /* Segunda linea: los tres numeros que tenga, separados por " - ". */
+    char linea[120] = "";
+    if (r) {
+        char total[32], litros[24], km[24];
+        total_txt(r, total, sizeof total);
+        litros_txt(r, litros, sizeof litros);
+        km_txt(r, km, sizeof km);
+        const char *partes[3] = { total, litros, km };
+        const char *sufijos[3] = { "", " L", " km" };
+        for (int i = 0; i < 3; i++) {
+            if (!partes[i][0] || strcmp(partes[i], "--") == 0) continue;
+            size_t k = strlen(linea);
+            snprintf(linea + k, sizeof linea - k, "%s%s%s", k ? "  -  " : "",
+                     partes[i], sufijos[i]);
+        }
+    }
+    if (p > 0 && p < (int)n) {
+        p += snprintf(out + p, n - (size_t)p, "%s\n", linea[0] ? linea : "(sin datos)");
+    }
+    if (p < 0 || p >= (int)n) return;
+    snprintf(out + p, n - (size_t)p,
+             "\nSe quita del historico y de la NVS.\nNo se puede deshacer.\n\n"
+             "OJO: si el apunte esta guardado en el CSV de un viaje, SEGUIRA "
+             "contando en Gastos (de ahi no se borra).");
+}
+
+static char s_msg_borrar[512];
+
 static void fila_click_cb(lv_event_t *e)
 {
     if (s_borrar_modal) return;              /* ya hay uno abierto */
     s_borrar_epoch = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    msg_borrar(s_borrar_epoch, s_msg_borrar, sizeof s_msg_borrar);
 
     ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
     cfg.title      = "Borrar repostaje";
-    cfg.msg        = "Se quita del historico y de la NVS.\nNo se puede deshacer.\n\nOJO: si el apunte esta guardado en el CSV de un viaje, SEGUIRA contando en Gastos (de ahi no se borra).";
+    cfg.msg        = s_msg_borrar;
+    /* Mas alto que el de siempre (280): con los datos del apunte son seis
+     * lineas y asi se leen sin desplazar nada. */
+    cfg.h          = 360;
     cfg.cancel_txt = "Cancelar";
     cfg.ok_txt     = "Borrar";
     cfg.color      = UI_COLOR_RED;

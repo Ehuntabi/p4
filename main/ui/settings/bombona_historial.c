@@ -182,20 +182,80 @@ static void borrar_modal_cb(lv_event_t *e)
     if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
 }
 
+/* El texto del dialogo, con los DATOS del apunte (11-dic-2026, lo pidio el
+ * duenno): el modal tapa la fila que se acaba de pulsar, asi que sin esto no se
+ * sabe cual se va a borrar. Para un CAMBIO se dice cuanto duro la bombona que
+ * cerro (es el dato de esa fila); para una COMPRA, cuantas y por cuanto. */
+static void msg_borrar(uint32_t epoch, bool es_compra, char *out, size_t n)
+{
+    char fecha[24] = "";
+    fecha_txt(epoch, fecha, sizeof fecha, true);
+
+    if (es_compra) {
+        const bombona_compra_t *c = NULL;
+        for (int i = 0; i < s_compras.n; i++) {
+            if (s_compras.v[i].epoch == epoch) { c = &s_compras.v[i]; break; }
+        }
+        char imp[32] = "";
+        if (c) precio_txt(c->precio, c->moneda, imp, sizeof imp);
+        if (c && imp[0] && strcmp(imp, "--") != 0) {
+            snprintf(out, n,
+                     "Compra del %s\n%u bombona%s  -  %s\n\n"
+                     "Se quita la compra del historico y de la NVS.\n"
+                     "No se puede deshacer.\n\n"
+                     "OJO: si esta en el CSV de un viaje, SEGUIRA contando en Gastos.",
+                     fecha, (unsigned)c->cuantas, c->cuantas == 1 ? "" : "s", imp);
+        } else {
+            snprintf(out, n,
+                     "Compra del %s\n\n"
+                     "Se quita la compra del historico y de la NVS.\n"
+                     "No se puede deshacer.\n\n"
+                     "OJO: si esta en el CSV de un viaje, SEGUIRA contando en Gastos.",
+                     fecha);
+        }
+        return;
+    }
+
+    /* Cambio: se busca en el anillo para poder decir cuanto duro la anterior. */
+    int idx = -1;
+    for (int i = 0; i < s_cambios.n; i++) {
+        if (s_cambios.cambios[i] == epoch) { idx = i; break; }
+    }
+    char dur[48] = "Sin duracion apuntada.";
+    if (idx == 0) {
+        snprintf(dur, sizeof dur, "Es el primer cambio: sin duracion.");
+    } else if (idx > 0) {
+        if (s_cambios.cambios[idx] <= s_cambios.cambios[idx - 1]) {
+            snprintf(dur, sizeof dur, "Sin duracion apuntada.");
+        } else {
+            const int d = (int)((s_cambios.cambios[idx] - s_cambios.cambios[idx - 1]) / 86400);
+            if (d == 0) snprintf(dur, sizeof dur, "La anterior duro menos de un dia.");
+            else snprintf(dur, sizeof dur, "La anterior duro %d dia%s.", d, d == 1 ? "" : "s");
+        }
+    }
+    snprintf(out, n,
+             "Cambio del %s\n%s\n\n"
+             "Se quita el cambio y se recalcula la duracion.\n"
+             "No se puede deshacer.",
+             fecha, dur[0] ? dur : "");
+}
+
+static char s_msg_borrar[512];
+
 static void fila_click_cb(lv_event_t *e)
 {
     if (s_borrar_modal) return;
     const uintptr_t ud = (uintptr_t)lv_event_get_user_data(e);
     s_borrar_epoch     = (uint32_t)(ud >> 1);
     s_borrar_es_compra = (ud & 1u) != 0;
-    char fecha[24];
-    fecha_txt(s_borrar_epoch, fecha, sizeof fecha, true);
+    msg_borrar(s_borrar_epoch, s_borrar_es_compra, s_msg_borrar, sizeof s_msg_borrar);
 
     ui_modal_cfg_t cfg = UI_MODAL_CFG_INIT;
     cfg.title      = s_borrar_es_compra ? "Borrar compra" : "Borrar cambio";
-    cfg.msg        = s_borrar_es_compra
-                       ? "Se quita la compra del historico.\nNo se puede deshacer.\n\nOJO: si esta en el CSV de un viaje, SEGUIRA contando en Gastos."
-                       : "Se quita el cambio y se recalcula la duracion.\nNo se puede deshacer.";
+    cfg.msg        = s_msg_borrar;
+    /* Mas alto que el de siempre (280): con los datos del apunte caben las seis
+     * lineas sin tener que desplazar el dialogo. */
+    cfg.h          = 360;
     cfg.cancel_txt = "Cancelar";
     cfg.ok_txt     = "Borrar";
     cfg.color      = UI_COLOR_RED;
