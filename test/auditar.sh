@@ -1565,6 +1565,31 @@ grep -q 's_aviso\[0\]' main/ui/settings/apunte_form.c \
     && ok "la pantalla de la P4 avisa cuando la tarjeta no lo ha cogido" \
     || mal "la pantalla de la P4 no avisa del apunte guardado solo en la placa"
 
+echo "=== 28. Gastos y el CSV no pierden un apunte que solo esta en la NVS ==="
+# 11-dic-2026: con la tarjeta caida el apunte a mano se guarda en la NVS pero no
+# en el CSV. Gastos suma los CSV, asi que el importe desaparecia del total. Se
+# suman los de la NVS que no esten ya en ningun CSV (por epoch).
+GT=main/portal/config_server_gastos.c
+grep -q 'gastos_epoch_visto' "$GT" \
+    && ok "Gastos apunta los epochs de los CSV que suma" \
+    || mal "Gastos no apunta los epochs: podria contar dos veces lo de la NVS"
+grep -q 'repostajes_copia(&rep)' "$GT" \
+    && grep -q 'gastos_add_repostaje' "$GT" \
+    && ok "Gastos suma los repostajes que solo estan en la NVS" \
+    || mal "Gastos no suma los repostajes que solo estan en la NVS"
+grep -q 'bombonas_compras_copia(&compras)' "$GT" \
+    && grep -q 'gastos_add_bombona' "$GT" \
+    && ok "Gastos suma las compras que solo estan en la NVS" \
+    || mal "Gastos no suma las compras que solo estan en la NVS"
+grep -q 'bombonas_compras_copia(&nvs)' main/portal/data_bombonas.c \
+    && ok "/data/bombonas.csv incluye las compras de la NVS" \
+    || mal "/data/bombonas.csv se deja las compras que solo estan en la NVS"
+# Y que las dos copias sean de RAM (no pueden leer la SD con el cerrojo tomado).
+grep -q 'void repostajes_copia' main/data/repostajes.c \
+    && grep -q 'void bombonas_compras_copia' main/data/bombonas.c \
+    && ok "las copias de la NVS son de RAM (no leen la tarjeta)" \
+    || mal "faltan las copias de RAM (con el cerrojo de la SD tomado no se puede leer)"
+
 echo "=== 27. No se baja de version por el aire (la radio va emparejada) ==="
 # 11-dic-2026, arbitraje del proyecto en conjunto: el gesto "vuelvo al .bin de
 # antes" deja la P4 MUDA, porque la radio lleva 3.1.0 y una radio 3.x no habla

@@ -49,6 +49,11 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
  * igual en la placa y hay que poder decir si de verdad entro (11-dic-2026). */
 bool repostajes_tiene(uint32_t epoch);
 
+/* Copia la lista que hay en RAM, SIN tocar la tarjeta ni la NVS (nada de
+ * importar). Para quien ya esta leyendo la SD y solo quiere lo que la placa
+ * tiene guardado (Gastos, /data/bombonas.csv). */
+void repostajes_copia(repostajes_t *out);
+
 /* Devuelve el historico (NVS, importando de la SD la primera vez). */
 void repostajes_cargar(repostajes_t *out);
 

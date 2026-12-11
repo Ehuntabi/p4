@@ -97,6 +97,9 @@ typedef struct {
 /* Apunta una COMPRA en la NVS. La llama el portal cuando el apunte "bombona"
  * ya esta guardado (tarjeta + totales). 'epoch' es la hora LOCAL del apunte,
  * la misma que la del CSV. Silenciosa si la fecha no es creible. */
+/* Copia las compras de la NVS que hay en RAM, SIN leer la tarjeta. */
+void bombonas_compras_copia(bombonas_compras_t *out);
+
 /* ¿Esta esa compra en la NVS? Solo la copia en RAM (ver repostajes_tiene). */
 bool bombonas_compra_tiene(uint32_t epoch);
 

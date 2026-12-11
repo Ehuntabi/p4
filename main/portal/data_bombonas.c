@@ -111,6 +111,25 @@ esp_err_t handle_data_bombonas_csv(httpd_req_t *req)
     }
     if (nc > 1) qsort(compras, (size_t)nc, sizeof compras[0], cmp_compra);
 
+    /* Y las compras que SOLO estan en la NVS (11-dic-2026): con la tarjeta caida
+     * el apunte a mano se guarda en la placa pero su fila no llega al CSV, y
+     * este fichero salia sin ella. La NVS es la fuente de verdad: se añaden las
+     * que no esten ya (por epoch), sin duplicar. */
+    {
+        bombonas_compras_t nvs;
+        bombonas_compras_copia(&nvs);
+        for (int i = 0; i < nvs.n && nc < COMPRAS_MAX; i++) {
+            const bombona_compra_t *c = &nvs.v[i];
+            bool ya = false;
+            for (int k = 0; k < nc && !ya; k++) if (compras[k].epoch == c->epoch) ya = true;
+            if (!ya) {
+                compras[nc++] = *c;
+                ESP_LOGI(TAG, "compra solo en la NVS: epoch %lu", (unsigned long)c->epoch);
+            }
+        }
+        if (nc > 1) qsort(compras, (size_t)nc, sizeof compras[0], cmp_compra);
+    }
+
     /* La mezcla por fecha y el formato viven en un modulo puro (probado en
      * host). Aqui solo queda lo que necesita la placa: la NVS, la tarjeta y el
      * httpd. Con 12 cambios y 64 compras no llega ni al tope, pero si llegara

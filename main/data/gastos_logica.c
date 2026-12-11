@@ -117,6 +117,47 @@ static void apunta_moneda(gastos_t *g, const char *m)
     }
 }
 
+bool gastos_epoch_visto(uint32_t *vistos, int *n, int max, uint32_t epoch)
+{
+    if (!vistos || !n || max <= 0) return false;
+    for (int i = 0; i < *n; i++) {
+        if (vistos[i] == epoch) return false;      /* ya estaba */
+    }
+    if (*n >= max) return false;                   /* llena: no se apunta */
+    vistos[(*n)++] = epoch;
+    return true;
+}
+
+bool gastos_epoch_esta(const uint32_t *vistos, int n, uint32_t epoch)
+{
+    if (!vistos) return false;
+    for (int i = 0; i < n; i++) {
+        if (vistos[i] == epoch) return true;
+    }
+    return false;
+}
+
+void gastos_add_repostaje(gastos_t *g, const char *mes, double importe,
+                          double litros, const char *moneda)
+{
+    if (!g || !mes || !mes[0]) return;
+    gasto_mes_t *m = gastos_mes(g, mes);
+    if (!m) return;
+    if (importe > 0.0) { m->gasoil_e += importe; m->n_gasoil++; }
+    if (litros  > 0.0) m->gasoil_l += litros;
+    apunta_moneda(g, moneda && moneda[0] ? moneda : "EUR");
+}
+
+void gastos_add_bombona(gastos_t *g, const char *mes, double precio,
+                        const char *moneda)
+{
+    if (!g || !mes || !mes[0]) return;
+    gasto_mes_t *m = gastos_mes(g, mes);
+    if (!m) return;
+    if (precio > 0.0) { m->gas_e += precio; m->n_gas++; }
+    apunta_moneda(g, moneda && moneda[0] ? moneda : "EUR");
+}
+
 bool gastos_sumar_tipo(gastos_t *g, const char *tipo, FILE *f)
 {
     if (!g || !tipo || !f) return false;

@@ -31,6 +31,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #define GASTOS_MAX_MESES 240   /* 20 anios; si sale uno mas, se descarta */
@@ -74,3 +75,33 @@ gasto_mes_t *gastos_mes(gastos_t *g, const char *mes);
 
 /* Ordena los meses por nombre (para el JSON). */
 void gastos_ordenar(gastos_t *g);
+
+/* ── Lo que se apunto a mano y NO llego al CSV (11-dic-2026) ────────────────
+ *
+ * Cuando la tarjeta falla, el apunte a mano se guarda en la NVS (que es la
+ * fuente de verdad) pero no se puede escribir su fila en el CSV del vehiculo.
+ * Gastos suma los CSV, asi que ese importe desaparecia del total hasta que
+ * alguien reconstruyera el CSV.
+ *
+ * Estas dos mitades resuelven eso sin tocar la tarjeta: primero se apuntan los
+ * epochs que SI estan en los CSV (gastos_epoch_visto), y despues se suman los
+ * de la NVS que no se hayan visto (gastos_add_*). Funciones puras: se prueban
+ * en host. */
+
+#define GASTOS_MAX_EPOCHS 512
+
+/* Guarda el epoch de una fila leida, para no contarla dos veces. false si ya
+ * estaba (o si la lista esta llena: entonces se dice que no para que el que
+ * llama lo cuente como "no visto" y no pierda el importe). */
+bool gastos_epoch_visto(uint32_t *vistos, int *n, int max, uint32_t epoch);
+
+/* ¿Esta ese epoch entre los vistos? */
+bool gastos_epoch_esta(const uint32_t *vistos, int n, uint32_t epoch);
+
+/* Suma al mes [mes] ("AAAA-MM") un repostaje o una compra de bombona que solo
+ * estaba en la NVS. Mismo criterio que las filas del CSV: importe y litros
+ * cuentan para gasoil, el precio de la bombona para gas. La moneda, igual. */
+void gastos_add_repostaje(gastos_t *g, const char *mes, double importe,
+                          double litros, const char *moneda);
+void gastos_add_bombona(gastos_t *g, const char *mes, double precio,
+                        const char *moneda);

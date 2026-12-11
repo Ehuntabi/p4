@@ -564,6 +564,21 @@ static void guardar_compras_locked(void)
     nvs_close(h);
 }
 
+void bombonas_compras_copia(bombonas_compras_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!s_mtx) bombonas_init();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    /* s_compras es el blob tal cual se guarda en la NVS (n es uint8_t); el tipo
+     * publico lleva ademas total y sd_ok. Se copia campo a campo. */
+    out->n = s_compras.n;
+    out->total = s_compras.n;
+    out->sd_ok = s_compras_importadas;
+    memcpy(out->v, s_compras.v, sizeof out->v);
+    xSemaphoreGive(s_mtx);
+}
+
 bool bombonas_compra_tiene(uint32_t epoch)
 {
     if (!s_mtx) bombonas_init();

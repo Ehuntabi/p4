@@ -26,8 +26,19 @@
 #include "config_server_gastos.h"
 #include "config_server_internal.h"    /* REQUIRE_AUTH, VEHICULO_DIR */
 #include "data/gastos_logica.h"
+#include "data/bombona_csv.h"          /* apunte_csv_hora: fecha del CSV -> epoch */
+#include "data/bombonas.h"             /* las compras que solo estan en la NVS */
+#include "data/repostajes.h"           /* los repostajes que solo estan en la NVS */
 
 static const char *TAG = "gastos";
+
+/* Epochs de las filas que YA se han sumado de los CSV (repostajes y compras).
+ * Sirve para no contar dos veces lo que ademas esta en la NVS. Es de fichero
+ * porque lo llena sumar_carpeta() al vuelo y se consulta al final; el handler
+ * corre en la unica tarea del httpd ligero, asi que no hay dos a la vez (se
+ * reinicia al empezar cada peticion). */
+static uint32_t s_vistos[GASTOS_MAX_EPOCHS];
+static int      s_nvistos;
 
 #define VIAJES_DIR "/sdcard/viajes"
 
@@ -59,6 +70,27 @@ static void sumar_carpeta(gastos_t *g, const char *carpeta, const char *mes_km)
         FILE *f = fopen(ruta, "r");
         if (!f) continue;
         gastos_sumar_tipo(g, TIPOS[i], f);
+        /* Y de paso, los epochs de repostajes y compras: al final se suman los
+         * de la NVS que no esten aqui (los apuntados con la tarjeta caida). */
+        if (!strcmp(TIPOS[i], "repostaje") || !strcmp(TIPOS[i], "bombona")) {
+            rewind(f);
+            char linea[512];
+            bool primera = true;
+            while (fgets(linea, sizeof linea, f)) {
+                if (primera) { primera = false; continue; }   /* la cabecera */
+                char fecha[24];
+                size_t k = 0;
+                while (linea[k] && linea[k] != ',' && linea[k] != '\n' &&
+                       linea[k] != '\r' && k + 1 < sizeof fecha) {
+                    fecha[k] = linea[k];
+                    k++;
+                }
+                fecha[k] = 0;
+                uint32_t ep = 0;
+                if (apunte_csv_hora(fecha, &ep))
+                    gastos_epoch_visto(s_vistos, &s_nvistos, GASTOS_MAX_EPOCHS, ep);
+            }
+        }
         fclose(f);
     }
     if (mes_km && mes_km[0]) {
@@ -81,6 +113,7 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
         return ESP_FAIL;
     }
     gastos_init(g);
+    s_nvistos = 0;   /* los CSV que se van a sumar en esta peticion */
 
     if (!camera_sd_bus_lock(5000)) {
         free(g);
@@ -115,6 +148,45 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
     sumar_carpeta(g, VEHICULO_DIR, NULL);
 
     camera_sd_bus_unlock();
+
+    /* ── LO QUE SOLO ESTA EN LA NVS (11-dic-2026) ─────────────────────────────
+     *
+     * Con la tarjeta caida, un apunte a mano se guarda en la NVS pero su fila no
+     * llega al CSV, que es lo que suma esta funcion: el importe desaparecia del
+     * total. La NVS es la fuente de verdad, asi que se suman aqui los que no
+     * estaban en ningun CSV. No se escribe nada en la tarjeta ni se duplica:
+     * solo se cuenta lo que faltaba. */
+    {
+        char mes[8];
+        repostajes_t rep;
+        repostajes_copia(&rep);
+        for (int i = 0; i < rep.n; i++) {
+            const repostaje_t *r = &rep.v[i];
+            if (gastos_epoch_esta(s_vistos, s_nvistos, r->epoch)) continue;
+            struct tm tm_l;
+            const time_t t = (time_t)r->epoch;
+            if (!localtime_r(&t, &tm_l)) continue;
+            if (strftime(mes, sizeof mes, "%Y-%m", &tm_l) == 0) continue;
+            gastos_add_repostaje(g, mes, (double)r->importe, (double)r->litros,
+                                 r->moneda);
+            ESP_LOGI(TAG, "repostaje solo en la NVS: %s  %.2f %s", mes,
+                     (double)r->importe, r->moneda);
+        }
+
+        bombonas_compras_t compras;
+        bombonas_compras_copia(&compras);
+        for (int i = 0; i < compras.n; i++) {
+            const bombona_compra_t *c = &compras.v[i];
+            if (gastos_epoch_esta(s_vistos, s_nvistos, c->epoch)) continue;
+            struct tm tm_l;
+            const time_t t = (time_t)c->epoch;
+            if (!localtime_r(&t, &tm_l)) continue;
+            if (strftime(mes, sizeof mes, "%Y-%m", &tm_l) == 0) continue;
+            gastos_add_bombona(g, mes, (double)c->precio, c->moneda);
+            ESP_LOGI(TAG, "compra de bombona solo en la NVS: %s  %.2f %s", mes,
+                     (double)c->precio, c->moneda);
+        }
+    }
 
     gastos_ordenar(g);
 

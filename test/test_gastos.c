@@ -143,6 +143,35 @@ int main(void)
     if (f) { gastos_sumar_tipo(&g, "peaje", f); fclose(f); }
     ok(g.varias, "euro + franco suizo -> varias monedas");
 
+    /* ── Lo que solo esta en la NVS (11-dic-2026) ─────────────────────────
+     * Con la tarjeta caida el apunte se guarda en la placa pero no en el CSV.
+     * El endpoint suma los CSV y, al final, los de la NVS que no esten: esto
+     * fija la mitad pura. */
+    {
+        gastos_t g2;
+        gastos_init(&g2);
+        uint32_t vistos[8];
+        int nv = 0;
+        ok(gastos_epoch_visto(vistos, &nv, 8, 1000u), "epoch nuevo: se apunta");
+        ok(!gastos_epoch_visto(vistos, &nv, 8, 1000u), "epoch repetido: no se apunta dos veces");
+        ok(gastos_epoch_esta(vistos, nv, 1000u), "el epoch apuntado se encuentra");
+        ok(!gastos_epoch_esta(vistos, nv, 2000u), "el que no esta, no se encuentra");
+        /* Llena: no se apunta mas (y el que llama lo cuenta como no visto). */
+        for (int i = 1; i < 8; i++) gastos_epoch_visto(vistos, &nv, 8, 1000u + (uint32_t)i * 10u);
+        ok(!gastos_epoch_visto(vistos, &nv, 8, 9999u), "lista llena: no apunta y lo dice");
+
+        gastos_add_repostaje(&g2, "2026-12", 45.60, 30.0, "EUR");
+        gastos_add_bombona(&g2, "2026-12", 19.90, "EUR");
+        gastos_ordenar(&g2);
+        ok(g2.n == 1 && !strcmp(g2.meses[0].mes, "2026-12"), "los dos caen en su mes");
+        ok(g2.meses[0].gasoil_e > 45.59 && g2.meses[0].gasoil_e < 45.61, "repostaje sumado");
+        ok(g2.meses[0].gasoil_l > 29.9 && g2.meses[0].gasoil_l < 30.1, "litros sumados");
+        ok(g2.meses[0].n_gasoil == 1, "cuenta el repostaje");
+        ok(g2.meses[0].gas_e > 19.89 && g2.meses[0].gas_e < 19.91, "bombona sumada");
+        ok(g2.meses[0].n_gas == 1, "cuenta la bombona");
+        ok(!strcmp(g2.moneda, "EUR") && !g2.varias, "moneda EUR sin aviso de varias");
+    }
+
     /* una cabecera que no es de un tipo conocido no suma nada */
     f = csv("raro.csv", "foo,bar\n1,2\n");
     ok(f && !gastos_sumar_tipo(&g, "peaje", f), "cabecera rara: no suma");

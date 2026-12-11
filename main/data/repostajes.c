@@ -358,6 +358,16 @@ bool repostajes_borrar(uint32_t epoch)
     return quitado;
 }
 
+void repostajes_copia(repostajes_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!s_mtx) repostajes_init();
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    *out = s;
+    xSemaphoreGive(s_mtx);
+}
+
 bool repostajes_tiene(uint32_t epoch)
 {
     if (!s_mtx) repostajes_init();
