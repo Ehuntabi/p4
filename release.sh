@@ -147,11 +147,19 @@ if [ ! -f "$VERIFICAR" ]; then
   echo "       (ajusta la variable VERIFICAR si tu arbol de joint esta en otro sitio)"
   exit 1
 fi
+# OJO con la regla 8 de auditar.sh ("el build no puede ser mas viejo que el
+# ultimo commit"): aqui el build/ que hay es el del release ANTERIOR, porque el
+# build desde cero de este release viene despues (paso 3, ya con el tag creado).
+# Esa regla se salta SOLO en esta pasada, y debajo --justo despues de compilar--
+# se vuelve a correr la auditoria ENTERA antes de subir nada (11-dic-2026: sin
+# esto, cualquier release con commits nuevos abortaba siempre en este punto).
+export AUDITAR_SIN_BUILD_VIEJO=1
 if ! bash "$VERIFICAR" --rapido; then
   echo "ERROR: la bateria rapida ha fallado (ver arriba). Sin tests en verde no"
   echo "       hay tag ni Release: arregla lo que falle y vuelve a lanzar release.sh."
   exit 1
 fi
+unset AUDITAR_SIN_BUILD_VIEJO
 
 # ── 2) crear el tag (aborta si ya existe) ────────────────────────────────────
 if git rev-parse "$TAG" >/dev/null 2>&1; then
@@ -257,6 +265,19 @@ if ! grep -qxF -- "#define JB_VERSION_TAG  \"$TAG\"" build/version_build.h 2>/de
   exit 1
 fi
 echo "[ok] el sello es el del tag ($TAG)"
+
+# ── 5c) la auditoria ENTERA, ahora contra el build recien hecho (11-dic-2026) ─
+# En el paso 1b se salto la regla del build viejo a proposito; aqui ya hay build
+# desde cero de este tag, asi que se corre la auditoria completa: es la unica
+# pasada que mira el binario que se va a publicar. Si falla, el tag se borra y
+# no se sube nada.
+if ! bash test/auditar.sh; then
+  echo "ERROR: la auditoria ha fallado contra el build recien compilado: NO publico nada." >&2
+  echo "       El tag $TAG se borra para que se pueda reintentar:  (git tag -d $TAG)" >&2
+  git tag -d "$TAG" >/dev/null
+  exit 1
+fi
+echo "[ok] auditoria contra el build de $TAG"
 
 # ── 6) PUBLICAR: subir código, tag y Release ────────────────────────────────
 #

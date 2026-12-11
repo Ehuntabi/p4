@@ -386,7 +386,14 @@ if [ -f "$H" ]; then
     [ -f "$CENTINELA" ] || CENTINELA="$H"
     ultimo=$(git log -1 --format=%ct -- sdkconfig main components 2>/dev/null || echo 0)
     mtime=$(stat -c %Y "$CENTINELA" 2>/dev/null || echo 0)
-    if [ "$ultimo" -gt 0 ] && [ "$mtime" -lt "$ultimo" ]; then
+    # release.sh corre esta bateria ANTES de crear el tag y de su build desde
+    # cero (si no, el tag quedaria huerfano al abortar), asi que ahi el build/
+    # del release anterior siempre es viejo. En ese caso se salta SOLO esta
+    # regla, y release.sh vuelve a auditar ENTERA justo despues de compilar
+    # (11-dic-2026: sin esto, todo release con commits nuevos abortaba aqui).
+    if [ "${AUDITAR_SIN_BUILD_VIEJO:-0}" = 1 ]; then
+        echo "  (aviso) build viejo a proposito: release.sh audita despues de compilar"
+    elif [ "$ultimo" -gt 0 ] && [ "$mtime" -lt "$ultimo" ]; then
         mal "el build es MAS VIEJO que el ultimo commit de codigo: recompila (scripts/build_p4.sh o release.sh) antes de auditar"
     else
         ok "el build es posterior al ultimo commit de codigo"
