@@ -100,30 +100,13 @@ static void cambio_cb(lv_event_t *e)
         "Apuntar", do_cambio);
 }
 
-static void do_deshacer(void)
-{
-    /* Si la NVS no acepta el borrado, bombonas_deshacer() devuelve false y el
-     * cambio sigue apuntado: la pantalla lo dice en vez de refrescar como si se
-     * hubiera deshecho (A2-05, auditoria del 07-dic-2026). */
-    if (bombonas_deshacer()) {
-        bombona_label_refresh();
-    } else {
-        ui_show_info_dialog(LV_SYMBOL_WARNING "  No he podido deshacerlo",
-            "O no hay ningún cambio que deshacer, o la memoria\n"
-            "interna no ha aceptado el borrado. El ultimo cambio\n"
-            "sigue apuntado como estaba.");
-    }
-}
-
-static void deshacer_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_show_confirm_dialog(LV_SYMBOL_WARNING "  Deshacer",
-        "Borrar el ultimo cambio apuntado?\n\n"
-        "Para cuando se pulsa sin querer: si no,\n"
-        "un toque estropea la estadistica para siempre.",
-        "Borrar", do_deshacer);
-}
+/* EL BOTON "DESHACER" YA NO ESTA (10-dic-2026). Lo pidio el duenno: ahora los
+ * cambios y las compras se gestionan como los repostajes, pulsando la fila en el
+ * historico y confirmando el borrado (ver bombona_historial.c). Tener dos formas
+ * de borrar (la ultima, a ciegas, y la precisa por fila) solo confundia.
+ * bombonas_deshacer() sigue en data/bombonas.c porque es la primitiva de "quita
+ * el ultimo cambio" y la usa la exportacion/importacion con lapidas; lo que
+ * desaparece es su boton. */
 
 /* Historial: cambios y compras. La pantalla se construye en su propio fichero
  * (bombona_historial.c); aqui solo se pide. */
@@ -165,7 +148,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_set_style_pad_column(btns, 8, 0);
 
     lv_obj_t *b1 = lv_btn_create(btns);
-    lv_obj_set_size(b1, 210, 44);
+    lv_obj_set_size(b1, 175, 44);
     lv_obj_set_style_bg_color(b1, UI_COLOR_ORANGE, 0);
     lv_obj_set_style_radius(b1, 8, 0);
     lv_obj_t *l1 = lv_label_create(b1);
@@ -177,7 +160,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     /* Historial: cambios de bombona (los que apunta esta pantalla) y compras
      * (las que apunta el cuaderno de la cabina y llegan a la SD). */
     lv_obj_t *b3 = lv_btn_create(btns);
-    lv_obj_set_size(b3, 95, 44);
+    lv_obj_set_size(b3, 130, 44);
     lv_obj_set_style_bg_color(b3, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(b3, 8, 0);
     lv_obj_t *l3 = lv_label_create(b3);
@@ -186,22 +169,8 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_center(l3);
     lv_obj_add_event_cb(b3, historial_cb, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_t *b2 = lv_btn_create(btns);
-    lv_obj_set_size(b2, 85, 44);
-    lv_obj_set_style_bg_color(b2, UI_COLOR_CARD_BORDER, 0);
-    lv_obj_set_style_radius(b2, 8, 0);
-    lv_obj_t *l2 = lv_label_create(b2);
-    lv_label_set_text(l2, "Deshacer");
-    lv_obj_set_style_text_font(l2, &lv_font_montserrat_20_es, 0);
-    lv_obj_center(l2);
-    /* El titulo, SOLO: los botones van debajo (peticion del usuario,
-     * 25-sep-2026). En la cabecera compartida se apretaban contra el titulo y el
-     * titulo dejaba de estar centrado en la tarjeta. La tarjeta es una columna
-     * con el contenido repartido (SPACE_EVENLY) y el cruce centrado, asi que los
-     * botones quedan centrados justo debajo del titulo, y el texto del estado
-     * debajo de los botones. */
-    ui_card_wrap_title(card, title, UI_COLOR_ORANGE);
-    lv_obj_add_event_cb(b2, deshacer_cb, LV_EVENT_CLICKED, NULL);
+    /* El boton "Deshacer" se quito el 10-dic-2026: se borra por fila desde el
+     * historico (ver el comentario de arriba). */
 
     s_lbl = lv_label_create(card);
     lv_obj_set_style_text_font(s_lbl, &lv_font_montserrat_20_es, 0);
