@@ -1,0 +1,32 @@
+diff -u -r a/port/os/idf/src/eh_host_port_dma.c b/port/os/idf/src/eh_host_port_dma.c
+--- a/port/os/idf/src/eh_host_port_dma.c	2026-12-12 09:40:01.389119022 +0100
++++ b/port/os/idf/src/eh_host_port_dma.c	2026-12-12 09:40:01.389119022 +0100
+@@ -11,6 +11,28 @@
+ 
+ void *eh_host_port_dma_alloc(size_t n)
+ {
++    /* BUFFERS DE PAQUETE EN PSRAM (parche joint, 12-dic-2026).
++     *
++     * En la P4 la RAM interna DMA-capaz es la que comparten la SD, la camara y
++     * esta radio. Estos buffers (MAX_SDIO_BUFFER_SIZE = 15.872 B) se piden uno
++     * por paquete: con dos en vuelo a la vez (una rafaga, o un reintento
++     * atascado) no queda ni para el temporal de 4 KB del driver de la SD y las
++     * lecturas fallan con "allocate_dma_buf: not enough mem, err=0x101"
++     * (arbitraje de la SD del 12-dic-2026).
++     *
++     * La P4 SI hace DMA desde PSRAM; el SDMMC solo exige que la direccion y el
++     * tamano esten alineados a linea de cache, y eso es lo que se hace aqui.
++     * Si no hay PSRAM o no cabe, se cae a la RAM interna de siempre: el
++     * comportamiento de antes. Mismo criterio que ya usa
++     * eh_host_port_dma_alloc_aligned() para el staging de RX y el agregado de
++     * TX. */
++    if (n >= 4096) {
++        const size_t alin = HOSTED_MEM_ALIGNMENT;
++        const size_t n_alin = (n + alin - 1u) & ~(alin - 1u);
++        void *p = heap_caps_aligned_alloc(alin, n_alin,
++                MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
++        if (p) return p;
++    }
+     return heap_caps_malloc(n, MALLOC_CAP_DMA);
+ }
+ 

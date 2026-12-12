@@ -1,8 +1,8 @@
 # Parches a terceros (ESP-IDF y componentes gestionados)
 
 Aquí van los arreglos **de terceros** que hacen falta para publicar, con el
-motivo y las pruebas. Hay dos familias, cada una con su aplicador idempotente,
-y las dos se llaman desde `release.sh`, `scripts/verificar_todo.sh`,
+motivo y las pruebas. Hay tres familias, cada una con su aplicador idempotente,
+y las tres se llaman desde `release.sh`, `scripts/verificar_todo.sh`,
 `build_p4.sh` y el CI:
 
 - `patches/*.patch` — al **ESP-IDF instalado**
@@ -10,6 +10,31 @@ y las dos se llaman desde `release.sh`, `scripts/verificar_todo.sh`,
 - `patches/esp_video/*.patch` — al componente **esp_video** que el gestor baja
   a `managed_components/` (`scripts/aplicar_parche_esp_video.sh`). No se puede
   commitear ahí: `managed_components/` está en `.gitignore`.
+- `patches/esp_hosted/*.patch` — al componente **esp_hosted**
+  (`scripts/aplicar_parche_esp_hosted.sh`), por el mismo motivo.
+
+## `esp_hosted/0001-buffers-de-paquete-en-psram.patch`
+
+**Qué hace:** `eh_host_port_dma_alloc()` pasa a pedir los buffers grandes
+(≥4 KB, o sea el de cada paquete del SDIO: 15.872 B) en PSRAM con dirección y
+tamaño alineados a línea de caché, y solo si no hay cae a la RAM interna de
+antes. La variante alineada ya lo hacía con `CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM`
+desde la v5.79 (staging de RX y agregado de TX).
+
+**Por qué:** en la P4 la RAM interna DMA-capaz es la que comparten la SD, la
+cámara y la radio. Con dos buffers de paquete en vuelo (una ráfaga RX/TX o un
+reintento atascado) no queda ni para el temporal de 4 KB del driver de la SD y
+las lecturas fallan con `allocate_dma_buf: not enough mem, err=0x101`. Se
+reprodujo en banco con la v5.80 navegando por Ajustes, con la cabina conectada.
+
+**Cómo se comprueba:** arranque + 10 min con la cabina conectada y la página
+«Tarjeta SD» abierta; no deben salir `mempool OOM` ni `0x101`, y el `DMA min`
+del resumen de 10 min (o de `/api/perf`) no debe tocar cero. Si la PSRAM no
+estuviera disponible, el parche no cambia nada (cae a interna).
+
+**Si se sube esp_hosted de versión:** el parche puede no aplicar; el script
+falla y el CI se pone en rojo (no se publica a ciegas). Revisar el fichero y
+regenerar el parche.
 
 ## `idf-5.5.5-spi-null-memcpy.patch`
 

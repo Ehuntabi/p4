@@ -35,14 +35,18 @@ jobs:
       # script baja las dependencias con `idf.py reconfigure` si el componente
       # aun no esta, aplica el parche (idempotente) y falla si no aplica: un CI
       # en rojo es preferible a un firmware publicado sin camara.
-      - name: esp-idf build (con los parches de patches/ y de esp_video aplicados)
+      # 2d (12-dic-2026): el parche de esp_hosted (buffers de paquete del SDIO
+      # en PSRAM). Sin el, la radio se come la RAM interna DMA y la SD falla
+      # con 0x101; igual de idempotente y con el mismo criterio: si no aplica,
+      # CI en rojo.
+      - name: esp-idf build (con los parches de patches/, esp_video y esp_hosted)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         with:
           esp_idf_version: v5.5.6
           target: esp32p4
           path: '.'
           command: |
-            bash scripts/aplicar_parche_idf.sh && bash scripts/aplicar_parche_esp_video.sh && idf.py build
+            bash scripts/aplicar_parche_idf.sh && bash scripts/aplicar_parche_esp_video.sh && bash scripts/aplicar_parche_esp_hosted.sh && idf.py build
 
       # Tests que no necesitan hardware y verificador de reglas (auditoria 21-sep-2026).
       # El verificador va DESPUES del build a proposito: comprueba las opciones

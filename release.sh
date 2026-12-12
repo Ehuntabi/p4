@@ -200,6 +200,7 @@ rm -rf build
 # caminos que compilan; si no aplica, ABORTA (mejor no publicar que publicar sin
 # camara). Ver patches/LEEME.md.
 "$PWD/scripts/aplicar_parche_esp_video.sh"
+"$PWD/scripts/aplicar_parche_esp_hosted.sh"
 
 idf.py build
 

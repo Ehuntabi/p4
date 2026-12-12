@@ -1739,6 +1739,33 @@ for CB in ble_indicator_timer_cb sd_indicator_timer_cb gps_indicator_timer_cb; d
         || mal "el indicador ${CB%%_timer_cb} repinta cada segundo sin comparar"
 done
 
+echo "=== 32. Los parches a terceros van en TODOS los caminos de compilacion ==="
+# patches/LEEME.md promete que release.sh, la bateria, build_p4.sh y el CI
+# aplican los tres aplicadores. Si se anade un camino nuevo (o se olvida uno),
+# el firmware publicado y el que compila el CI podrian no ser el mismo. Esta
+# regla nace del parche de esp_hosted del 12-dic-2026 (buffers de paquete en
+# PSRAM): sin el, la radio se come la RAM interna DMA y la SD falla con 0x101.
+for AP in aplicar_parche_idf aplicar_parche_esp_video aplicar_parche_esp_hosted; do
+    grep -q "$AP" release.sh \
+        && ok "release.sh aplica $AP" \
+        || mal "release.sh NO aplica $AP: lo publicado no llevaria el arreglo"
+    grep -q "$AP" .github/workflows/build.yml \
+        && ok "el CI aplica $AP" \
+        || mal "el CI NO aplica $AP: compilaria algo distinto de lo publicado"
+    # Estas dos viven fuera del repo (herramientas de esta maquina): si estan,
+    # se comprueban; en el CI no existen y no se puede pedir.
+    for F in ../scripts/build_p4.sh ../scripts/verificar_todo.sh; do
+        [ -f "$F" ] || continue
+        grep -q "$AP" "$F" \
+            && ok "$(basename "$F") aplica $AP" \
+            || mal "$(basename "$F") NO aplica $AP: el build de ahi no seria el publicado"
+    done
+done
+[ -x scripts/aplicar_parche_esp_hosted.sh ] \
+    && [ -f patches/esp_hosted/0001-buffers-de-paquete-en-psram.patch ] \
+    && ok "el parche de esp_hosted (buffers de paquete en PSRAM) esta y es ejecutable" \
+    || mal "falta el parche de esp_hosted o su aplicador no es ejecutable"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"
