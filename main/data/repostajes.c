@@ -202,8 +202,18 @@ static bool importar_de_la_sd(repostajes_t *tmp)
 
 void repostajes_init(void)
 {
-    /* Un corte entre los dos rename deja el CSV bueno en .bak: se recupera. */
-    fs_publicar_recuperar(CSV_RUTA);
+    /* Un corte entre los dos rename deja el CSV bueno en .bak: se recupera.
+     * CON EL CERROJO DEL BUS (arbitraje de la SD del 12-dic-2026): es un
+     * stat/rename sobre la tarjeta y el datalogger ya puede estar escribiendo.
+     * Se toma aqui, que es lo primero que hace el fichero; el resto de funciones
+     * toman el del bus despues de llamar a init. Si esta ocupado no se recupera
+     * ahora: el dato bueno sigue en la NVS y el .bak se devuelve al arrancar. */
+    if (camera_sd_bus_lock(1000)) {
+        fs_publicar_recuperar(CSV_RUTA);
+        camera_sd_bus_unlock();
+    } else {
+        ESP_LOGW(TAG, "SD ocupada: no he mirado si habia un .bak que devolver");
+    }
     if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
     memset(&s, 0, sizeof(s));
     s_importadas = false;

@@ -425,6 +425,14 @@ static esp_err_t handle_tar_dir_of_subdirs(httpd_req_t *req, const char *root_di
 
     int n = 0;
     bool truncated = false;
+    /* Un fallo al LISTAR la carpeta raiz no puede acabar en un .tar valido al
+     * que le falten subcarpetas enteras (arbitraje de la SD del 12-dic-2026):
+     * antes, si no se conseguia el cerrojo o el readdir devolvia error, se
+     * cortaba el bucle y se mandaba el .tar con lo que hubiera, con su cierre
+     * de bloques y todo. El cliente se bajaba un paquete incompleto que parecia
+     * bueno. Ahora se contesta un 503 ANTES de anunciar nada: aqui todavia no se
+     * ha mandado ni una cabecera HTTP. */
+    bool fallo_lista = false;
     if (!camera_sd_bus_lock(3000)) {
         free(entries); free(dirs); free(prefixes);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SD ocupada");
@@ -445,10 +453,26 @@ static esp_err_t handle_tar_dir_of_subdirs(httpd_req_t *req, const char *root_di
         if (dp) {
             struct dirent *de;
             for (;;) {
-                if (!camera_sd_bus_lock(1000)) break;
+                if (!camera_sd_bus_lock(1000)) {
+                    ESP_LOGW(TAG, "%s: SD ocupada al listar: NO mando el .tar", root_dir);
+                    fallo_lista = true;
+                    break;
+                }
+                errno = 0;
                 de = readdir(dp);
+                int e_rd = errno;
                 camera_sd_bus_unlock();
-                if (!de) break;
+                if (!de) {
+                    /* FIN DE DIRECTORIO no es ERROR, pero NULL con errno si (la
+                     * tarjeta que se esta cayendo). Mismo criterio que
+                     * tar_stream_dir(). */
+                    if (e_rd != 0) {
+                        ESP_LOGW(TAG, "error leyendo %s (%s): NO mando el .tar",
+                                 root_dir, strerror(e_rd));
+                        fallo_lista = true;
+                    }
+                    break;
+                }
                 if (de->d_name[0] == '.') continue;
                 if (n == TAR_MAX_SUBDIRS) { truncated = true; continue; }   /* seguir leyendo por si acaba pronto, solo para el log */
                 snprintf(entries[n].dir, sizeof(entries[n].dir), "%s/%s", root_dir, de->d_name);
@@ -462,6 +486,15 @@ static esp_err_t handle_tar_dir_of_subdirs(httpd_req_t *req, const char *root_di
             closedir(dp);
             if (got_lock) camera_sd_bus_unlock();
         }
+    }
+    if (fallo_lista) {
+        free(entries); free(dirs); free(prefixes);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_sendstr(req,
+            "La tarjeta no responde al leer las carpetas: no se manda un .tar "
+            "incompleto. Prueba otra vez en unos segundos.\n");
+        return ESP_FAIL;
     }
     if (truncated) {
         /* UN .tar A MEDIAS CON PINTA DE BUENO NO SE MANDA (auditoria del

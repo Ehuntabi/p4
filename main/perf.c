@@ -275,6 +275,11 @@ static void perf_cpu_muestra_inicial(void)
 
 void perf_log(void)
 {
+    /* Recoger los volcados nuevos ANTES de escribir la linea (arbitraje de la
+     * SD del 12-dic-2026). Sin esto, s_sd_n solo avanzaba cuando alguien pedia
+     * /api/perf, y el resumen de cada minuto salia con "n=0": una media de cero
+     * volcados que no medía nada y que se leia como "la SD no se toca". */
+    perf_mira_sd();
     int64_t ahora = esp_timer_get_time();
     configRUN_TIME_COUNTER_TYPE i0 = ulTaskGetIdleRunTimeCounterForCore(0);
     configRUN_TIME_COUNTER_TYPE i1 = ulTaskGetIdleRunTimeCounterForCore(1);

@@ -15,6 +15,10 @@
 #include <string.h>
 #include <unistd.h>
 #include "esp_log.h"
+/* FUERA DE LA GUARDA (12-dic-2026): el .real/.sim se devuelve a su sitio con
+ * el simulador APAGADO, y ese camino necesita el cerrojo del bus SD. Estaba
+ * solo dentro del #if y el build de produccion no compilaba. */
+#include "camera.h"
 
 static const char *TAG = "sim_overview";
 
@@ -31,7 +35,6 @@ static const char *TAG = "sim_overview";
 #include <time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include "camera.h"   /* camera_sd_bus_lock: serializar la SD con el GDMA */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -510,8 +513,19 @@ static void restaurar_dir(const char *dir)
 
 void sim_overview_restaurar_reales(void)
 {
+    /* CON EL CERROJO DEL BUS (arbitraje de la SD del 12-dic-2026): esto corre en
+     * CADA arranque desde init_sd_rtc_frigo(), con el datalogger ya volcando
+     * cada minuto. Sin cerrojo, el unlink() del "<csv>" de hoy podia caer en
+     * mitad de una escritura del propio datalogger (y el rename, cruzarse con
+     * ella). Si la tarjeta esta ocupada se deja para el proximo arranque: los
+     * .real/.sim no se van a ningun sitio. */
+    if (!camera_sd_bus_lock(3000)) {
+        ESP_LOGW(TAG, "SD ocupada: no he mirado los .real/.sim de este arranque");
+        return;
+    }
     restaurar_dir("/sdcard/frigo");
     restaurar_dir("/sdcard/bateria");
     restaurar_dir("/sdcard/solar");   /* produccion.csv (desde el 4-nov-2026) */
+    camera_sd_bus_unlock();
 }
 #endif

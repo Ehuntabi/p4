@@ -260,6 +260,15 @@ static esp_err_t mount_sd(void)
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;   /* 40 MHz = mismo divisor que el C6 */
+    /* 8 bloques (4 KB) y no los 16 (8 KB) por defecto (arbitraje de la SD del
+     * 12-dic-2026). Los buffers de FatFs son malloc normales, alineados como
+     * mucho a 4/8 B; el SDMMC del P4 solo hace DMA desde PSRAM con direccion
+     * alineada a linea de cache, asi que el driver copia cada bloque a un buffer
+     * temporal de RAM INTERNA DMA. Ese temporal se pedia de hasta 8 KB y el pool
+     * DMA interno llego a quedarse a 12 B: "sdmmc_cmd: allocate_dma_buf: not
+     * enough mem (0x101)" y la tarjeta dejaba de leer/escribir. Con 4 KB sigue
+     * sobrado de caudal (medido: 1 KB 0,49 MB/s; 4 KB 0,54; 32 KB 0,54). */
+    host.unaligned_multi_block_rw_max_chunk_size = 8;
 
     sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
     slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
@@ -705,6 +714,17 @@ static void sd_actualiza_espacio(void)
         s_sd_total_mb = (uint32_t)((total_sect * 512ULL) / (1024ULL * 1024ULL));
         s_sd_libre_mb = (uint32_t)((libre_sect * 512ULL) / (1024ULL * 1024ULL));
         s_sd_espacio_valido = true;
+        /* El cluster del FAT32 de la tarjeta no salia en ningun log, y es el
+         * dato que decide cuanto desperdicia cada fichero pequeno (miniaturas
+         * de vigilancia de 3-5 KB, CSV de un dia). Una vez por valor: si se
+         * cambia la tarjeta en caliente no la hay, pero al arrancar si. */
+        static WORD s_csize_visto;
+        if (fs->csize != s_csize_visto) {
+            s_csize_visto = fs->csize;
+            ESP_LOGI(TAG, "FATFS: cluster de %u B (%u sectores de %u B)",
+                     (unsigned)(fs->csize * fs->ssize), (unsigned)fs->csize,
+                     (unsigned)fs->ssize);
+        }
     }
     camera_sd_bus_unlock();
 }

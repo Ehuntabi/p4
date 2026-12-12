@@ -13,6 +13,13 @@ fallos=0
 ok()    { printf '  ok    %s\n' "$1"; }
 mal()   { printf '  FALLO %s\n' "$1"; fallos=$((fallos+1)); }
 
+# NO USAR `productor | grep -q patron` EN ESTE FICHERO (12-dic-2026): con
+# `set -o pipefail`, grep -q cierra el tubo en cuanto acierta, el productor
+# muere con SIGPIPE y la tuberia sale 141 aunque la regla haya pasado. La
+# seccion 30 salio en ROJO en la bateria del 12-dic (y en verde un minuto
+# despues) por esto. `hay` cuenta con grep -c, que lee todo el tubo.
+hay() { local n; n=$(grep -c -- "$1" 2>/dev/null || true); [ "${n:-0}" -gt 0 ]; }
+
 # ── EN CI, NO TENER BUILD ES UN FALLO (16-oct-2026) ─────────────────────────
 # Las reglas que miran el BINARIO o el sdkconfig.h se saltaban en silencio si no
 # existia build/ ("se omite"), asi que el dia que el step del build falle, se
@@ -361,7 +368,7 @@ LB=main/log_browser.c
 grep -qE 'lb_linea\(' "$LB" && grep -qE 'lb_abrir\(' "$LB" \
     && ok "los historicos se leen por bloques (lb_abrir/lb_linea)" \
     || mal "log_browser.c no lee por bloques"
-grep -vE '^[[:space:]]*(/\*|\*|//)' "$LB" | grep -qE '\b(fgets|sscanf)[[:space:]]*\(' \
+grep -vE '^[[:space:]]*(/\*|\*|//)' "$LB" | hay '\b(fgets|sscanf)[[:space:]]*\(' \
     && mal "log_browser.c ha vuelto a fgets/sscanf por linea (5x mas lento)" \
     || ok "sin fgets ni sscanf en el camino de lectura"
 for f in components/datalogger/datalogger.c components/battery_history/battery_history.c main/ne185_vlog.c; do
@@ -421,7 +428,7 @@ echo "=== 10. dependencies.lock sin rutas de esta maquina ==="
 # la lleva despues de cada build local (lo reescribe idf.py), y eso es normal:
 # los scripts de build lo revierten antes de commitear.
 if git show HEAD:dependencies.lock >/dev/null 2>&1; then
-    if git show HEAD:dependencies.lock | grep -qE "$HOME|/home/"; then
+    if git show HEAD:dependencies.lock | hay "$HOME|/home/"; then
         mal "el dependencies.lock COMMITEADO lleva una ruta absoluta: el CI de GitHub fallara (usa rutas relativas)"
     else
         ok "el dependencies.lock commiteado solo tiene rutas relativas"
@@ -1495,7 +1502,7 @@ grep -qF "PORTAL_HEAVY_BASE \"/data/bombonas.csv'" main/portal/charts_svg.c \
 # limpiaba la NVS y dejaba la lapida, pero su fila se quedaba en
 # bombonas_cambios.csv de la tarjeta. La compra y el repostaje si la quitaban.
 if awk '/bool bombonas_cambio_borrar\(/{f=1} f&&/cambio_csv_quitar_fila\(/{print;exit}' \
-       main/data/bombonas.c | grep -q .; then
+       main/data/bombonas.c | hay .; then
     ok "borrar un CAMBIO quita tambien su fila del CSV de la tarjeta"
 else
     mal "borrar un CAMBIO no quita su fila de bombonas_cambios.csv: se queda en la tarjeta"
@@ -1517,7 +1524,7 @@ for f in main/data/repostajes.c main/data/bombonas.c main/data/historicos_sd.c; 
     fi
     # Y que no quede un rename a pelo (fuera de comentarios): el fallo no se
     # nota hasta que el fichero bueno ya existe, o sea, el dia que mas importa.
-    if grep -vE '^\s*(/\*|\*)' "$f" | grep -qE 'rename\(' ; then
+    if grep -vE '^\s*(/\*|\*)' "$f" | hay 'rename\(' ; then
         mal "$f sigue llamando a rename() para publicar: usa fs_publicar_tmp()"
     else
         ok "$f no llama a rename() a pelo"
@@ -1653,6 +1660,60 @@ if [ "$N" -eq 2 ]; then
 else
     mal "hay $N httpd_start en config_server.c (se esperan 2: ligero y pesado)"
 fi
+
+echo "=== 30. La SD se toca con el cerrojo del bus (arbitraje del 12-dic-2026) ==="
+# Las dos auditorias de la SD del 12-dic vieron sitios que leian o renombraban en
+# la tarjeta SIN camera_sd_bus_lock(). Eran los peores: no fallan siempre, fallan
+# el dia que el datalogger o la camara estan dentro. Esta seccion no es un
+# analisis completo (eso pediria mirar cada acceso); fija los cuatro arreglos.
+# 1) El respaldo .bak del historico: con cerrojo y UNA vez por arranque (el
+#    camino del dedo no se queda esperando a la tarjeta por un stat que solo
+#    hace falta tras un corte de corriente).
+HI=main/data/historicos_sd.c
+grep -q 'static void recuperar_bak' "$HI" \
+    && grep -q 's_bak_mirado' "$HI" \
+    && ok "el .bak del historico se mira una vez por arranque" \
+    || mal "vuelve a mirarse el .bak en cada apunte (o se ha perdido el pestillo)"
+awk '/static void recuperar_bak/,/^}/' "$HI" | hay 'camera_sd_bus_lock' \
+    && ok "la recuperacion del .bak toma el cerrojo del bus" \
+    || mal "la recuperacion del .bak renombra sin el cerrojo del bus"
+# 2) Los .bak de bombonas y repostajes, en su init.
+for F in main/data/bombonas.c main/data/repostajes.c; do
+    FUN=$(grep -o 'void [a-z_]*_init(void)' "$F" | head -1 | awk '{print $2}' | cut -d'(' -f1)
+    if awk "/^void ${FUN}/,/^}/" "$F" | hay 'camera_sd_bus_lock'; then
+        ok "$F: ${FUN}() recupera el .bak con el cerrojo del bus"
+    else
+        mal "$F: ${FUN}() toca la SD sin el cerrojo del bus"
+    fi
+done
+# 3) Los .real/.sim del simulador, que se deshacen en CADA arranque con el
+#    datalogger ya vivo (el unlink del csv de hoy caia en mitad de un volcado).
+SO=main/sim_overview.c
+awk '/^void sim_overview_restaurar_reales/,/^}/' "$SO" | hay 'camera_sd_bus_lock' \
+    && ok "sim_overview_restaurar_reales() toma el cerrojo del bus" \
+    || mal "los .real/.sim se deshacen sin el cerrojo del bus"
+# 4) El .tar de carpetas con subcarpetas: si falla el LISTADO, 503 y nada de
+#    cierre de tar (antes salia un paquete valido al que le faltaban carpetas).
+DT=main/portal/data_export_tar.c
+awk '/static esp_err_t handle_tar_dir_of_subdirs/,/^}/' "$DT" | hay 'fallo_lista' \
+    && ok "si no se puede listar la raiz, el .tar NO se manda a medias" \
+    || mal "el .tar de subcarpetas se manda a medias si falla el listado"
+# 5) El temporal del driver SD en RAM interna, a 4 KB y no 8 (el pool llego a
+#    12 B libres y la SD fallo con "allocate_dma_buf ... (0x101)").
+DL=components/datalogger/datalogger.c
+grep -q 'unaligned_multi_block_rw_max_chunk_size = 8' "$DL" \
+    && ok "el temporal DMA de la SD es de 4 KB (8 bloques)" \
+    || mal "el temporal DMA de la SD vuelve a 8 KB (16 bloques)"
+# 6) La radio en PSRAM: los ~37 KB fijos de staging/agregacion no salen del
+#    mismo pool interno que usan la SD y la camara.
+for KC in sdkconfig sdkconfig.defaults; do
+    grep -q '^CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y' "$KC" \
+        && ok "$KC: la radio prefiere PSRAM para sus buffers DMA" \
+        || mal "$KC: la radio vuelve a pedir sus buffers DMA a la RAM interna"
+done
+grep -q '^CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y' sdkconfig.defaults \
+    && mal "sdkconfig.defaults vuelve a llevar el simbolo muerto ESP_HOSTED_MEMPOOL_PREFER_SPIRAM" \
+    || ok "sdkconfig.defaults no lleva el simbolo muerto del mempool"
 
 echo
 if [ "$fallos" -eq 0 ]; then

@@ -153,17 +153,41 @@ static TaskHandle_t s_tarea;          /* "hist_sd": escribe lo pendiente */
  * quien apunta espere a un cerrojo. */
 static volatile bool s_sucio;
 
+/* Ya se ha mirado el respaldo .bak en este arranque (ver recuperar_bak()). */
+static volatile bool s_bak_mirado;
+
 static void tarea_hist_sd(void *arg);
+
+/* Devuelve a su sitio el JSON que se quedo en .bak si un corte de corriente
+ * pillo la publicacion entre los dos rename.
+ *
+ * CON EL CERROJO DEL BUS SD Y UNA VEZ POR ARRANQUE (arbitraje de la SD del
+ * 12-dic-2026). Las dos cosas importan:
+ *  - sin cerrojo, el rename podia caer en mitad de una escritura del propio
+ *    exportador o de otro lector (aqui se llama desde el camino del dedo, cada
+ *    apunte);
+ *  - y mirarlo en cada apunte metia una toma del cerrojo en ese camino para
+ *    nada: el .bak solo puede quedar de un corte de corriente, y para eso hace
+ *    falta un arranque por medio. Si el cerrojo esta ocupado se deja para la
+ *    siguiente llamada (no se marca como mirado). */
+static void recuperar_bak(void)
+{
+    if (s_bak_mirado) return;
+    if (!camera_sd_bus_lock(HIST_ESPERA_LECTURA_MS)) {
+        ESP_LOGW(TAG, "SD ocupada: no he mirado el respaldo de %s", HIST_RUTA);
+        return;
+    }
+    const bool recuperado = fs_publicar_recuperar(HIST_RUTA);
+    s_bak_mirado = true;
+    camera_sd_bus_unlock();
+    if (recuperado) ESP_LOGW(TAG, "el JSON bueno estaba en .bak: devuelto a %s", HIST_RUTA);
+}
 
 /* Crea (una sola vez) los cerrojos y la tarea. Barato e idempotente: se llama
  * desde pedir_exportar() y desde exportar()/importar(). */
 static void asegurar(void)
 {
-    /* Si un corte de corriente pillo la publicacion entre los dos rename, el
-     * JSON bueno se quedo en .bak: se devuelve a su sitio ANTES de leerlo (que
-     * es lo primero que hace el arranque). Idempotente y sin efectos si no hay
-     * nada que recuperar. */
-    fs_publicar_recuperar(HIST_RUTA);
+    recuperar_bak();
     if (s_fich_mtx == NULL) s_fich_mtx = xSemaphoreCreateMutex();
     if (s_ini_mtx == NULL) s_ini_mtx = xSemaphoreCreateMutex();
     if (s_fich_mtx == NULL || s_ini_mtx == NULL || s_tarea != NULL) return;

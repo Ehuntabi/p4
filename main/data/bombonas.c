@@ -83,9 +83,20 @@ static esp_err_t guardar_nvs_locked(const bombonas_t *b)
 
 void bombonas_init(void)
 {
-    /* Un corte entre los dos rename deja el CSV bueno en .bak: se recupera. */
-    fs_publicar_recuperar(CSV_RUTA);
-    fs_publicar_recuperar(CSV_CAMBIOS);
+    /* Un corte entre los dos rename deja el CSV bueno en .bak: se recupera.
+     * CON EL CERROJO DEL BUS (arbitraje de la SD del 12-dic-2026): son dos
+     * stat/rename sobre la tarjeta y el datalogger ya puede estar escribiendo.
+     * Se toma AQUI, antes que s_mtx y antes de que ninguna funcion de este
+     * fichero tome el del bus (todas lo hacen despues de llamar a init). Si la
+     * tarjeta esta ocupada se sigue: el dato bueno esta en la NVS y el .bak se
+     * recupera en el proximo arranque. */
+    if (camera_sd_bus_lock(1000)) {
+        fs_publicar_recuperar(CSV_RUTA);
+        fs_publicar_recuperar(CSV_CAMBIOS);
+        camera_sd_bus_unlock();
+    } else {
+        ESP_LOGW(TAG, "SD ocupada: no he mirado si habia un .bak que devolver");
+    }
     if (s_mtx == NULL) s_mtx = xSemaphoreCreateMutex();
     memset(&s, 0, sizeof(s));
     memset(&s_compras, 0, sizeof(s_compras));
