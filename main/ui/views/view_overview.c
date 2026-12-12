@@ -112,6 +112,9 @@ static void overview_render(ui_overview_view_t *ov);
  * algun dia la vista se recrea, los widgets son nuevos y el cache no vale. */
 static uint8_t s_ov_last_s1 = 0xFE;
 static uint8_t s_ov_last_r1 = 0xFE;
+/* Ultima direccion pintada de la flecha de tendencia del congelador:
+ * 0 = oculta, 1 = bajando, 2 = subiendo, -1 = aun sin pintar (ver create). */
+static int s_ov_trend_dir = -1;
 static uint32_t now_ms(void) { return lv_tick_get(); }
 
 /* ── Estado Victron (device_state): texto, color y explicacion ──────
@@ -299,7 +302,9 @@ static lv_obj_t *ov_make_state_pill(lv_obj_t *card)
  *       no se re-mide y el número sale recortado por la izquierda. Con ancho
  *       fijo las dos cifras acaban en la misma vertical aunque cambie el largo.
  */
-#define OV_CIFRA_W   96     /* ancho fijo de la cifra (aguanta "12.4") */
+#define OV_CIFRA_W  108     /* ancho fijo de la cifra: "12.4" y "100.0" caben
+                             * (era 96, que solo aguantaba 4 caracteres; ver el
+                             * CLIP de mas abajo, arbitraje del 12-dic-2026) */
 #define OV_UNIDAD_W  42     /* ancho fijo de la unidad ("kWh" mide 37) */
 
 static void ov_estilo_marco(lv_obj_t *card, lv_color_t accent)
@@ -376,6 +381,12 @@ static void ov_estilo_tarjeta(lv_obj_t *card, lv_color_t accent,
             lv_obj_set_style_text_font(val, UI_FONT_DISPLAY, 0);
             lv_obj_set_width(val, OV_CIFRA_W);
             lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_RIGHT, 0);
+            /* ANCHO FIJO + CLIP (arbitraje del 12-dic-2026): el label se crea
+             * sin modo (LVGL 8 lo deja en WRAP), asi que una cifra de 5
+             * caracteres ("100.0", "-327.6") se partia en dos lineas y empujaba
+             * la pastilla de estado de una tarjeta medida al pixel. Como la
+             * unidad, que recorte antes que partir. */
+            lv_label_set_long_mode(val, LV_LABEL_LONG_CLIP);
         }
         if (uni) {
             lv_obj_set_style_text_font(uni, UI_FONT_TEXT, 0);
@@ -584,11 +595,24 @@ static void camper_led_paint(lv_obj_t *led, bool on)
     if (!led) return;
     /* Si el dedo está encima, manda el toque (ver camper_led_touch). */
     if (lv_obj_get_user_data(led)) return;
-    lv_obj_set_style_bg_color(led, on ? UI_COLOR_GREEN : UI_COLOR_CARD_BORDER, 0);
-    lv_obj_set_style_shadow_width(led, on ? 10 : 0, 0);
-    lv_obj_set_style_shadow_color(led, UI_COLOR_GREEN, 0);
-    lv_obj_set_style_shadow_opa(led, on ? LV_OPA_80 : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_shadow_spread(led, on ? 2 : 0, 0);
+    /* SOLO SI CAMBIA (arbitraje de la UI del 12-dic-2026): esto corre para los
+     * 4 LEDs cada 500 ms y cada setter invalida. La sombra (width 10) es lo mas
+     * caro del repintado: sin guarda, los cuatro LEDs se repintaban con su
+     * sombra dos veces por segundo aunque no cambiara nada. */
+    const lv_color_t bg = on ? UI_COLOR_GREEN : UI_COLOR_CARD_BORDER;
+    if (lv_obj_get_style_bg_color(led, 0).full != bg.full)
+        lv_obj_set_style_bg_color(led, bg, 0);
+    const lv_coord_t sh = on ? 10 : 0;
+    if (lv_obj_get_style_shadow_width(led, 0) != sh)
+        lv_obj_set_style_shadow_width(led, sh, 0);
+    const lv_opa_t sh_opa = on ? LV_OPA_80 : LV_OPA_TRANSP;
+    if (lv_obj_get_style_shadow_opa(led, 0) != sh_opa)
+        lv_obj_set_style_shadow_opa(led, sh_opa, 0);
+    const lv_coord_t sp = on ? 2 : 0;
+    if (lv_obj_get_style_shadow_spread(led, 0) != sp)
+        lv_obj_set_style_shadow_spread(led, sp, 0);
+    if (lv_obj_get_style_shadow_color(led, 0).full != UI_COLOR_GREEN.full)
+        lv_obj_set_style_shadow_color(led, UI_COLOR_GREEN, 0);
 }
 
 /* Acuse del TOQUE en el LED: mientras el dedo está sobre el botón, el LED se
@@ -1454,6 +1478,7 @@ ui_device_view_t *ui_overview_view_create(ui_state_t *ui, lv_obj_t *parent)
     /* Widgets nuevos: el cache de lo ultimo pintado no vale (O1). */
     s_ov_last_s1 = 0xFE;
     s_ov_last_r1 = 0xFE;
+    s_ov_trend_dir = -1;
     if (!ui || !parent) return NULL;
     ui_overview_view_t *ov = calloc(1, sizeof(*ov));
     if (!ov) return NULL;
@@ -1772,12 +1797,14 @@ static void overview_render(ui_overview_view_t *ov)
         if (ov->tank_s1) {
             lv_opa_t opa = (alarm_s1 && ov->blink_phase)
                 ? LV_OPA_30 : LV_OPA_COVER;
-            lv_obj_set_style_opa(ov->tank_s1, opa, 0);
+            if (lv_obj_get_style_opa(ov->tank_s1, 0) != opa)
+                lv_obj_set_style_opa(ov->tank_s1, opa, 0);
         }
         if (ov->tank_r1) {
             lv_opa_t opa = (alarm_r1 && ov->blink_phase)
                 ? LV_OPA_30 : LV_OPA_COVER;
-            lv_obj_set_style_opa(ov->tank_r1, opa, 0);
+            if (lv_obj_get_style_opa(ov->tank_r1, 0) != opa)
+                lv_obj_set_style_opa(ov->tank_r1, opa, 0);
         }
 
         /* Aviso flotante e interrupcion del salvapantallas: viven en
@@ -1803,8 +1830,10 @@ static void overview_render(ui_overview_view_t *ov)
          * hay 230 V) y ademas su LED de la derecha, igual que el de los botones
          * (5-oct-2026: "230 V con LED a la derecha"). */
         if (ov->pill_shore) {
-            lv_obj_set_style_bg_color(ov->pill_shore,
-                cd.fresh && cd.shore ? UI_COLOR_GREEN : UI_COLOR_CARD_LO, 0);
+            const lv_color_t bg = (cd.fresh && cd.shore)
+                ? UI_COLOR_GREEN : UI_COLOR_CARD_LO;
+            if (lv_obj_get_style_bg_color(ov->pill_shore, 0).full != bg.full)
+                lv_obj_set_style_bg_color(ov->pill_shore, bg, 0);
         }
         /* El texto "230 V" se mantiene fijo; solo cambia el color del pill */
         /* Estetica del boton se mantiene igual ON/OFF (bg gris, texto
@@ -1875,13 +1904,23 @@ static void overview_render(ui_overview_view_t *ov)
                 col = UI_COLOR_TEXT_DIM;
                 opa = LV_OPA_COVER;
             }
-            lv_label_set_text(ov->lbl_freezer_temp, fbuf);
+            /* SOLO SI CAMBIA (arbitraje de la UI del 12-dic-2026): esto corre
+             * cada 500 ms y con la temperatura estable reasignaba el texto
+             * (malloc/free) y repintaba la tarjeta dos veces por segundo para
+             * nada. La opacidad si cambia con el parpadeo de la alarma. */
+            const char *txt = lv_label_get_text(ov->lbl_freezer_temp);
+            if (txt == NULL || strcmp(txt, fbuf) != 0)
+                lv_label_set_text(ov->lbl_freezer_temp, fbuf);
             /* Mismo color y parpadeo en numero y unidad para que vayan a una. */
-            lv_obj_set_style_text_color(ov->lbl_freezer_temp, col, 0);
-            lv_obj_set_style_text_opa(ov->lbl_freezer_temp, opa, 0);
+            if (lv_obj_get_style_text_color(ov->lbl_freezer_temp, 0).full != col.full)
+                lv_obj_set_style_text_color(ov->lbl_freezer_temp, col, 0);
+            if (lv_obj_get_style_text_opa(ov->lbl_freezer_temp, 0) != opa)
+                lv_obj_set_style_text_opa(ov->lbl_freezer_temp, opa, 0);
             if (ov->lbl_freezer_unit) {
-                lv_obj_set_style_text_color(ov->lbl_freezer_unit, col, 0);
-                lv_obj_set_style_text_opa(ov->lbl_freezer_unit, opa, 0);
+                if (lv_obj_get_style_text_color(ov->lbl_freezer_unit, 0).full != col.full)
+                    lv_obj_set_style_text_color(ov->lbl_freezer_unit, col, 0);
+                if (lv_obj_get_style_text_opa(ov->lbl_freezer_unit, 0) != opa)
+                    lv_obj_set_style_text_opa(ov->lbl_freezer_unit, opa, 0);
             }
             if (ov->ln_freezer_trend) {
                 /* Diferencia entre la muestra más reciente y la más vieja del
@@ -1891,18 +1930,25 @@ static void overview_render(ui_overview_view_t *ov)
                 static const lv_point_t s_abajo[]  = { {0, 0}, {6, 8}, {12, 0} };
                 float d = 0.0f;
                 if (s_tc_n >= 2) d = s_tc_hist[s_tc_n - 1] - s_tc_hist[0];
-                if (d <= -0.15f) {
-                    lv_line_set_points(ov->ln_freezer_trend, s_abajo, 3);
-                    lv_obj_set_style_line_color(ov->ln_freezer_trend,
-                                                UI_COLOR_CYAN, 0);
-                    lv_obj_clear_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
-                } else if (d >= 0.15f) {
-                    lv_line_set_points(ov->ln_freezer_trend, s_arriba, 3);
-                    lv_obj_set_style_line_color(ov->ln_freezer_trend,
-                                                UI_COLOR_ORANGE, 0);
-                    lv_obj_clear_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
-                } else {
-                    lv_obj_add_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
+                /* SOLO SI CAMBIA LA DIRECCION (arbitraje del 12-dic-2026): los
+                 * puntos y el color se fijaban cada 500 ms aunque la flecha
+                 * fuera la misma. -1 = aun sin pintar (ver el reset en create). */
+                const int dir = (d <= -0.15f) ? 1 : (d >= 0.15f) ? 2 : 0;
+                if (dir != s_ov_trend_dir) {
+                    s_ov_trend_dir = dir;
+                    if (dir == 1) {
+                        lv_line_set_points(ov->ln_freezer_trend, s_abajo, 3);
+                        lv_obj_set_style_line_color(ov->ln_freezer_trend,
+                                                    UI_COLOR_CYAN, 0);
+                        lv_obj_clear_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
+                    } else if (dir == 2) {
+                        lv_line_set_points(ov->ln_freezer_trend, s_arriba, 3);
+                        lv_obj_set_style_line_color(ov->ln_freezer_trend,
+                                                    UI_COLOR_ORANGE, 0);
+                        lv_obj_clear_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
+                    } else {
+                        lv_obj_add_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
+                    }
                 }
             }
         }
@@ -1924,8 +1970,13 @@ static void overview_render(ui_overview_view_t *ov)
                 g = 0x98 + ((int)(0x44 - 0x98) * q) / 50;
                 b = 0x00 + ((int)(0x44 - 0x00) * q) / 50;
             }
-            lv_obj_set_style_arc_color(ov->arc_fan, lv_color_make(r, g, b),
-                                       LV_PART_INDICATOR);
+            /* El aro y las aspas, solo si cambia el color (arbitraje del
+             * 12-dic-2026): se fijaban cada 500 ms aunque el ventilador
+             * estuviera parado. */
+            const lv_color_t arc_col = lv_color_make(r, g, b);
+            if (lv_obj_get_style_arc_color(ov->arc_fan, LV_PART_INDICATOR).full !=
+                arc_col.full)
+                lv_obj_set_style_arc_color(ov->arc_fan, arc_col, LV_PART_INDICATOR);
             /* El chivato del excedente solar son las ASPAS del ventilador
              * (peticion del usuario, 15-sep-2026): verdes intensas cuando el
              * ventilador esta tirando AHORA del sol que sobra, y gris apagado
@@ -1933,11 +1984,13 @@ static void overview_render(ui_overview_view_t *ov)
              * la tarjeta). Antes las aspas eran siempre grises. */
             /* Y ADEMAS DEL INTERRUPTOR (08-nov-2026): verde solo si el modo
              * esta puesto Y esta tirando del sol AHORA. Con el interruptor
-             * fuera, gris, aunque la maquina tarde una vuelta en enterarse. */
-            lv_obj_set_style_img_recolor(ov->img_fan,
-                (frigo_solar_get_enabled() && frigo_solar_get_active())
-                    ? UI_COLOR_GREEN
-                    : UI_COLOR_TEXT_DIM, 0);
+             * fuera, gris, aunque la maquina tarde una vuelta en enterarse.
+             * Solo si cambia (12-dic-2026): antes se fijaba cada 500 ms. */
+            const lv_color_t fan_col = (frigo_solar_get_enabled() &&
+                                        frigo_solar_get_active())
+                                       ? UI_COLOR_GREEN : UI_COLOR_TEXT_DIM;
+            if (lv_obj_get_style_img_recolor(ov->img_fan, 0).full != fan_col.full)
+                lv_obj_set_style_img_recolor(ov->img_fan, fan_col, 0);
         }
     }
 

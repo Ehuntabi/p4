@@ -1574,36 +1574,43 @@ void ui_settings_panel_show_gps(void)
     ui_settings_panel_show_page(s_page_gps_idx);
 }
 
-void ui_settings_panel_show_page(int idx)
+/* ── «¿Cabe la pagina?»: el diagnostico permanente ─────────────────────────
+ *
+ * POR QUE EXISTE: el 4-oct-2026 el usuario pidio que NINGUNA pagina de Ajustes
+ * obligue a desplazar en vertical para ver el contenido. Esto lo comprueba y
+ * lo deja en el log, que es la unica forma de que la promesa se mantenga:
+ *   SOBRA > 0 -> NO cabe: hay que reorganizar (paginador, campos en una fila...)
+ *   SOBRA <= 0 -> cabe (0 o px de sobra)
+ * (Ejemplo real: victron_keys daba +819 px con una tarjeta por dispositivo; con
+ * el paginador y los campos en una fila quedo en -7.)
+ *
+ * OJO CON EL SIGNO, que la guia tenia al reves: `peor` es
+ * lv_obj_get_scroll_bottom(), o sea los px de contenido que quedan POR DEBAJO
+ * del area visible. Positivo = no cabe.
+ *
+ * Y SE MIDE TARDE (12-dic-2026): el arbitraje de la UI vio que en el uso normal
+ * (entrar por el MENU) no se medía nunca, porque solo lo llamaba
+ * ui_settings_panel_show_page(), que a su vez solo usan el tour y el atajo del
+ * GPS. En el callback del menu no se puede medir en el acto (el menu reescribe
+ * el alto de la pagina despues de ese evento), asi que se mide en un lv_timer
+ * diferido (settings_medir_diferido_armar). */
+static void settings_medir_sobra(const settings_page_ctx_t *ctx)
 {
-    if (idx < 0 || (size_t)idx >= s_page_ctx_count) return;
-    settings_page_ctx_t *ctx = &s_page_ctxs[idx];
-    if (!s_settings_menu || !ctx->page) return;
-    lv_menu_set_page(s_settings_menu, ctx->page);
-    /* Asegurar el populate perezoso por si lv_menu_set_page no disparo el
-     * evento de cambio de pagina (el flag 'populated' evita duplicar). */
-    if (!ctx->populated && ctx->populate) {
-        ctx->populate(ctx, ctx->page);
-        ctx->populated = true;
-    }
-    /* DIAGNOSTICO PERMANENTE: cuanto le sobra (o le falta) a cada pagina.
-     *
-     * POR QUE SE QUEDA: el 4-oct-2026 el usuario pidio que NINGUNA pagina de
-     * Ajustes obligue a desplazar en vertical para ver el contenido. Esta linea,
-     * que sale cada vez que se entra en una pagina, es como se comprueba:
-     *   sobra >= 0 -> cabe entera
-     *   sobra <  0 -> le faltan |sobra| px: hay que reorganizar las tarjetas
-     * (Ejemplo real: victron_keys daba 819 px de mas con una tarjeta por
-     * dispositivo; con el paginador y los campos en una fila quedo en -7.) */
+    if (!ctx || !ctx->page) return;
+    const int idx = (int)(ctx - s_page_ctxs);
+    if (idx < 0 || idx >= (int)(sizeof(SETTINGS_PAGE_NAMES) / sizeof(SETTINGS_PAGE_NAMES[0])))
+        return;
+
     lv_obj_update_layout(ctx->page);
     /* El que desplaza NO siempre es la pagina: casi siempre es un contenedor de
      * dentro (el que lleva las tarjetas). Mirar solo la pagina daba -11 mientras
      * la ultima tarjeta se veia CORTADA por abajo (visto por el usuario el
-     * 5-oct-2026). Se toma el PEOR de la pagina y de sus hijos directos. */
+     * 5-oct-2026). Se toma el PEOR de la pagina y de sus hijos. */
     lv_coord_t peor = lv_obj_get_scroll_bottom(ctx->page);
-    /* RECURSIVO (3 niveles): el contenedor que desplaza puede ser nieto o
-     * bisnieto de la pagina, y mirando solo los hijos directos salia 0 mientras
-     * la ultima tarjeta se veia cortada (5-oct-2026, pantalla "Pantalla"). */
+    /* RECURSIVO (3 niveles, hasta 24 objetos): el contenedor que desplaza puede
+     * ser nieto o bisnieto de la pagina, y mirando solo los hijos directos
+     * salia 0 mientras la ultima tarjeta se veia cortada (5-oct-2026,
+     * pantalla "Pantalla"). */
     lv_obj_t *pila[24];
     int np = 0;
     const uint32_t n_hijos = lv_obj_get_child_cnt(ctx->page);
@@ -1624,6 +1631,45 @@ void ui_settings_panel_show_page(int idx)
              "(SOBRA>0 = NO cabe: hay que reorganizar)",
              SETTINGS_PAGE_NAMES[idx], (int)lv_obj_get_height(ctx->page),
              (int)lv_obj_get_content_height(ctx->page), (int)peor);
+}
+
+/* Medición diferida desde el menu: 120 ms despues del cambio de pagina, con el
+ * menu ya colocado. Un solo timer reutilizado; se pausa al medir. */
+static lv_timer_t *s_medir_timer = NULL;
+
+static void settings_medir_timer_cb(lv_timer_t *t)
+{
+    lv_obj_t *cur = s_settings_menu ? lv_menu_get_cur_main_page(s_settings_menu) : NULL;
+    if (cur && cur != s_settings_main_page) {
+        settings_page_ctx_t *ctx = (settings_page_ctx_t *)lv_obj_get_user_data(cur);
+        if (ctx) settings_medir_sobra(ctx);
+    }
+    lv_timer_pause(t);
+}
+
+static void settings_medir_diferido_armar(void)
+{
+    if (!s_medir_timer) {
+        s_medir_timer = lv_timer_create(settings_medir_timer_cb, 120, NULL);
+    } else {
+        lv_timer_reset(s_medir_timer);
+        lv_timer_resume(s_medir_timer);
+    }
+}
+
+void ui_settings_panel_show_page(int idx)
+{
+    if (idx < 0 || (size_t)idx >= s_page_ctx_count) return;
+    settings_page_ctx_t *ctx = &s_page_ctxs[idx];
+    if (!s_settings_menu || !ctx->page) return;
+    lv_menu_set_page(s_settings_menu, ctx->page);
+    /* Asegurar el populate perezoso por si lv_menu_set_page no disparo el
+     * evento de cambio de pagina (el flag 'populated' evita duplicar). */
+    if (!ctx->populated && ctx->populate) {
+        ctx->populate(ctx, ctx->page);
+        ctx->populated = true;
+    }
+    settings_medir_sobra(ctx);
 }
 
 /* Card clickable con la misma estetica que settings_menu_add_entry pero con
@@ -1697,11 +1743,13 @@ static void settings_menu_page_changed_cb(lv_event_t *e)
                 ui_frigo_panel_equalizar();
                 ctx->frigo_igualado = true;
             }
-            /* (El aviso de "cabe o no cabe" NO se pone aqui: en este punto el
-             * alto de la pagina es el que se acaba de forzar, y el menu lo
-             * sobrescribe despues con el suyo. El dato bueno -- el que ve el
-             * usuario -- lo escribe ui_settings_panel_show_page(), que mide la
-             * pagina ya colocada.) */
+            /* (El aviso de "cabe o no cabe" NO se mide en el acto: en este
+             * punto el alto de la pagina es el que se acaba de forzar, y el
+             * menu lo sobrescribe despues con el suyo. Se mide 120 ms despues,
+             * ya colocada, en settings_medir_timer_cb(): asi el dato bueno
+             * sale tambien al entrar por el MENU, que es el uso normal
+             * (arbitraje de la UI del 12-dic-2026).) */
+            settings_medir_diferido_armar();
         }
     }
     if (s_settings_back_btn) {

@@ -248,7 +248,11 @@ static const char *TOUR_SET_NAMES[] = {
 
 int ui_tour_screen_count(void)
 {
-    return TOUR_I_SETSUB0 + ui_settings_panel_page_count();
+    /* +2: los historicos de bombonas y repostajes, que se abren con
+     * ui_show_*_historial() (pantalla propia) y no con una pagina de Ajustes.
+     * Faltaban en el tour (arbitraje del 12-dic-2026): el manual los tiene como
+     * imagenes sueltas, asi que ninguna comprobacion automatica los veia. */
+    return TOUR_I_SETSUB0 + ui_settings_panel_page_count() + 2;
 }
 
 const char *ui_tour_goto_screen(int idx)
@@ -315,6 +319,22 @@ const char *ui_tour_goto_screen(int idx)
             lvgl_port_unlock();
         }
         name = "ajustes";
+    } else if (idx == TOUR_I_SETSUB0 + ui_settings_panel_page_count()) {
+        /* Los dos historicos nuevos, al final para no mover los indices que ya
+         * usan el manual y las capturas (0..23). */
+        if (lvgl_port_lock(1000)) {
+            lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);
+            ui_show_bombona_historial(ui);
+            lvgl_port_unlock();
+        }
+        name = "hist_bombonas";
+    } else if (idx == TOUR_I_SETSUB0 + ui_settings_panel_page_count() + 1) {
+        if (lvgl_port_lock(1000)) {
+            lv_tabview_set_act(ui->tabview, 0, LV_ANIM_OFF);
+            ui_show_repostaje_historial(ui);
+            lvgl_port_unlock();
+        }
+        name = "hist_repostajes";
     } else {
         int s = idx - TOUR_I_SETSUB0;
         if (lvgl_port_lock(1000)) {

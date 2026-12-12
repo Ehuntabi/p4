@@ -104,7 +104,6 @@ Reglas:
 | Token | Valor | Uso |
 |---|---|---|
 | `UI_PAD_*` | 4 / 8 / 12 / 16 / 20 / 24 | nada fuera de esta escala |
-| (excepción) | 40 | `pad_top` de la tarjeta del Congelador: el contenido va centrado y este relleno es el que coloca el grupo (termómetro + título + valor) 16 px por debajo del borde, con el ventilador sin salirse. Medido y aprobado por el usuario el 6-oct-2026; está declarado como excepción en `test/auditar.sh` para que no se "redondee" a 24 sin querer |
 | `UI_PAD_CARD` | 20 | relleno interior de tarjeta |
 | `UI_GAP_CARD` | 16 | separación entre tarjetas |
 | `UI_PAD_PAGE` | 12 | margen lateral de página |
@@ -171,7 +170,7 @@ más abajo. La auditoría lo comprueba (regla 3 de la sección 12).
 | **Rótulo** (título de tarjeta, rótulo de depósito) | en **blanco** (`TEXT`) y con las letras separadas **solo con los tokens** `UI_LS_TITULO` (2) y `UI_LS_AJUSTE` (1, el único que entra en el ancho de "CONGELADOR"). El 6-nov-2026 se aprobó ese acabado; lo que la auditoría prohíbe (regla 4) es un número suelto ahí |
 | **Cifra** | etiqueta `UI_FONT_SMALL` `TEXT_DIM` + valor `UI_FONT_VALUE`/`DISPLAY` `TEXT` + unidad `UI_FONT_SMALL` `TEXT_DIM`; las cifras de una fila comparten línea base |
 | **Fila de ajuste** | alto `UI_ROW_H`, icono en cuadro radio `RADIUS_CTRL`, etiqueta `UI_FONT_TEXT`, control a la derecha |
-| **Página de Ajustes** | **no puede obligar a desplazar en vertical**: el contenido tiene que caber. Se comprueba con el log permanente de `settings_panel.c`, que al entrar en cada página escribe `sobra=<px>`: **negativo = cabe**; si sale positivo, se reorganiza (paginador, campos en una fila, texto repetido fuera), no se deja que el usuario tenga que arrastrar |
+| **Página de Ajustes** | **no puede obligar a desplazar en vertical**: el contenido tiene que caber. Se comprueba con el log permanente de `settings_panel.c`, que al entrar en cada página escribe `SOBRA=<px>`: **positivo = NO cabe** (son los px de contenido que quedan por debajo del área visible); si sale positivo se reorganiza (paginador, campos en una fila, texto repetido fuera), no se deja que el usuario tenga que arrastrar. Se mide al entrar por el menú (120 ms después, con la página ya colocada) y también desde el tour de capturas (12-dic-2026: antes solo lo hacía el tour) |
 | **Estado vacío** | `TEXT_DIM`, misma caja que el dato real (nunca el color del dato) |
 | **Depósito / indicador** | `UI_TANK_GREY_BODY_H` (92) **se pasa UNA vez** a `ui_tank_create`: la caja y el cuerpo comparten alto. Si después se fuerza el alto del widget a otro valor, el cuerpo no cabe y **se le recorta el borde inferior** (el "rectángulo de aguas grises cortado" del 4-oct-2026) |
 | **Barra inferior** | chips con pad 4 y radio 4; alta fija; mismo `pad_bottom` (`UI_BAR_H`) en las dos pestañas. **Fondo `BG`** (antes cada zona llevaba su casi-negro: `#000408` y `#000808` en la misma barra) |
@@ -191,7 +190,8 @@ más abajo. La auditoría lo comprueba (regla 3 de la sección 12).
   `test/contrato_claves.sh` (no corre en CI: necesita la P4).
   Cada regla se prueba **al revés** antes de darla por buena.
 - **Verificación visual**: `/captura?n=<i>` navega a la pantalla *i* y devuelve
-  un BMP (0-23; índice en `/capturas`). Toda migración se compara antes/después
+  un BMP (0-25: las 24 de siempre más los históricos de Bombonas y Repostajes,
+  que faltaban; índice en `/capturas`). Toda migración se compara antes/después
   con esas capturas; no se toca la UI "a ojo".
 
 ## 6. Plan de aplicación (por pasos, cada uno publicable)

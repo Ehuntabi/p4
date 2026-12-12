@@ -519,37 +519,4 @@ lv_disp_t    *bsp_display_start_with_config(const bsp_display_cfg_t *cfg)
 lv_indev_t *bsp_display_get_input_dev(void) { return s_disp_indev; }
 bool         bsp_display_lock(uint32_t ms)   { return lvgl_port_lock(ms); }
 void         bsp_display_unlock(void)        { lvgl_port_unlock(); }
-// force rebuild dom 03 may 2026 10:08:40 CEST
-// force rebuild 2
-// force rebuild 3
-// force 5
-// force rebuild display
-// force rebuild timings
-// force ldo delay
-// force lp init
-// force lp init2
-// force backlight test
-// force gpio test
-// force gpio0 rst
-// force touch reactivate
-// force full_refresh
-// force full_refresh2
-// force full_refresh3
-// force direct_mode
-// force full_refresh_flags
-// force 2buf
-// force fullscreen buf
-// force 1buf
-// force ek79007
-// force ek79007 clean
-// force no init cmds
-// force no disp_on_off
-// force in_color_format
-// force manual callback
-// force disp debug
-// force jd9165 guition
-// force init cmds
-// force i2c1
-// force i2c 7 8
-// force rotation
-// force rotation restore
+

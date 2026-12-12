@@ -134,6 +134,28 @@ void ui_global_click_beep_cb(lv_event_t *e)
     ui_enqueue_jingle(AUDIO_JINGLE_CONFIRM, false);
 }
 
+/* ── Escribir SOLO si cambia (arbitraje de la UI del 12-dic-2026) ──────────
+ * lv_label_set_text() invalida siempre aunque el texto sea identico (y ademas
+ * libera y reasigna el buffer), y los setters de estilo de LVGL 8 tampoco
+ * comparan: fijan el valor y llaman a lv_obj_refresh_style(), que invalida.
+ * En los timers periodicos de la barra inferior eso era un refresco por
+ * segundo de cada icono para nada (eran 3-4 de los ~22 refrescos/s que habia
+ * con la pantalla quieta, medidos en /api/perf). Es el mismo criterio "SOLO SI
+ * CAMBIA" que se aplico a ui_metric_set en la auditoria O1 del 27-oct. */
+static void lbl_texto_si_cambia(lv_obj_t *lbl, const char *txt)
+{
+    if (!lbl || !txt) return;
+    const char *actual = lv_label_get_text(lbl);
+    if (actual == NULL || strcmp(actual, txt) != 0) lv_label_set_text(lbl, txt);
+}
+
+static void color_texto_si_cambia(lv_obj_t *obj, lv_color_t c)
+{
+    if (!obj) return;
+    if (lv_obj_get_style_text_color(obj, 0).full != c.full)
+        lv_obj_set_style_text_color(obj, c, 0);
+}
+
 static void volume_icon_timer_cb(lv_timer_t *t)
 {
     ui_state_t *ui = (ui_state_t *)t->user_data;
@@ -216,10 +238,10 @@ static void volume_icon_timer_cb(lv_timer_t *t)
                 char txt[16];
                 snprintf(txt, sizeof txt, "%s %d", LV_SYMBOL_WIFI, asociados);
                 lv_label_set_text(ui->lbl_wifi, txt);
-                lv_obj_set_size(ui->lbl_wifi, 68, 38);   /* cabe el digito */
+                lv_obj_set_size(ui->lbl_wifi, 68, 40);   /* cabe el digito */
             } else {
                 lv_label_set_text(ui->lbl_wifi, LV_SYMBOL_WIFI);
-                lv_obj_set_size(ui->lbl_wifi, 44, 38);   /* el de siempre */
+                lv_obj_set_size(ui->lbl_wifi, 44, 40);   /* el de siempre */
             }
             /* Una linea por cambio: es la unica forma de comprobar desde el
              * log que el icono va con la realidad (la pantalla esta detras). */
@@ -455,7 +477,10 @@ void ui_init(void) {
     /* Barra inferior unificada: contenedor flex con 4 zonas (reloj | BLE | volumen | temp ext) */
     ui->bottom_bar = lv_obj_create(lv_scr_act());
     lv_obj_remove_style_all(ui->bottom_bar);
-    lv_obj_set_size(ui->bottom_bar, lv_pct(100), 50);
+    /* 48 = UI_BAR_H, lo mismo que reservan las dos pestanas (arbitraje del
+     * 12-dic-2026: medía 50 y la reserva era 48, o sea 2 px de pagina debajo de
+     * la barra). Los iconos suben de 38 a 40 de alto y caben: 4 + 40 + 4. */
+    lv_obj_set_size(ui->bottom_bar, lv_pct(100), 48);
     lv_obj_align(ui->bottom_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_color(ui->bottom_bar, UI_COLOR_BG, 0);
     lv_obj_set_style_bg_opa(ui->bottom_bar, LV_OPA_COVER, 0);
@@ -498,7 +523,7 @@ void ui_init(void) {
     lv_obj_set_style_bg_color(ui->lbl_ble, UI_COLOR_BG, 0);
     lv_obj_set_style_pad_all(ui->lbl_ble, 4, 0);
     lv_obj_set_style_radius(ui->lbl_ble, 4, 0);
-    lv_obj_set_size(ui->lbl_ble, 44, 38);
+    lv_obj_set_size(ui->lbl_ble, 44, 40);
     lv_obj_set_style_text_align(ui->lbl_ble, LV_TEXT_ALIGN_CENTER, 0);
 
     /* Icono de volumen / mute — ancho fijo */
@@ -510,7 +535,7 @@ void ui_init(void) {
     lv_obj_set_style_pad_all(ui->lbl_volume, 4, 0);
     lv_obj_set_style_radius(ui->lbl_volume, 4, 0);
     lv_label_set_text(ui->lbl_volume, audio_is_muted() ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
-    lv_obj_set_size(ui->lbl_volume, 44, 38);
+    lv_obj_set_size(ui->lbl_volume, 44, 40);
     lv_obj_set_style_text_align(ui->lbl_volume, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(ui->lbl_volume, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui->lbl_volume, volume_btn_event_cb, LV_EVENT_CLICKED, ui);
@@ -523,7 +548,7 @@ void ui_init(void) {
     lv_obj_set_style_pad_all(ui->lbl_wifi, 4, 0);
     lv_obj_set_style_radius(ui->lbl_wifi, 4, 0);
     lv_label_set_text(ui->lbl_wifi, LV_SYMBOL_WIFI);
-    lv_obj_set_size(ui->lbl_wifi, 44, 38);
+    lv_obj_set_size(ui->lbl_wifi, 44, 40);
     lv_obj_set_style_text_align(ui->lbl_wifi, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(ui->lbl_wifi, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui->lbl_wifi, wifi_btn_event_cb, LV_EVENT_CLICKED, ui);
@@ -538,7 +563,7 @@ void ui_init(void) {
     lv_obj_set_style_pad_all(ui->lbl_gps, 4, 0);
     lv_obj_set_style_radius(ui->lbl_gps, 4, 0);
     lv_label_set_text(ui->lbl_gps, LV_SYMBOL_GPS);
-    lv_obj_set_size(ui->lbl_gps, 44, 38);
+    lv_obj_set_size(ui->lbl_gps, 44, 40);
     /* Las etiquetas de LVGL no reciben clics si no se les pone la bandera. */
     lv_obj_add_flag(ui->lbl_gps, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui->lbl_gps, gps_icon_clicked_cb, LV_EVENT_CLICKED, ui);
@@ -558,7 +583,7 @@ void ui_init(void) {
     lv_obj_set_style_pad_all(ui->lbl_sd, 4, 0);
     lv_obj_set_style_radius(ui->lbl_sd, 4, 0);
     lv_label_set_text(ui->lbl_sd, LV_SYMBOL_SD_CARD);
-    lv_obj_set_size(ui->lbl_sd, 44, 38);
+    lv_obj_set_size(ui->lbl_sd, 44, 40);
     lv_obj_set_style_text_align(ui->lbl_sd, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(ui->lbl_sd, UI_COLOR_TEXT_DIM, 0);
 
@@ -588,7 +613,7 @@ void ui_init(void) {
     lv_obj_set_style_bg_color(ui->btn_nav, UI_COLOR_BG, 0);
     lv_obj_set_style_pad_all(ui->btn_nav, 4, 0);
     lv_obj_set_style_radius(ui->btn_nav, 4, 0);
-    lv_obj_set_size(ui->btn_nav, 44, 38);
+    lv_obj_set_size(ui->btn_nav, 44, 40);
     lv_obj_set_style_text_align(ui->btn_nav, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(ui->btn_nav, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(ui->btn_nav, nav_btn_event_cb, LV_EVENT_CLICKED, ui);
@@ -714,9 +739,12 @@ void ui_on_panel_data(const victron_data_t *d) {
 
     if (ui->lbl_ble) {
         /* Verde mientras estan llegando registros; si pasan 5 s sin datos, el
-         * temporizador lo vuelve a azul (sigue escaneando). */
-        lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
-        lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_GREEN, 0);
+         * temporizador lo vuelve a azul (sigue escaneando).
+         * CON GUARDA (12-dic-2026): esto corria en CADA trama BLE, que con
+         * varios Victron es varias veces por segundo; ahora solo escribe
+         * cuando el icono no esta ya en verde. */
+        lbl_texto_si_cambia(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
+        color_texto_si_cambia(ui->lbl_ble, UI_COLOR_GREEN);
     }
     s_last_ble_data_us = esp_timer_get_time();
 
@@ -840,7 +868,9 @@ static void clock_timer_cb(lv_timer_t *timer)
         snprintf(buf, sizeof(buf), "%02d:%02d  %02d/%02d/%04d",
                  t.tm_hour, t.tm_min,
                  t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
-        lv_label_set_text(ui->lbl_clock, buf);
+        /* Cada 30 s, pero el texto solo cambia al cambiar el minuto: con la
+         * guarda, la mitad de los ticks no invalidan nada (12-dic-2026). */
+        lbl_texto_si_cambia(ui->lbl_clock, buf);
     }
 }
 
@@ -871,12 +901,55 @@ static lv_obj_t *s_ota_overlay_lbl = NULL;
  * solo; la subida de verdad lo cancela desde ota_update_receive(). */
 static esp_timer_handle_t s_ota_seguro = NULL;
 #define OTA_AVISO_SEGURO_US (30LL * 1000 * 1000)
+
+/* Un solo intento de quitar el aviso, SIN esperas.
+ *
+ * POR QUE (arbitraje de la UI del 12-dic-2026): ota_seguro_cb corre en la tarea
+ * de esp_timer, que despacha TODOS los timers del sistema (el feed solar de
+ * 1 s, el odometro, el backup de NVS). El camino de 3 intentos de
+ * ui_ota_overlay_hide() se quedaba ahi hasta 1,1 s esperando al cerrojo de
+ * LVGL. Aqui se prueba UNA vez (300 ms como mucho) y, si no se puede, el
+ * aviso se quita desde la tarea de LVGL con un lv_timer de reintento.
+ *
+ * Devuelve true si ya no queda aviso (o se acaba de borrar). */
+static bool ota_overlay_borrar_ya(void)
+{
+    if (!s_ota_overlay) return true;
+    if (!lvgl_port_lock(300)) return false;
+    if (s_ota_overlay) {
+        lv_obj_del(s_ota_overlay);
+        s_ota_overlay = NULL;
+        s_ota_overlay_lbl = NULL;
+    }
+    lvgl_port_unlock();
+    return true;
+}
+
+static void ota_reintento_ocultar_cb(lv_timer_t *t);
+static lv_timer_t *s_ota_reintento = NULL;
+
 static void ota_seguro_cb(void *arg)
 {
     (void)arg;
     ESP_LOGW("ui", "el aviso de OTA llevaba 30 s sin subida: lo quito");
-    ui_ota_overlay_hide();
+    if (ota_overlay_borrar_ya()) return;
+    /* Sin cerrojo no se puede borrar desde aqui sin bloquear esp_timer: se
+     * reprograma en la tarea de LVGL (un lv_timer corre con el cerrojo ya
+     * tomado, y el mutex del puerto es recursivo). */
+    ESP_LOGW("ui", "LVGL ocupado: el aviso de OTA se quitara en cuanto se pueda");
+    if (!s_ota_reintento) {
+        s_ota_reintento = lv_timer_create(ota_reintento_ocultar_cb, 1000, NULL);
+    } else {
+        lv_timer_reset(s_ota_reintento);
+        lv_timer_resume(s_ota_reintento);
+    }
 }
+
+static void ota_reintento_ocultar_cb(lv_timer_t *t)
+{
+    if (ota_overlay_borrar_ya()) lv_timer_pause(t);
+}
+
 void ui_ota_overlay_confirm(void)
 {
     if (s_ota_seguro) esp_timer_stop(s_ota_seguro);
@@ -931,13 +1004,7 @@ void ui_ota_overlay_hide(void)
      * y si de verdad no se puede se deja dicho en el log en vez de callarse. */
     bool borrado = false;
     for (int intento = 0; intento < 3 && !borrado; intento++) {
-        if (lvgl_port_lock(300)) {
-            if (s_ota_overlay) {
-                lv_obj_del(s_ota_overlay);
-                s_ota_overlay = NULL;
-                s_ota_overlay_lbl = NULL;
-            }
-            lvgl_port_unlock();
+        if (ota_overlay_borrar_ya()) {
             borrado = true;
         } else {
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -1645,13 +1712,15 @@ static void ble_indicator_timer_cb(lv_timer_t *t)
     int64_t age_ms = (now - s_last_ble_data_us) / 1000;
     /* AZUL = BLE ok (escaneando), VERDE = recibiendo un Victron ahora mismo,
      * GRIS = sin BLE. El paso a verde lo hace el callback de recepcion; aqui se
-     * vuelve a azul cuando pasan 5 s sin datos. */
+     * vuelve a azul cuando pasan 5 s sin datos.
+     * CON GUARDA (12-dic-2026): antes se reescribia el glifo y el color cada
+     * segundo, aunque no cambiara nada; ver lbl_texto_si_cambia(). */
     if (!victron_ble_escaneando()) {
-        lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
-        lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_TEXT_DIM, 0);
+        lbl_texto_si_cambia(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
+        color_texto_si_cambia(ui->lbl_ble, UI_COLOR_TEXT_DIM);
     } else if (s_last_ble_data_us == 0 || age_ms > 5000) {
-        lv_label_set_text(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
-        lv_obj_set_style_text_color(ui->lbl_ble, UI_COLOR_BLUE, 0);
+        lbl_texto_si_cambia(ui->lbl_ble, LV_SYMBOL_BLUETOOTH);
+        color_texto_si_cambia(ui->lbl_ble, UI_COLOR_BLUE);
     }
 }
 
@@ -1673,8 +1742,14 @@ static void active_view_freshness_cb(lv_timer_t *t)
     int64_t age_us = esp_timer_get_time() - ui->active_view->last_update_us;
     bool stale = ui->active_view->last_update_us != 0 && age_us > TIMEOUT_US;
 
-    lv_obj_set_style_opa(ui->active_view->root,
-                         stale ? LV_OPA_50 : LV_OPA_COVER, 0);
+    /* SOLO SI CAMBIA (12-dic-2026): fijar la opacidad de la raiz invalida la
+     * vista ENTERA (12 bandas de 50 px) aunque el valor sea el mismo. Solo hay
+     * dos cambios reales en toda la vida de la vista (fresco -> caducado y al
+     * reves), asi que se compara contra lo que ya tiene el widget; ademas esto
+     * cubre el cambio de vista activa, que puede traer otra opacidad. */
+    const lv_opa_t opa = stale ? LV_OPA_50 : LV_OPA_COVER;
+    if (lv_obj_get_style_opa(ui->active_view->root, 0) != opa)
+        lv_obj_set_style_opa(ui->active_view->root, opa, 0);
 }
 
 /* Icono del GPS: TRES estados, no dos.
@@ -1706,16 +1781,16 @@ static void sd_indicator_timer_cb(lv_timer_t *t)
      * config_server_viaje.c, que es quien escribe el viaje. */
     const bool viaje_falla = viaje_fallos_escritura() > 0;
     if (est == DL_SD_NO_MONTADA || est == DL_SD_FALLOS || viaje_falla) {
-        lv_label_set_text(ui->lbl_sd, LV_SYMBOL_WARNING);
-        lv_obj_set_style_text_color(ui->lbl_sd, lv_palette_main(LV_PALETTE_RED), 0);
+        lbl_texto_si_cambia(ui->lbl_sd, LV_SYMBOL_WARNING);
+        color_texto_si_cambia(ui->lbl_sd, UI_COLOR_RED);
     } else if (est == DL_SD_SOLTADA) {
         /* La soltaste tu (Ajustes -> Soltar tarjeta): apagada a proposito, ni
          * fallo ni "todo bien". Gris neutro. */
-        lv_label_set_text(ui->lbl_sd, LV_SYMBOL_SD_CARD);
-        lv_obj_set_style_text_color(ui->lbl_sd, UI_COLOR_TEXT_DIM, 0);
+        lbl_texto_si_cambia(ui->lbl_sd, LV_SYMBOL_SD_CARD);
+        color_texto_si_cambia(ui->lbl_sd, UI_COLOR_TEXT_DIM);
     } else {
-        lv_label_set_text(ui->lbl_sd, LV_SYMBOL_SD_CARD);
-        lv_obj_set_style_text_color(ui->lbl_sd, UI_COLOR_GREEN, 0);
+        lbl_texto_si_cambia(ui->lbl_sd, LV_SYMBOL_SD_CARD);
+        color_texto_si_cambia(ui->lbl_sd, UI_COLOR_GREEN);
     }
 }
 
@@ -1727,11 +1802,15 @@ static void gps_indicator_timer_cb(lv_timer_t *t)
     gps_data_t g;
     gps_get(&g);
 
-    uint32_t color;
-    if      (!g.hay_datos) color = 0x666666;   /* gris */
-    else if (!g.hay_fix)   color = 0xFF9800;   /* naranja */
-    else                   color = 0x4CD964;   /* verde */
-    lv_obj_set_style_text_color(ui->lbl_gps, lv_color_hex(color), 0);
+    /* Tokens de la paleta y no literales sueltos (arbitraje del 12-dic-2026):
+     * el verde de aqui era 0x4CD964, que NO es UI_COLOR_GREEN (#00C851), o sea
+     * el mismo significado con dos tonos. Y con guarda: el color se fijaba cada
+     * segundo aunque no cambiara. */
+    lv_color_t color;
+    if      (!g.hay_datos) color = UI_COLOR_TEXT_DIM;   /* gris */
+    else if (!g.hay_fix)   color = UI_COLOR_ORANGE;     /* naranja */
+    else                   color = UI_COLOR_GREEN;      /* verde */
+    color_texto_si_cambia(ui->lbl_gps, color);
 }
 
 /* Pone en la casilla de Ajustes el SSID que de verdad usa el AP, que es el

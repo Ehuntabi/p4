@@ -1091,7 +1091,10 @@ void ui_frigo_panel_init(ui_state_t *ui)
     s_lbl_exterior_overlay = lv_label_create(overlay_cont);
     lv_obj_add_style(s_lbl_exterior_overlay, &ui->styles.small, 0);
     lv_obj_set_style_text_color(s_lbl_exterior_overlay, UI_COLOR_CYAN, 0);
-    lv_obj_set_width(s_lbl_exterior_overlay, 124);
+    /* 150 y no 124 (arbitraje del 12-dic-2026): con la fuente de 28, un valor
+     * de 3 digitos con signo ("+125.0 °C") no cabia en 124 y el CLIP se comia
+     * el °C. El prefijo "Exterior:" va aparte y no se mueve. */
+    lv_obj_set_width(s_lbl_exterior_overlay, 150);
     lv_label_set_long_mode(s_lbl_exterior_overlay, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_align(s_lbl_exterior_overlay, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text(s_lbl_exterior_overlay, "--.- \xc2\xb0""C");

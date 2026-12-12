@@ -685,12 +685,10 @@ fi
 #    escala (0 = sin relleno, 4/8/12/16/20/24), no en 2, 6, 10, 14... El 4-oct-2026
 #    habia 93 usos fuera (39 de 10, 20 de 6, 9 de 14, 7 de 3...): se redondearon y
 #    la unica excepcion es LV_RADIUS_CIRCLE para las pildoras (radius = h/2).
-#    Segunda excepcion declarada (6-oct-2026): el 40 del pad_top de la tarjeta del
-#    Congelador. El contenido va centrado en la tarjeta y ese relleno es lo unico
-#    que coloca el grupo (termometro + "Congelador" + valor) donde el usuario lo
-#    aprobo; con 24 quedaba pegado arriba y con 56 el ventilador se salia. Es un
-#    valor MEDIDO, no un descuido: si alguien lo cambia, que sea mirando la pantalla.
-#    Tercera excepcion declarada (09-nov-2026): el pad_bottom de las TRES
+#    (La excepcion del pad_top 40 del Congelador se retiro el 12-dic-2026: el
+#    rediseno del 6-nov dejo esa tarjeta con pad 12/24 y ya no habia ningun 40;
+#    mantenerla permitia que volviera un valor fuera de la rejilla sin avisar.)
+#    Segunda excepcion declarada (09-nov-2026): el pad_bottom de las TRES
 #    columnas de la vista principal. Es 1 px a proposito y medido: la tarjeta
 #    queda 1 px mas alta que la zona visible de la pestaña y sin ese pixel el
 #    filo inferior se sale y la tarjeta se ve SIN linea abajo (lo reporto el
@@ -700,7 +698,7 @@ fi
 FUERA=$(grep -rhoE "lv_obj_set_style_(pad_[a-z]+|radius)\([^,]+, *-?[0-9]+" main/ui main/ui.c --include=*.c \
         | grep -vE "lv_obj_set_style_pad_bottom\(col_(left|center|right), *1$" \
         | grep -oE ", *-?[0-9]+$" | tr -d ' ,' \
-        | awk '$1!=0 && $1!=4 && $1!=8 && $1!=12 && $1!=16 && $1!=20 && $1!=24 && $1!=40' | wc -l)
+        | awk '$1!=0 && $1!=4 && $1!=8 && $1!=12 && $1!=16 && $1!=20 && $1!=24' | wc -l)
 if [ "$FUERA" -eq 0 ]; then
     ok "medidas en la rejilla de 4 px (0/4/8/12/16/20/24)"
 else
@@ -1714,6 +1712,32 @@ done
 grep -q '^CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y' sdkconfig.defaults \
     && mal "sdkconfig.defaults vuelve a llevar el simbolo muerto ESP_HOSTED_MEMPOOL_PREFER_SPIRAM" \
     || ok "sdkconfig.defaults no lleva el simbolo muerto del mempool"
+
+echo "=== 31. La pantalla no repinta lo que no cambia (arbitraje del 12-dic-2026) ==="
+# El arbitraje midio ~22 refrescos/s con la pantalla quieta, casi todos de
+# timers que escribian sin comparar. Estas comprobaciones fijan los arreglos
+# para que no vuelvan:
+# 1) El diagnostico SOBRA de Ajustes tambien al entrar por el MENU (antes solo
+#    lo hacia el tour de capturas).
+SP=main/ui/settings/settings_panel.c
+grep -q 'static void settings_medir_sobra' "$SP" \
+    && ok "Ajustes mide la pagina con una funcion propia" \
+    || mal "ha desaparecido settings_medir_sobra(): el aviso SOBRA no se calcula"
+awk '/static void settings_menu_page_changed_cb/,/^}/' "$SP" | hay 'settings_medir_diferido_armar' \
+    && ok "el menu de Ajustes mide SOBRA al entrar (diferido, ya colocada)" \
+    || mal "entrar por el menu ya no mide SOBRA: la promesa de la guia queda sin comprobar"
+# 2) El aviso de OTA corre en la tarea de esp_timer: no puede quedarse 1,1 s
+#    esperando al cerrojo de LVGL (se reintenta desde un lv_timer).
+UI=main/ui.c
+awk '/static void ota_seguro_cb/,/^}/' "$UI" | hay 'ota_overlay_borrar_ya' \
+    && ok "el aviso de OTA no bloquea esp_timer (un intento y reintento en LVGL)" \
+    || mal "ota_seguro_cb vuelve a bloquear la tarea de esp_timer"
+# 3) Los indicadores de la barra escriben con guarda "solo si cambia".
+for CB in ble_indicator_timer_cb sd_indicator_timer_cb gps_indicator_timer_cb; do
+    awk "/static void $CB/,/^}/" "$UI" | hay '_si_cambia' \
+        && ok "el indicador ${CB%%_timer_cb} escribe solo si cambia" \
+        || mal "el indicador ${CB%%_timer_cb} repinta cada segundo sin comparar"
+done
 
 echo
 if [ "$fallos" -eq 0 ]; then
