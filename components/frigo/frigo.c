@@ -33,6 +33,7 @@ static bool s_migrar_umbrales;
 #define UMBRAL_VERSION   2
 #define NVS_KEY_FANMIN   "fanmin"
 #define NVS_KEY_SOL_EN   "sol_en"
+#define NVS_KEY_TERMO    "termo"   /* nivel del termostato 0..4 (a mano) */
 #define NVS_KEY_SOL_ON   "sol_on"
 #define NVS_KEY_SOL_OFF  "sol_off"
 #define NVS_KEY_ROLEADDR "roleaddr"
@@ -141,6 +142,9 @@ static uint32_t s_sol_last_save_ms  = 0;
 static volatile bool     s_sim_solar     = false;
 static volatile uint16_t s_sim_solar_min = 0;
 
+/* Nivel del termostato (0..4) que apunta el dueno a mano. 0xFF = sin dato. */
+static volatile uint8_t s_termo = FRIGO_TERMO_SIN_DATO;
+
 /* ── NVS ─────────────────────────────────────────────────────── */
 static void nvs_load(void)
 {
@@ -209,6 +213,11 @@ static void nvs_load(void)
     /* Acumulado de sol de hoy. Se carga tal cual: si el dia guardado no es el de
      * hoy, el propio tick lo pone a cero en cuanto tenga fecha del RTC. */
     {
+        uint8_t tv = FRIGO_TERMO_SIN_DATO;
+        if (nvs_get_u8(h, NVS_KEY_TERMO, &tv) == ESP_OK && tv <= FRIGO_TERMO_MAX)
+            s_termo = tv;
+    }
+    {
         uint32_t dia = 0, ms = 0;
         if (nvs_get_u32(h, NVS_KEY_SOL_DIA, &dia) == ESP_OK &&
             nvs_get_u32(h, NVS_KEY_SOL_MS,  &ms)  == ESP_OK && ms > 0) {
@@ -217,6 +226,32 @@ static void nvs_load(void)
         }
     }
     nvs_close(h);
+}
+
+uint8_t frigo_termo_get(void) { return s_termo; }
+
+esp_err_t frigo_termo_set(uint8_t nivel)
+{
+    if (nivel > FRIGO_TERMO_MAX) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "termostato no guardado: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = nvs_set_u8(h, NVS_KEY_TERMO, nivel);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "termostato no guardado: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_termo = nivel;
+    /* Se ve en el log a proposito: es un ajuste que el dueno apunta a mano y
+     * que el CSV y la media del congelador usan; si no cuadra, se mira aqui. */
+    ESP_LOGI(TAG, "termostato del frigo apuntado: %u de %u", (unsigned)nivel,
+             (unsigned)FRIGO_TERMO_MAX);
+    return ESP_OK;
 }
 
 /* NVS save en tarea dedicada para no bloquear LVGL */

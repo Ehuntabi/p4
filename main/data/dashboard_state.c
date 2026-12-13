@@ -346,7 +346,8 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
             ",\"camper\":{\"luz_int\":%s,\"luz_ext\":%s,\"bomba\":%s,\"shore\":%s,"
             "\"tank_limpia\":%u,\"tank_grises\":%u,\"bat_servicio_v\":%.2f,\"fresh\":%s}"
             ",\"frigo\":{\"temp_c\":%.1f,\"temp_aletas_c\":%.1f,\"temp_exterior_c\":%.1f,"
-            "\"fan_pct\":%u,\"mode\":%u,\"t_min\":%u,\"t_max\":%u}"
+            "\"fan_pct\":%u,\"mode\":%u,\"t_min\":%u,\"t_max\":%u,"
+            "\"termo\":%d}"
             ",\"gas\":{\"has\":%s,\"ayer_has\":%s,\"hoy_g\":%.0f,\"ayer_g\":%.0f,\"semana_g\":%.0f,"
             "\"hoy_h\":%.2f,\"ext_media\":%s}}",
             cd.light_in ? "true" : "false", cd.light_out ? "true" : "false",
@@ -355,6 +356,7 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
             fs.T_Congelador, fs.T_Aletas, fs.T_Exterior,
             (unsigned)fs.fan_percent, (unsigned)fs.mode,
             (unsigned)fs.T_min, (unsigned)fs.T_max,
+            (int)(frigo_termo_get() <= FRIGO_TERMO_MAX ? frigo_termo_get() : -1),
             g.hay_datos ? "true" : "false", g.hay_ayer ? "true" : "false",
             (double)g.hoy_g, (double)g.ayer_g, (double)g.semana_g,
             (double)g.hoy_h, gas_ext);

@@ -857,6 +857,10 @@ tabla = [
     ('main/portal/config_server.c', ['handle_keys'], 'REQUIRE_AUTH_STRICT(req)', None),
     ('main/portal/config_server.c', ['post_save'], 'REQUIRE_AUTH_STRICT(req)', None),
     ('main/portal/config_server.c', ['handle_api_perf'], 'REQUIRE_AUTH_STRICT(req)', None),
+    # Nivel del termostato y media del congelador por nivel (13-dic-2026): son
+    # datos del frigo, no secretos -> clave del portal.
+    ('main/portal/config_server.c', ['handle_api_frigo_termo'],
+     'REQUIRE_AUTH(req)', None),
     # La descarga del JSON de los historicos (10-dic-2026): datos, no secretos.
     ('main/portal/config_server.c', ['handle_data_historicos_json'],
      'REQUIRE_AUTH_PORTAL_O_ADMIN(req)', 'REQUIRE_AUTH(req)'),
@@ -1780,6 +1784,42 @@ awk '/char nombre_esc\[256 \* 6\]/,/html_escape\(nombre_valido/' main/portal/con
 grep -q 'test_texto_utf8' test/run.sh \
     && ok "el saneador tiene prueba de host en la bateria" \
     || mal "el saneador no esta en test/run.sh: podria romperse sin avisar"
+
+echo "=== 34. El termostato del frigo se apunta y se cruza con el consumo ==="
+# 13-dic-2026: el termostato del frigo es mecanico y sus 4 LEDs no llegan a la
+# P4. El nivel se apunta a mano desde la app y se quiere cruzar con la
+# temperatura del congelador y el gas. Lo que se fija:
+#  - el CSV del frigo lleva la columna `termo` AL FINAL (los lectores por
+#    indice no se enteran) y la fila tiene una conversion mas;
+#  - el nivel se guarda en la NVS y solo admite 0..4;
+#  - el portal lo sirve y lo acepta;
+#  - la media por nivel tiene prueba de host en la bateria.
+grep -q 'gas_hoy_g,termo' components/datalogger/datalogger.h \
+    && ok "el CSV del frigo lleva la columna termo al final" \
+    || mal "el CSV del frigo no lleva la columna termo"
+grep -q '"%s,%s,%s,%s,%d,%d,%u,%\.1f,%d' components/datalogger/datalogger.h \
+    && ok "la fila del CSV tiene la conversion del termo" \
+    || mal "la fila del CSV no tiene la conversion del termo"
+N=$(grep -c 'DATALOGGER_CSV_ROW,' components/datalogger/datalogger.c)
+grep -q 'e->termo)' components/datalogger/datalogger.c && [ "$N" -ge 1 ] \
+    && ok "las dos escrituras del CSV pasan el termo" \
+    || mal "alguna escritura del CSV no pasa el termo"
+grep -q 'nivel > FRIGO_TERMO_MAX' components/frigo/frigo.c \
+    && ok "el nivel del termostato se valida (0..4) antes de guardarlo" \
+    || mal "frigo_termo_set() no valida el nivel"
+grep -q 'NVS_KEY_TERMO' components/frigo/frigo.c \
+    && ok "el nivel del termostato se guarda en la NVS" \
+    || mal "el nivel del termostato no se guarda en la NVS"
+grep -q 'handle_api_frigo_termo' main/portal/config_server.c \
+    && grep -q '/api/frigo/termo' main/portal/config_server.c \
+    && ok "el portal sirve /api/frigo/termo" \
+    || mal "el portal no sirve /api/frigo/termo"
+grep -q 'dev=termo' main/portal/config_server.c \
+    && ok "/control acepta dev=termo" \
+    || mal "/control no acepta dev=termo (la app no podria apuntarlo)"
+grep -q 'test_termo_media' test/run.sh \
+    && ok "la media por nivel tiene prueba de host en la bateria" \
+    || mal "la media por nivel no tiene prueba de host"
 
 echo
 if [ "$fallos" -eq 0 ]; then

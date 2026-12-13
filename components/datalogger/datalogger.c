@@ -582,7 +582,7 @@ static bool flush_pending_to_sd_impl(void)
         int r = fprintf(f, DATALOGGER_CSV_ROW,
                         e->timestamp, ta, tc, te, e->fan_percent,
                         e->excedente_solar ? 1 : 0, (unsigned)e->min_solar_hoy,
-                        (double)e->gas_hoy_g);
+                        (double)e->gas_hoy_g, (int)e->termo);
         if (r < 0 || ferror(f)) { io_error = true; break; }
         written++;
     }
@@ -825,6 +825,13 @@ esp_err_t datalogger_log(const frigo_state_t *frigo, float gas_hoy_g)
     entry.T_Exterior   = frigo->T_Exterior;
     entry.fan_percent  = frigo->fan_percent;
     entry.gas_hoy_g    = gas_hoy_g;
+    /* Nivel del termostato (0..4) apuntado a mano; -1 si aun no se ha puesto.
+     * Va en la fila para poder cruzar consumo/temperatura con el ajuste en el
+     * PC y en la app (13-dic-2026). */
+    {
+        const uint8_t tv = frigo_termo_get();
+        entry.termo = (tv <= FRIGO_TERMO_MAX) ? (int8_t)tv : (int8_t)-1;
+    }
     entry.excedente_solar = frigo_solar_get_active();
     /* Acotado antes del cast: con el RTC sin hora el acumulado no se reinicia
      * nunca y a los 45 dias daria la vuelta (65535 min). */
@@ -913,7 +920,7 @@ char *datalogger_get_csv(void)
             pos += snprintf(csv + pos, size - pos, DATALOGGER_CSV_ROW,
                             e.timestamp, ta, tc, te, e.fan_percent,
                             e.excedente_solar ? 1 : 0, (unsigned)e.min_solar_hoy,
-                            (double)e.gas_hoy_g);
+                            (double)e.gas_hoy_g, (int)e.termo);
         }
         xSemaphoreGive(s_mutex);
     }

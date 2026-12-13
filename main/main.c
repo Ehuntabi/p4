@@ -48,6 +48,7 @@
 #include "data/historicos_sd.h"   /* historicos portables en la SD (10-dic-2026) */
 #include "data/historicos_borrados.h"   /* lapidas: lo borrado a mano no vuelve */
 #include "data/gas_frigo.h"
+#include "data/termo_media.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
 #include "ui/settings/settings_common.h"   /* ui_show_info_dialog: aviso de NVS borrada (A1-06) */
@@ -322,6 +323,25 @@ static void frigo_update_cb(const frigo_state_t *state)
     }
     if (!electrico) electrico = dashboard_state_motor_running();
     gas_frigo_update(state->T_Aletas, state->T_Exterior, electrico);
+
+    /* Temperatura media del congelador POR NIVEL DE TERMOSTATO (13-dic-2026).
+     * El nivel se apunta a mano desde la app (el termostato del frigo es
+     * mecanico y sus 4 LEDs no llegan a la P4). Aqui solo se acumula por dia,
+     * con el dt real entre muestras: el frigo lee cada 2 s. */
+    {
+        static int64_t s_termo_us;
+        const int64_t ahora_us = esp_timer_get_time();
+        double dt = s_termo_us ? (double)(ahora_us - s_termo_us) / 1000000.0 : 0.0;
+        s_termo_us = ahora_us;
+        time_t t = time(NULL);
+        if (t >= 1609459200) {              /* 2021: el reloj ya esta puesto */
+            struct tm tm_l;
+            localtime_r(&t, &tm_l);
+            /* Dia local estable: anyo*1000 + dia del anyo. */
+            termo_media_global_anyade((tm_l.tm_year + 1900) * 1000 + tm_l.tm_yday,
+                                      frigo_termo_get(), state->T_Congelador, dt);
+        }
+    }
 
     if (!s_ui) return;
 

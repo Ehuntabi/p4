@@ -28,8 +28,8 @@
  * de los 30 dias de historico de la NVS. -1 = sin dato (reloj sin hora, o la
  * P4 acaba de arrancar). */
 #define DATALOGGER_CSV_HEADER \
-    "timestamp,T_Aletas,T_Congelador,T_Exterior,fan_pct,excedente_solar,min_solar_hoy,gas_hoy_g\n"
-#define DATALOGGER_CSV_ROW "%s,%s,%s,%s,%d,%d,%u,%.1f\n"
+    "timestamp,T_Aletas,T_Congelador,T_Exterior,fan_pct,excedente_solar,min_solar_hoy,gas_hoy_g,termo\n"
+#define DATALOGGER_CSV_ROW "%s,%s,%s,%s,%d,%d,%u,%.1f,%d\n"
 
 typedef struct {
     char timestamp[24];
@@ -40,6 +40,8 @@ typedef struct {
     bool    excedente_solar;   /* 1 = frigo alimentado por excedente solar en esa muestra */
     uint16_t min_solar_hoy;    /* minutos acumulados hoy alimentado por solar (hasta esta muestra) */
     float   gas_hoy_g;         /* gramos de gas estimados hoy hasta esta muestra; -1 = sin dato */
+    int8_t  termo;             /* nivel del termostato 0..4; -1 = sin apuntar */
+                               /* (13-dic-2026: se apunta a mano desde la app) */
 } datalogger_entry_t;
 
 esp_err_t datalogger_init(void);

@@ -136,6 +136,18 @@ esp_err_t frigo_set_thresholds(uint8_t t_min, uint8_t t_max);
 esp_err_t frigo_set_fan_min(uint8_t pct);
 void frigo_set_mode(frigo_mode_t m);
 
+/* ── Termostato del frigo (nivel 0..4) ─────────────────────────────────────
+ * El termostato del frigo es mecanico y sus 4 LEDs NO llegan a la P4: no hay
+ * ninguna senal suya. Este nivel se apunta A MANO (desde la app) para poder
+ * relacionar el consumo de gas y la temperatura del congelador con el ajuste.
+ * Se guarda en la NVS y se escribe en cada muestra del CSV del frigo.
+ * FRIGO_TERMO_SIN_DATO (0xFF) = todavia no se ha puesto; el CSV escribe -1. */
+#define FRIGO_TERMO_MAX        4
+#define FRIGO_TERMO_SIN_DATO   0xFF
+uint8_t   frigo_termo_get(void);
+/* Solo 0..FRIGO_TERMO_MAX. Guarda en NVS y devuelve ESP_ERR_INVALID_ARG si no. */
+esp_err_t frigo_termo_set(uint8_t nivel);
+
 /* Pide un escaneo del bus 1-Wire. Solo levanta una bandera: el escaneo real lo
  * hace frigo_task, que es la unica que puede tocar el bus sin pisar la lectura
  * de temperaturas. Se puede llamar desde la UI sin riesgo. */

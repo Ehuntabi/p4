@@ -18,6 +18,7 @@
 #include "config_storage.h"
 #include "victron_ble.h"
 #include "data/dashboard_state.h"
+#include "data/termo_media.h"
 #include "data/bombonas.h"        /* los historicos que viajan en la SD (10-dic-2026) */
 #include "data/historicos_sd.h"
 #include "data/repostajes.h"
@@ -350,6 +351,23 @@ static esp_err_t handle_control(httpd_req_t *req) {
         else if (strstr(params,"mode=auto")) m = FRIGO_MODE_AUTO;
         frigo_set_mode(m);
         httpd_resp_sendstr(req, "ok fan");
+    } else if (strstr(params, "dev=termo")) {
+        /* Nivel del termostato del frigo (0..4), apuntado a mano desde la app:
+         * el termostato es mecanico y sus LEDs no llegan a la P4. Se guarda en
+         * la NVS y el CSV del frigo lo escribe en cada muestra. */
+        const char *p = strstr(params, "nivel=");
+        const int nivel = p ? atoi(p + 6) : -1;
+        if (nivel >= 0 && nivel <= FRIGO_TERMO_MAX) {
+            if (frigo_termo_set((uint8_t)nivel) == ESP_OK) {
+                httpd_resp_sendstr(req, "ok termo");
+            } else {
+                httpd_resp_set_status(req, "500 Internal Server Error");
+                httpd_resp_sendstr(req, "no se pudo guardar el termostato");
+            }
+        } else {
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_sendstr(req, "nivel? (0..4)");
+        }
     } else if (strstr(params, "dev=sol")) {
         /* Prueba de la SALIDA DE EXCEDENTE SOLAR sin sol (12-nov-2026).
          * El modo automatico pide SoC >= 80 % y 80 W de panel 60 s seguidos,
@@ -362,7 +380,7 @@ static esp_err_t handle_control(httpd_req_t *req) {
         httpd_resp_sendstr(req, "ok sol");
     } else {
         httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_sendstr(req, "dev? (luz_int|luz_ext|bomba|fan|sol)");
+        httpd_resp_sendstr(req, "dev? (luz_int|luz_ext|bomba|fan|sol|termo)");
     }
     return ESP_OK;
 }
@@ -800,6 +818,55 @@ static esp_err_t handle_api_perf(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, buf, n);
+}
+
+/* GET /api/frigo/termo — nivel del termostato (0..4) apuntado a mano y la
+ * temperatura media del congelador de HOY en cada nivel.
+ *
+ * El termostato del frigo es mecanico y sus 4 LEDs no llegan a la P4: el nivel
+ * lo apunta el dueno desde la app (POST /control dev=termo&nivel=N). Con esto
+ * se puede comparar el ajuste: media/min/max del congelador y horas apuntadas
+ * en cada nivel (13-dic-2026). */
+static esp_err_t handle_api_frigo_termo(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    termo_media_t st;
+    termo_media_global_get(&st);
+    const uint8_t t = frigo_termo_get();
+    const int nivel = (t <= FRIGO_TERMO_MAX) ? (int)t : -1;
+
+    char buf[768];
+    int n = snprintf(buf, sizeof buf, "{\"nivel\":%d,\"niveles\":[", nivel);
+    for (int i = 0; i < TERMO_MEDIA_NIVELES && n > 0; i++) {
+        float media = 0, mn = 0, mx = 0;
+        uint32_t cnt = 0;
+        double h = 0;
+        const bool hay = termo_media_nivel(&st, (uint8_t)i, &media, &mn, &mx, &cnt, &h);
+        const size_t hueco = (size_t)n < sizeof buf ? sizeof buf - (size_t)n : 0;
+        if (hueco == 0) break;
+        const int r = hay
+            ? snprintf(buf + n, hueco,
+                       "%s{\"nivel\":%d,\"n\":%u,\"media\":%.1f,\"min\":%.1f,"
+                       "\"max\":%.1f,\"horas\":%.2f}",
+                       i ? "," : "", i, (unsigned)cnt, (double)media, (double)mn,
+                       (double)mx, h)
+            : snprintf(buf + n, hueco,
+                       "%s{\"nivel\":%d,\"n\":0,\"media\":null,\"min\":null,"
+                       "\"max\":null,\"horas\":0}",
+                       i ? "," : "", i);
+        if (r < 0 || (size_t)r >= hueco) { n = 0; break; }
+        n += r;
+    }
+    if (n > 0 && (size_t)n + 3 <= sizeof buf) {
+        buf[n++] = ']';
+        buf[n++] = '}';
+        buf[n] = 0;
+    } else {
+        n = snprintf(buf, sizeof buf, "{\"nivel\":%d,\"niveles\":[]}", nivel);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, buf, (size_t)n);
 }
 
 static esp_err_t handle_api_state(httpd_req_t *req)
@@ -1511,6 +1578,10 @@ static esp_err_t config_server_start_body(void)
     registrar(server, &uri_keys);
     httpd_uri_t uri_api_state = { .uri = "/api/state", .method = HTTP_GET, .handler = handle_api_state };
     registrar(server, &uri_api_state);
+    /* Nivel del termostato y media del congelador por nivel (13-dic-2026): JSON
+     * pequeño, va al servidor ligero como /api/state. */
+    httpd_uri_t uri_api_frigo_termo = { .uri = "/api/frigo/termo", .method = HTTP_GET, .handler = handle_api_frigo_termo };
+    registrar(server, &uri_api_frigo_termo);
     httpd_uri_t uri_api_perf = { .uri = "/api/perf", .method = HTTP_GET, .handler = handle_api_perf };
     registrar(server, &uri_api_perf);
     /* /mirror y /mirror.bmp eliminados — la info ya está en otras vistas

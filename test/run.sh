@@ -37,6 +37,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_c
 echo "=== test del archivo completo de apuntes (vehiculo/apuntes.csv) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_apunte_archivo test/test_apunte_archivo.c main/data/apunte_archivo.c
 /tmp/test_apunte_archivo
+echo "=== test de la media del congelador por nivel de termostato ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_termo_media test/test_termo_media.c main/data/termo_media.c -lm
+/tmp/test_termo_media
 echo "=== test del saneador de UTF-8 (nombres de la tarjeta en las paginas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_texto_utf8 test/test_texto_utf8.c main/data/texto_utf8.c
 /tmp/test_texto_utf8
