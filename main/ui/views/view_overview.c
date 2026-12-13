@@ -82,7 +82,9 @@ typedef struct {
      * 0..4 se apunta desde la app (el termostato es mecanico y no manda
      * señal) y aqui solo se pinta, para compararlo con el de la nevera de un
      * vistazo. led_termo[0] es el de ARRIBA (nivel 4) y el ultimo el de
-     * ABAJO (nivel 1); sin nivel apuntado (0xFF) no se enseña la columna. */
+     * ABAJO (nivel 1). Se ven SIEMPRE (sin nivel apuntado, apagados y
+     * tenues), porque esconderlos dejaba la card sin el dato y sin pista de
+     * que existe: el 14-dic el dueño pregunto por que no salian. */
     lv_obj_t *col_termo;         /* columna de los 4 LEDs */
     lv_obj_t *led_termo[FRIGO_TERMO_MAX];
     /* ── Icono del altavoz de cada alarma ──────────────────────────────
@@ -624,6 +626,32 @@ static void camper_led_paint(lv_obj_t *led, bool on)
         lv_obj_set_style_shadow_spread(led, sp, 0);
     if (lv_obj_get_style_shadow_color(led, 0).full != UI_COLOR_GREEN.full)
         lv_obj_set_style_shadow_color(led, UI_COLOR_GREEN, 0);
+}
+
+/* LED del termostato apuntado (card frigo). Encendido = verde con halo, el
+ * mismo idioma que los LEDs de los botones Camper; apagado = ARO gris (un
+ * relleno oscuro se perdia en el fondo de la card) y, si el nivel aun no se ha
+ * apuntado, el aro va al 40 % y se lee como "sin dato". Se llama solo cuando
+ * cambia el nivel (ver el cache en overview_render), asi que no lleva guardas
+ * de "solo si cambia": el que ahorra el repintado es el cache. */
+static void termo_led_paint(lv_obj_t *led, bool on, bool tenue)
+{
+    if (!led) return;
+    if (on) {
+        lv_obj_set_style_bg_color(led, UI_COLOR_GREEN, 0);
+        lv_obj_set_style_bg_opa(led, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(led, 0, 0);
+        lv_obj_set_style_shadow_width(led, 10, 0);
+        lv_obj_set_style_shadow_spread(led, 2, 0);
+        lv_obj_set_style_shadow_opa(led, LV_OPA_80, 0);
+        lv_obj_set_style_shadow_color(led, UI_COLOR_GREEN, 0);
+    } else {
+        lv_obj_set_style_bg_opa(led, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(led, 2, 0);
+        lv_obj_set_style_border_color(led, UI_COLOR_TEXT_DIM, 0);
+        lv_obj_set_style_border_opa(led, tenue ? LV_OPA_40 : LV_OPA_COVER, 0);
+        lv_obj_set_style_shadow_width(led, 0, 0);
+    }
 }
 
 /* Acuse del TOQUE en el LED: mientras el dedo está sobre el botón, el LED se
@@ -1449,11 +1477,10 @@ static void ov_crea_card_frigo(ui_overview_view_t *ov, lv_obj_t *bottom_region)
      * Un espejo de los LEDs de verdad del frigo para compararlos de un
      * vistazo sin bajar a la nevera. El nivel (0..4) lo apunta el dueño desde
      * la app: el termostato es mecanico y no manda señal a la P4. Se encienden
-     * DESDE ABAJO (nivel 1 = el de abajo; 4 = los cuatro; 0 = ninguno) y con
-     * el nivel sin apuntar (FRIGO_TERMO_SIN_DATO) no se enseña la columna:
-     * mejor nada que cuatro apagados que parecen un "0" que no es.
-     * El color y el halo son los mismos que los LEDs de los botones Camper
-     * (camper_led_paint), para que la pantalla hable un solo idioma. */
+     * DESDE ABAJO (nivel 1 = el de abajo; 4 = los cuatro; 0 = ninguno).
+     * Se ven SIEMPRE: sin nivel apuntado quedan apagados y con el aro tenue
+     * (termo_led_paint), porque esconderlos fue justo lo que dejo al dueño sin
+     * verlos el 14-dic. */
     ov->col_termo = lv_obj_create(fan_row);
     lv_obj_remove_style_all(ov->col_termo);
     lv_obj_set_size(ov->col_termo, 14, LV_SIZE_CONTENT);
@@ -1472,14 +1499,13 @@ static void ov_crea_card_frigo(ui_overview_view_t *ov, lv_obj_t *bottom_region)
         lv_obj_remove_style_all(led);
         lv_obj_set_size(led, 14, 14);
         lv_obj_set_style_radius(led, LV_RADIUS_CIRCLE, 0);
-        /* Apagado = gris del marco, igual que los LEDs camper. */
-        lv_obj_set_style_bg_color(led, UI_COLOR_CARD_BORDER, 0);
-        lv_obj_set_style_bg_opa(led, LV_OPA_COVER, 0);
         lv_obj_clear_flag(led, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_clear_flag(led, LV_OBJ_FLAG_SCROLLABLE);
+        /* Arrancan como "sin dato" (aro tenue) hasta que el render lea el
+         * nivel de la NVS en la primera vuelta. */
+        termo_led_paint(led, false, true);
         ov->led_termo[i] = led;
     }
-    lv_obj_add_flag(ov->col_termo, LV_OBJ_FLAG_HIDDEN);   /* hasta saber el nivel */
 
     /* Aro: gauge de 270 grados abierto por abajo (hueco centrado en las
      * 6 en punto), se llena en sentido horario desde abajo-izquierda. */
@@ -2056,21 +2082,23 @@ static void overview_render(ui_overview_view_t *ov)
         /* ── Los 4 LEDs del termostato (14-dic-2026) ────────────────────
          * Solo se repintan cuando cambia el nivel: esto corre cada 500 ms y
          * cada setter invalida. 'n' es 0..4 o FRIGO_TERMO_SIN_DATO (0xFF:
-         * todavia no se ha apuntado desde la app). */
+         * todavia no se ha apuntado desde la app, se pintan apagados y
+         * tenues). Una linea de log por cambio, que es lo que dice si el
+         * nivel llego y cual es sin tener que mirar la NVS. */
         if (ov->col_termo) {
             const uint8_t n = frigo_termo_get();
             const int t = (n <= FRIGO_TERMO_MAX) ? (int)n : -1;
             if (t != s_ov_last_termo) {
                 s_ov_last_termo = t;
-                if (t < 0) {
-                    lv_obj_add_flag(ov->col_termo, LV_OBJ_FLAG_HIDDEN);
-                } else {
-                    lv_obj_clear_flag(ov->col_termo, LV_OBJ_FLAG_HIDDEN);
-                    /* Nivel 1 = el de ABAJO (el ultimo del array). */
-                    for (int k = 1; k <= FRIGO_TERMO_MAX; k++)
-                        camper_led_paint(ov->led_termo[FRIGO_TERMO_MAX - k],
-                                         k <= t);
-                }
+                /* Nivel 1 = el de ABAJO (el ultimo del array). */
+                for (int k = 1; k <= FRIGO_TERMO_MAX; k++)
+                    termo_led_paint(ov->led_termo[FRIGO_TERMO_MAX - k],
+                                    t >= k, t < 0);
+                if (t < 0)
+                    ESP_LOGI("TERMO", "card frigo: termostato sin apuntar");
+                else
+                    ESP_LOGI("TERMO", "card frigo: termostato en nivel %d de %d",
+                             t, FRIGO_TERMO_MAX);
             }
         }
     }
