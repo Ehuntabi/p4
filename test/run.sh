@@ -37,6 +37,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_bombona_csv test/test_bombona_c
 echo "=== test del archivo completo de apuntes (vehiculo/apuntes.csv) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_apunte_archivo test/test_apunte_archivo.c main/data/apunte_archivo.c
 /tmp/test_apunte_archivo
+echo "=== test del saneador de UTF-8 (nombres de la tarjeta en las paginas) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_texto_utf8 test/test_texto_utf8.c main/data/texto_utf8.c
+/tmp/test_texto_utf8
 echo "=== test del publicador de .tmp (nombre bueno pisando al de antes) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_fs_publicar test/test_fs_publicar.c main/data/fs_publicar.c
 /tmp/test_fs_publicar

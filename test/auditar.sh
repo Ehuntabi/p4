@@ -1766,6 +1766,21 @@ done
     && ok "el parche de esp_hosted (buffers de paquete en PSRAM) esta y es ejecutable" \
     || mal "falta el parche de esp_hosted o su aplicador no es ejecutable"
 
+echo "=== 33. Las paginas del portal se pueden decodificar (UTF-8 valido) ==="
+# 12-dic-2026: UN nombre de carpeta de la tarjeta con un byte suelto (los nombres
+# son bytes de FAT) hizo que /data/viajes dejara de decodificarse y la app no
+# viera NINGUN viaje ("Unexpected extension byte at offset 6116"), ni los buenos.
+# Las paginas que pintan nombres de la tarjeta los tienen que sanear antes.
+grep -q 'data/texto_utf8.h' main/portal/config_server_viaje.c \
+    && ok "la pagina de viajes incluye el saneador de UTF-8" \
+    || mal "la pagina de viajes pinta nombres de la tarjeta sin sanear"
+awk '/char nombre_esc\[256 \* 6\]/,/html_escape\(nombre_valido/' main/portal/config_server_viaje.c | hay 'texto_utf8_sanea' \
+    && ok "los nombres de carpeta se sanean antes de html_escape" \
+    || mal "los nombres de carpeta se pintan sin sanear (pagina no decodificable)"
+grep -q 'test_texto_utf8' test/run.sh \
+    && ok "el saneador tiene prueba de host en la bateria" \
+    || mal "el saneador no esta en test/run.sh: podria romperse sin avisar"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

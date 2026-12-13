@@ -35,6 +35,7 @@
 #include "data/bombonas.h"
 #include "data/repostajes.h"
 #include "data/apunte_archivo.h"     /* el archivo completo (vehiculo/apuntes.csv) */
+#include "data/texto_utf8.h"        /* nombres de la tarjeta en UTF-8 valido */
 #include "data/fs_publicar.h"          /* .tmp -> nombre bueno pisando el de antes */
 #include "data/historicos_borrados.h"   /* lapidas: un apunte borrado no vuelve */
 #include "gps/gps.h"
@@ -6446,7 +6447,13 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
                  * La funcion ya existe en este fichero (url_decode de mas
                  * arriba): se decodifica EN SITIO y luego se escapa. */
                 url_decode(mv);
-                html_escape(mv, mh, sizeof(mh));
+                /* El motivo puede traer el nombre de un viaje (bytes de la
+                 * tarjeta). Se deja en UTF-8 valido antes de pintarlo: si un
+                 * byte suelto se cuela, la pagina ENTERA deja de decodificarse
+                 * y la app no puede leer ni los viajes buenos (12-dic-2026). */
+                char mv_sane[sizeof(mv)];
+                texto_utf8_sanea(mv, mv_sane, sizeof(mv_sane));
+                html_escape(mv_sane, mh, sizeof(mh));
                 httpd_resp_sendstr_chunk(req,
                     "<p style='color:#FFA726'>No se ha podido borrar: ");
                 httpd_resp_sendstr_chunk(req, mh);
@@ -6510,7 +6517,14 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
              * ocupa 6 (&quot;): 256*6/4 = 384 se quedaba corto y el nombre
              * salia a medias. Cabe de sobra en los 20 KB de pila del httpd. */
             char nombre_esc[256 * 6];
-            html_escape(ent->d_name, nombre_esc, sizeof(nombre_esc));
+            /* EL NOMBRE VA EN UTF-8 VALIDO (12-dic-2026). son bytes de FAT: si
+             * uno no forma UTF-8, la pagina (charset=utf-8) no se puede
+             * decodificar y la app pierde la lista ENTERA, no solo esa fila
+             * ("FormatException: Unexpected extension byte at offset 6116").
+             * Se sustituye el byte malo por '?' y se sigue. */
+            char nombre_valido[256];
+            texto_utf8_sanea(ent->d_name, nombre_valido, sizeof(nombre_valido));
+            html_escape(nombre_valido, nombre_esc, sizeof(nombre_esc));
             if (e == V_LISTO) {
                 snprintf(linea, sizeof(linea),
                     "<li class=ok><b>%s</b><div class=e>Listo</div>"
