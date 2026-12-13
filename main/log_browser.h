@@ -16,26 +16,10 @@ int  log_browser_list_dates(const char *dir,
                             char dates_out[][LOG_BROWSER_DATE_LEN],
                             int max);
 
-/* Frigo: entrada CSV
- * "timestamp,Ta,Tc,Te,fan_pct[,excedente_solar,min_solar_hoy,gas_hoy_g,termo]".
- * Devuelve nº de entradas. Las columnas del final son opcionales (un CSV viejo
- * no las trae y se rellenan con -1/0 segun el campo). */
-typedef struct {
-    int   hh;        /* hora local extraida del timestamp */
-    int   mm;
-    float t_aletas;  /* NAN si vacio */
-    float t_congel;
-    float t_exter;
-    int   fan_pct;
-    int   excedente_solar;   /* 0/1; 0 si el CSV no tiene la columna (formato viejo) */
-    int   min_solar_hoy;     /* minutos acumulados del dia con el frigo a 12V por
-                              * excedente solar; -1 si el CSV no trae la columna */
-    float gas_hoy_g;         /* gramos de gas estimados hoy hasta esa muestra;
-                              * -1 si el CSV no trae la columna (formato viejo) */
-    int   termo;             /* nivel del termostato 0..4 apuntado a mano;
-                              * -1 si el CSV no trae la columna (formato viejo)
-                              * o si en esa muestra no habia nivel apuntado */
-} frigo_log_entry_t;
+/* Frigo: la entrada y el parser de UNA linea viven en data/frigo_csv.h/.c, que
+ * es C puro y se prueba en el PC (test/test_frigo_csv.c). Aqui solo queda el
+ * lector del fichero (SD, cerrojo del bus, fechas). */
+#include "data/frigo_csv.h"
 
 int  log_browser_load_frigo(const char *path,
                             frigo_log_entry_t *out, int max);

@@ -1844,10 +1844,18 @@ if grep -q "s_ser_termo" main/ui/history/frigo_history_screen.c \
 else
     mal "la grafica del frigo no tiene la serie/selector del termostato"
 fi
-if grep -q "e->termo" main/log_browser.c; then
-    ok "el lector del CSV del frigo lee la columna termo"
+# El parser de la linea vive en data/frigo_csv.c (C puro) para poder probarlo
+# en el PC: log_browser se limita a abrir el fichero y llamarlo.
+if grep -q "frigo_csv_linea" main/log_browser.c \
+   && grep -q "out->termo" main/data/frigo_csv.c; then
+    ok "el lector del CSV del frigo usa el parser puro (lee la columna termo)"
 else
-    mal "log_browser no lee la columna termo del CSV del frigo"
+    mal "log_browser no usa data/frigo_csv.c o el parser no lee la columna termo"
+fi
+if grep -q "test_frigo_csv" test/run.sh; then
+    ok "el parser del CSV del frigo tiene prueba de host"
+else
+    mal "el parser del CSV del frigo se ha quedado sin prueba de host"
 fi
 
 echo

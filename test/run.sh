@@ -40,6 +40,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_apunte_archivo test/test_apunte
 echo "=== test de la media del congelador por nivel de termostato ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_termo_media test/test_termo_media.c main/data/termo_media.c -lm
 /tmp/test_termo_media
+echo "=== test del parser de una linea del registro del frigo (columnas opcionales) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_frigo_csv test/test_frigo_csv.c main/data/frigo_csv.c -lm
+/tmp/test_frigo_csv
 echo "=== test del saneador de UTF-8 (nombres de la tarjeta en las paginas) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_texto_utf8 test/test_texto_utf8.c main/data/texto_utf8.c
 /tmp/test_texto_utf8
