@@ -77,6 +77,14 @@ typedef struct {
     lv_obj_t *img_fan;           /* icono ventilador (animado, debajo 230V) */
     lv_obj_t *arc_fan;           /* aro-gauge del PWM 0..100 % alrededor del ventilador */
     int       fan_angle_deci;    /* angulo actual rotacion (0..3599) */
+    /* ── Los 4 LEDs del termostato (14-dic-2026) ──────────────────────
+     * A la derecha del ventilador, como los del frigo de verdad: el nivel
+     * 0..4 se apunta desde la app (el termostato es mecanico y no manda
+     * señal) y aqui solo se pinta, para compararlo con el de la nevera de un
+     * vistazo. led_termo[0] es el de ARRIBA (nivel 4) y el ultimo el de
+     * ABAJO (nivel 1); sin nivel apuntado (0xFF) no se enseña la columna. */
+    lv_obj_t *col_termo;         /* columna de los 4 LEDs */
+    lv_obj_t *led_termo[FRIGO_TERMO_MAX];
     /* ── Icono del altavoz de cada alarma ──────────────────────────────
      * Uno por tarjeta que puede estar en alarma, oculto mientras su alarma no
      * este activa. Ver alarm_mute_icono_cb() y refresh_mute_iconos().
@@ -115,6 +123,9 @@ static uint8_t s_ov_last_r1 = 0xFE;
 /* Ultima direccion pintada de la flecha de tendencia del congelador:
  * 0 = oculta, 1 = bajando, 2 = subiendo, -1 = aun sin pintar (ver create). */
 static int s_ov_trend_dir = -1;
+/* Ultimo nivel de termostato pintado en los LEDs de la card frigo:
+ * -2 = aun sin pintar (primera vuelta), -1 = sin apuntar (0xFF). */
+static int s_ov_last_termo = -2;
 static uint32_t now_ms(void) { return lv_tick_get(); }
 
 /* ── Estado Victron (device_state): texto, color y explicacion ──────
@@ -1411,16 +1422,64 @@ static void ov_crea_card_frigo(ui_overview_view_t *ov, lv_obj_t *bottom_region)
     lv_obj_set_style_pad_bottom(ov->ln_freezer_trend, 12, 0);
     lv_obj_add_flag(ov->ln_freezer_trend, LV_OBJ_FLAG_HIDDEN);
 
+    /* Fila del ventilador + los 4 LEDs del termostato (14-dic-2026). El
+     * ventilador se queda CENTRADO en la tarjeta (el titulo y la temperatura
+     * tambien lo estan) y los LEDs van al borde derecho de la fila, a la
+     * altura del aro: "a la derecha del ventilador" sin descolocar nada. */
+    lv_obj_t *fan_row = lv_obj_create(card_fridge);
+    lv_obj_remove_style_all(fan_row);
+    lv_obj_set_width(fan_row, lv_pct(100));
+    lv_obj_set_height(fan_row, 108);
+    lv_obj_clear_flag(fan_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(fan_row, LV_OBJ_FLAG_CLICKABLE);
+
     /* Ventilador (debajo dentro de la card): aro-gauge del PWM 0..100 %
      * con el ventilador girando en el centro. El nivel (0 gris ->
      * 50 naranja -> 100 rojo) lo lleva el aro; la aspa queda neutra. */
-    lv_obj_t *fan_wrap = lv_obj_create(card_fridge);
+    lv_obj_t *fan_wrap = lv_obj_create(fan_row);
     lv_obj_remove_style_all(fan_wrap);
     /* Ventilador más grande (06-nov-2026, pedido del dueño): 92 -> 108. El
      * hueco entre título/ventilador/temperatura baja de 16 a 12 para que
      * todo siga entrando en el alto de la tarjeta. */
     lv_obj_set_size(fan_wrap, 108, 108);
+    lv_obj_align(fan_wrap, LV_ALIGN_CENTER, 0, 0);
     lv_obj_clear_flag(fan_wrap, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* ── Los 4 LEDs del termostato (14-dic-2026) ────────────────────────
+     * Un espejo de los LEDs de verdad del frigo para compararlos de un
+     * vistazo sin bajar a la nevera. El nivel (0..4) lo apunta el dueño desde
+     * la app: el termostato es mecanico y no manda señal a la P4. Se encienden
+     * DESDE ABAJO (nivel 1 = el de abajo; 4 = los cuatro; 0 = ninguno) y con
+     * el nivel sin apuntar (FRIGO_TERMO_SIN_DATO) no se enseña la columna:
+     * mejor nada que cuatro apagados que parecen un "0" que no es.
+     * El color y el halo son los mismos que los LEDs de los botones Camper
+     * (camper_led_paint), para que la pantalla hable un solo idioma. */
+    ov->col_termo = lv_obj_create(fan_row);
+    lv_obj_remove_style_all(ov->col_termo);
+    lv_obj_set_size(ov->col_termo, 14, LV_SIZE_CONTENT);
+    lv_obj_set_layout(ov->col_termo, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(ov->col_termo, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(ov->col_termo, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(ov->col_termo, 8, 0);
+    lv_obj_clear_flag(ov->col_termo, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(ov->col_termo, LV_OBJ_FLAG_CLICKABLE);
+    /* A 8 px del borde derecho util (168) y del aro (que acaba en 138): 8 px
+     * de aire a cada lado. */
+    lv_obj_align(ov->col_termo, LV_ALIGN_RIGHT_MID, -8, 0);
+    for (int i = 0; i < FRIGO_TERMO_MAX; i++) {
+        lv_obj_t *led = lv_obj_create(ov->col_termo);
+        lv_obj_remove_style_all(led);
+        lv_obj_set_size(led, 14, 14);
+        lv_obj_set_style_radius(led, LV_RADIUS_CIRCLE, 0);
+        /* Apagado = gris del marco, igual que los LEDs camper. */
+        lv_obj_set_style_bg_color(led, UI_COLOR_CARD_BORDER, 0);
+        lv_obj_set_style_bg_opa(led, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(led, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(led, LV_OBJ_FLAG_SCROLLABLE);
+        ov->led_termo[i] = led;
+    }
+    lv_obj_add_flag(ov->col_termo, LV_OBJ_FLAG_HIDDEN);   /* hasta saber el nivel */
 
     /* Aro: gauge de 270 grados abierto por abajo (hueco centrado en las
      * 6 en punto), se llena en sentido horario desde abajo-izquierda. */
@@ -1479,6 +1538,7 @@ ui_device_view_t *ui_overview_view_create(ui_state_t *ui, lv_obj_t *parent)
     s_ov_last_s1 = 0xFE;
     s_ov_last_r1 = 0xFE;
     s_ov_trend_dir = -1;
+    s_ov_last_termo = -2;
     if (!ui || !parent) return NULL;
     ui_overview_view_t *ov = calloc(1, sizeof(*ov));
     if (!ov) return NULL;
@@ -1991,6 +2051,27 @@ static void overview_render(ui_overview_view_t *ov)
                                        ? UI_COLOR_GREEN : UI_COLOR_TEXT_DIM;
             if (lv_obj_get_style_img_recolor(ov->img_fan, 0).full != fan_col.full)
                 lv_obj_set_style_img_recolor(ov->img_fan, fan_col, 0);
+        }
+
+        /* ── Los 4 LEDs del termostato (14-dic-2026) ────────────────────
+         * Solo se repintan cuando cambia el nivel: esto corre cada 500 ms y
+         * cada setter invalida. 'n' es 0..4 o FRIGO_TERMO_SIN_DATO (0xFF:
+         * todavia no se ha apuntado desde la app). */
+        if (ov->col_termo) {
+            const uint8_t n = frigo_termo_get();
+            const int t = (n <= FRIGO_TERMO_MAX) ? (int)n : -1;
+            if (t != s_ov_last_termo) {
+                s_ov_last_termo = t;
+                if (t < 0) {
+                    lv_obj_add_flag(ov->col_termo, LV_OBJ_FLAG_HIDDEN);
+                } else {
+                    lv_obj_clear_flag(ov->col_termo, LV_OBJ_FLAG_HIDDEN);
+                    /* Nivel 1 = el de ABAJO (el ultimo del array). */
+                    for (int k = 1; k <= FRIGO_TERMO_MAX; k++)
+                        camper_led_paint(ov->led_termo[FRIGO_TERMO_MAX - k],
+                                         k <= t);
+                }
+            }
         }
     }
 

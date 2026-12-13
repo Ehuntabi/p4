@@ -1821,6 +1821,19 @@ grep -q 'test_termo_media' test/run.sh \
     && ok "la media por nivel tiene prueba de host en la bateria" \
     || mal "la media por nivel no tiene prueba de host"
 
+echo "=== 35. La card del frigo ensena el termostato apuntado (14-dic-2026) ==="
+# Los 4 LEDs de la card frigo son un espejo de los del termostato de verdad: el
+# nivel (0..4) lo apunta el dueno desde la app y la P4 lo pinta junto al
+# ventilador, para compararlo con la nevera de un vistazo. Si alguien quita la
+# columna o su refresco, la pantalla deja de ensenarlo sin que nada falle.
+if grep -q "col_termo" main/ui/views/view_overview.c \
+   && grep -q "frigo_termo_get" main/ui/views/view_overview.c \
+   && grep -q "FRIGO_TERMO_MAX" main/ui/views/view_overview.c; then
+    ok "la card frigo crea y refresca los 4 LEDs del nivel de termostato"
+else
+    mal "la card frigo no tiene los 4 LEDs del termostato (col_termo/frigo_termo_get)"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"
