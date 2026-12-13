@@ -63,13 +63,22 @@ static lv_chart_series_t *s_ser_fan        = NULL;
  * 0..1 propio sin romper la escala del fan%. Se dibuja como marca baja
  * (valor bajo del 0..100) solo en las muestras activas. */
 static lv_chart_series_t *s_ser_solar      = NULL;
+/* Nivel del termostato (0..4) que hay apuntado en cada muestra. Va en el eje
+ * secundario (0..100) escalado x25 para que se vea: nivel 1 = 25 ... 4 = 100,
+ * y -1 (sin apuntar o CSV viejo) = hueco. Se puede ocultar desde la leyenda
+ * como las demas series. */
+static lv_chart_series_t *s_ser_termo      = NULL;
+/* Botones 0..4 del termostato que van en esta pantalla (14-dic-2026): el nivel
+ * se puede cambiar desde aqui, que es donde el dueño se pone a mirar el
+ * registro. s_btn_termo[n] = boton del nivel n. */
+static lv_obj_t   *s_btn_termo[5] = {NULL};
 /* Leyenda-boton: cada elemento muestra/oculta su serie. Guardamos etiqueta,
  * punto y color para poder atenuarlos al ocultar. Estado por sesion de pantalla
  * (las series se recrean al abrir -> todo visible por defecto). */
-static lv_obj_t   *s_frigo_leg_lbl[5] = {NULL};
-static lv_obj_t   *s_frigo_leg_dot[5] = {NULL};
-static lv_color_t  s_frigo_leg_col[5];
-static bool        s_frigo_ser_hidden[5] = {false};
+static lv_obj_t   *s_frigo_leg_lbl[6] = {NULL};
+static lv_obj_t   *s_frigo_leg_dot[6] = {NULL};
+static lv_color_t  s_frigo_leg_col[6];
+static bool        s_frigo_ser_hidden[6] = {false};
 static lv_obj_t *s_frigo_lbl_date = NULL;    /* header con la fecha */
 static lv_obj_t *s_frigo_lbl_sol = NULL;     /* minutos de sol del dia mostrado */
 static lv_obj_t *s_frigo_lbl_gas = NULL;     /* gas estimado del dia mostrado */
@@ -154,6 +163,8 @@ static void frigo_chart_gesture_cb(lv_event_t *e);
 static void frigo_arrow_cb(lv_event_t *e);
 static void frigo_chart_touch_cb(lv_event_t *e);
 static void frigo_legend_toggle_cb(lv_event_t *e);
+static void frigo_termo_cb(lv_event_t *e);
+static void frigo_termo_pinta(void);
 static void frigo_apply_window(void);
 static void frigo_update_zoom_label(void);
 
@@ -172,10 +183,12 @@ static void frigo_chart_olvida_widgets(void)
     s_ser_exterior    = NULL;
     s_ser_fan         = NULL;
     s_ser_solar       = NULL;
-    for (int i = 0; i < 5; i++) {
+    s_ser_termo       = NULL;
+    for (int i = 0; i < 6; i++) {
         s_frigo_leg_lbl[i] = NULL;
         s_frigo_leg_dot[i] = NULL;
     }
+    for (int i = 0; i < 5; i++) s_btn_termo[i] = NULL;
     s_frigo_lbl_date  = NULL;
     s_frigo_lbl_sol   = NULL;
     s_frigo_lbl_gas   = NULL;
@@ -287,17 +300,20 @@ void ui_show_chart_screen(ui_state_t *ui)
      * el eje derecho, 0..100) en cada muestra en la que el frigo tiraba del
      * sol. Estaba en la grafica pero sin nombre en la leyenda, asi que no habia
      * forma de saber que era esa linea (visto el 13-sep-2026). */
-    const char *leyenda[] = {"Aletas", "Congel.", "Exter.", "Fan%", "Sol"};
+    const char *leyenda[] = {"Aletas", "Congel.", "Exter.", "Fan%", "Sol",
+                             "Termo"};
     lv_color_t colores[]  = {
         UI_COLOR_CYAN,
         UI_COLOR_RED,
         UI_COLOR_GREEN,
         UI_COLOR_ORANGE,
-        UI_COLOR_VIOLET      /* violeta: el ambar (0xE0900A) se confundia con
-                                     * el naranja del ventilador (0xFFAA00), visto
-                                     * el 13-sep-2026 */
+        UI_COLOR_VIOLET,     /* violeta: el ambar (0xE0900A) se confundia con
+                              * el naranja del ventilador (0xFFAA00), visto
+                              * el 13-sep-2026 */
+        UI_COLOR_TEXT_SOFT   /* Termo: blanco apagado, el unico color de la
+                              * paleta que no se repite en esta leyenda */
     };
-    const int n_leg = 5, paso_leg = 165, ancho_leg = 150;
+    const int n_leg = 6, paso_leg = 140, ancho_leg = 132;
     for (int i = 0; i < n_leg; i++) {
         s_frigo_leg_col[i]    = colores[i];
         s_frigo_ser_hidden[i] = false;
@@ -307,7 +323,7 @@ void ui_show_chart_screen(ui_state_t *ui)
         lv_obj_t *item = lv_obj_create(scr);
         lv_obj_remove_style_all(item);
         lv_obj_set_size(item, ancho_leg, 34);
-        /* Grupo centrado: n items de paso 165 ocupan ((n-1)*165 + 150) px. */
+        /* Grupo centrado: n items de paso 140 ocupan ((n-1)*140 + 132) px. */
         lv_obj_set_pos(item,
                        (LV_HOR_RES - ((n_leg - 1) * paso_leg + ancho_leg)) / 2 + i * paso_leg,
                        560);
@@ -358,11 +374,46 @@ void ui_show_chart_screen(ui_state_t *ui)
         lv_obj_align(hint, LV_ALIGN_TOP_RIGHT, -180, 74);
     }
 
+    /* ── Nivel del termostato (14-dic-2026) ────────────────────────────────
+     * El nivel del termostato se apunta a mano (el termostato es mecanico y no
+     * manda señal) y esta pantalla es donde el dueño se pone a mirar el
+     * registro: pedido suyo, el selector 0..4 vive AQUI, con el nivel de ahora
+     * resaltado, y la serie "Termo" de la grafica enseña el nivel de cada
+     * muestra del dia (escalado x25 sobre el eje derecho de 0..100, ver
+     * s_ser_termo). Cambiarlo afecta a las muestras NUEVAS: la linea se mueve
+     * con el siguiente apunte del registro, no hacia atras. */
+    {
+        lv_obj_t *lbl_termo = lv_label_create(scr);
+        lv_obj_set_style_text_font(lbl_termo, &lv_font_montserrat_20_es, 0);
+        lv_obj_set_style_text_color(lbl_termo, UI_COLOR_TEXT_SOFT, 0);
+        lv_label_set_text(lbl_termo, "Termostato:");
+        lv_obj_align(lbl_termo, LV_ALIGN_TOP_LEFT, 75, 118);
+
+        for (int i = 0; i < 5; i++) {
+            lv_obj_t *btn = lv_btn_create(scr);
+            lv_obj_set_size(btn, 44, 44);
+            lv_obj_set_style_radius(btn, 8, 0);
+            lv_obj_set_style_bg_color(btn, UI_COLOR_CARD_BORDER, 0);
+            lv_obj_t *lbl = lv_label_create(btn);
+            lv_label_set_text_fmt(lbl, "%d", i);
+            lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20_es, 0);
+            lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+            lv_obj_center(lbl);
+            lv_obj_add_event_cb(btn, frigo_termo_cb, LV_EVENT_CLICKED,
+                                (void *)(intptr_t)i);
+            lv_obj_align(btn, LV_ALIGN_TOP_LEFT, 75 + 150 + i * 52, 108);
+            s_btn_termo[i] = btn;
+        }
+        frigo_termo_pinta();
+    }
+
     /* Gráfica */
     s_chart = lv_chart_create(scr);
     /* Estrechado para dejar margen a las etiquetas de los dos ejes Y (LVGL las
-     * dibuja fuera del borde del chart): temp a la izquierda, fan% a la derecha. */
-    lv_obj_set_size(s_chart, LV_HOR_RES - 150, LV_VER_RES - 186);
+     * dibuja fuera del borde del chart): temp a la izquierda, fan% a la derecha.
+     * Alto: 44 px menos que antes para dejar la fila del termostato encima
+     * (14-dic-2026). */
+    lv_obj_set_size(s_chart, LV_HOR_RES - 150, LV_VER_RES - 230);
     lv_obj_align(s_chart, LV_ALIGN_BOTTOM_MID, 0, -76);
     lv_obj_clear_flag(s_chart, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_chart, frigo_chart_touch_cb, LV_EVENT_ALL, NULL);
@@ -392,6 +443,7 @@ void ui_show_chart_screen(ui_state_t *ui)
     s_ser_exterior   = lv_chart_add_series(s_chart, colores[2], LV_CHART_AXIS_PRIMARY_Y);
     s_ser_fan        = lv_chart_add_series(s_chart, colores[3], LV_CHART_AXIS_SECONDARY_Y);
     s_ser_solar      = lv_chart_add_series(s_chart, colores[4], LV_CHART_AXIS_SECONDARY_Y);
+    s_ser_termo      = lv_chart_add_series(s_chart, colores[5], LV_CHART_AXIS_SECONDARY_Y);
 
     /* Contenedor de labels horarios bajo el chart */
     s_frigo_xlabels = lv_obj_create(scr);
@@ -442,12 +494,13 @@ void ui_show_chart_screen(ui_state_t *ui)
 static void frigo_legend_toggle_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i < 0 || i >= 5 || !s_chart) return;
+    if (i < 0 || i >= 6 || !s_chart) return;
     lv_chart_series_t *ser = (i == 0) ? s_ser_aletas
                            : (i == 1) ? s_ser_congelador
                            : (i == 2) ? s_ser_exterior
                            : (i == 3) ? s_ser_fan
-                                      : s_ser_solar;
+                           : (i == 4) ? s_ser_solar
+                                      : s_ser_termo;
     if (!ser) return;
     bool hide = !s_frigo_ser_hidden[i];
     s_frigo_ser_hidden[i] = hide;
@@ -458,6 +511,38 @@ static void frigo_legend_toggle_cb(lv_event_t *e)
     if (s_frigo_leg_dot[i])
         lv_obj_set_style_bg_opa(s_frigo_leg_dot[i],
             hide ? LV_OPA_30 : LV_OPA_COVER, 0);
+}
+
+/* Resalta el boton del nivel que tiene ahora el termostato (0..4) y deja el
+ * resto en gris, igual que el segmented control del panel del frigo. */
+static void frigo_termo_pinta(void)
+{
+    const uint8_t n = frigo_termo_get();
+    const int lvl = (n <= 4) ? (int)n : -1;
+    for (int i = 0; i < 5; i++) {
+        if (!s_btn_termo[i]) continue;
+        lv_obj_set_style_bg_color(s_btn_termo[i],
+            (i == lvl) ? UI_COLOR_CYAN : UI_COLOR_CARD_BORDER, 0);
+    }
+}
+
+/* Toca un nivel 0..4: se guarda en la NVS (frigo_termo_set) y se resalta. El
+ * CSV y las medias por nivel lo cogen en la siguiente muestra; los LEDs de la
+ * card del congelador, en cuanto se vuelve a la vista principal (se repinta
+ * dos veces por segundo). */
+static void frigo_termo_cb(lv_event_t *e)
+{
+    const int n = (int)(intptr_t)lv_event_get_user_data(e);
+    if (n < 0 || n > 4) return;
+    if (frigo_termo_set((uint8_t)n) != ESP_OK) {
+        ESP_LOGW(TAG_UI, "termostato: no se pudo guardar el nivel %d", n);
+        return;
+    }
+    /* Un jingle corto de confirmacion, como el resto de ajustes que se tocan
+     * con el dedo. Se ENCOLA (ui_enqueue_jingle): audio_play_jingle bloquea
+     * ~300 ms y aqui estamos en la tarea de LVGL. */
+    ui_enqueue_jingle(AUDIO_JINGLE_CONFIRM, false);
+    frigo_termo_pinta();
 }
 
 /* `base` = indice global de la primera muestra de HOY, `n` = cuantas hay. Los
@@ -642,6 +727,10 @@ static void frigo_paint_day(void)
         lv_chart_set_value_by_id(s_chart, s_ser_fan, idx, e->fan_pct);
         lv_chart_set_value_by_id(s_chart, s_ser_solar, idx,
             e->excedente_solar ? 3 : LV_CHART_POINT_NONE);
+        /* Termostato: nivel x25 sobre el eje derecho (0..100) para que se vea;
+         * -1 (sin apuntar o CSV de antes de la columna) = hueco. */
+        lv_chart_set_value_by_id(s_chart, s_ser_termo, idx,
+            (e->termo < 0) ? LV_CHART_POINT_NONE : (int16_t)(e->termo * 25));
     }
     frigo_apply_temp_range(t_min, t_max);
     update_frigo_xlabels_from_buf(n);
@@ -768,6 +857,7 @@ static void frigo_chart_load_day(void)
     lv_chart_set_all_value(s_chart, s_ser_exterior,   LV_CHART_POINT_NONE);
     lv_chart_set_all_value(s_chart, s_ser_fan,        LV_CHART_POINT_NONE);
     lv_chart_set_all_value(s_chart, s_ser_solar,      LV_CHART_POINT_NONE);
+    lv_chart_set_all_value(s_chart, s_ser_termo,      LV_CHART_POINT_NONE);
 
     time_t frigo_now = time(NULL);
     struct tm frigo_lt;
@@ -809,6 +899,8 @@ static void frigo_chart_load_day(void)
             lv_chart_set_value_by_id(s_chart, s_ser_fan, idx, e->fan_percent);
             lv_chart_set_value_by_id(s_chart, s_ser_solar, idx,
                 e->excedente_solar ? 3 : LV_CHART_POINT_NONE);
+            lv_chart_set_value_by_id(s_chart, s_ser_termo, idx,
+                (e->termo < 0) ? LV_CHART_POINT_NONE : (int16_t)(e->termo * 25));
         }
         frigo_apply_temp_range(t_min, t_max);
         /* Sol de hoy: tambien aqui. Sin RTC no hay CSV que leer, pero el anillo de

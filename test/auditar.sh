@@ -1833,6 +1833,22 @@ if grep -q "col_termo" main/ui/views/view_overview.c \
 else
     mal "la card frigo no tiene los 4 LEDs del termostato (col_termo/frigo_termo_get)"
 fi
+# Y la grafica del frigo (la que se abre tocando la card): la serie "Termo" con
+# el nivel de cada muestra y los botones 0..4 para cambiarlo desde ahi. Es lo
+# que se pidio el 14-dic: mirar el registro y cambiar el nivel en el mismo sitio.
+if grep -q "s_ser_termo" main/ui/history/frigo_history_screen.c \
+   && grep -q "s_btn_termo" main/ui/history/frigo_history_screen.c \
+   && grep -q "frigo_termo_set" main/ui/history/frigo_history_screen.c \
+   && grep -q "e->termo" main/ui/history/frigo_history_screen.c; then
+    ok "la grafica del frigo pinta la serie Termo y tiene el selector 0..4"
+else
+    mal "la grafica del frigo no tiene la serie/selector del termostato"
+fi
+if grep -q "e->termo" main/log_browser.c; then
+    ok "el lector del CSV del frigo lee la columna termo"
+else
+    mal "log_browser no lee la columna termo del CSV del frigo"
+fi
 
 echo
 if [ "$fallos" -eq 0 ]; then

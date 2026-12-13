@@ -16,8 +16,10 @@ int  log_browser_list_dates(const char *dir,
                             char dates_out[][LOG_BROWSER_DATE_LEN],
                             int max);
 
-/* Frigo: entrada CSV "timestamp,Ta,Tc,Te,fan_pct[,excedente_solar,min_solar_hoy]".
- * Devuelve nº de entradas. */
+/* Frigo: entrada CSV
+ * "timestamp,Ta,Tc,Te,fan_pct[,excedente_solar,min_solar_hoy,gas_hoy_g,termo]".
+ * Devuelve nº de entradas. Las columnas del final son opcionales (un CSV viejo
+ * no las trae y se rellenan con -1/0 segun el campo). */
 typedef struct {
     int   hh;        /* hora local extraida del timestamp */
     int   mm;
@@ -30,6 +32,9 @@ typedef struct {
                               * excedente solar; -1 si el CSV no trae la columna */
     float gas_hoy_g;         /* gramos de gas estimados hoy hasta esa muestra;
                               * -1 si el CSV no trae la columna (formato viejo) */
+    int   termo;             /* nivel del termostato 0..4 apuntado a mano;
+                              * -1 si el CSV no trae la columna (formato viejo)
+                              * o si en esa muestra no habia nivel apuntado */
 } frigo_log_entry_t;
 
 int  log_browser_load_frigo(const char *path,

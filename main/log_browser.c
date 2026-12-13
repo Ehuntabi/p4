@@ -282,8 +282,8 @@ int log_browser_load_frigo(const char *path,
     if (!lb_linea(&r, line, sizeof(line))) { lb_cerrar(&r); if (sdl) camera_sd_bus_unlock(); return 0; }
     int n = 0;
     while (n < max && lb_linea(&r, line, sizeof(line))) {
-        char *fields[8] = {0};
-        int nf = csv_split(line, fields, 8);
+        char *fields[9] = {0};
+        int nf = csv_split(line, fields, 9);
         if (nf < 5) continue;
         frigo_log_entry_t *e = &out[n];
         if (!parse_hhmm(fields[0], &e->hh, &e->mm)) continue;
@@ -297,6 +297,10 @@ int log_browser_load_frigo(const char *path,
         e->min_solar_hoy   = (nf >= 7 && fields[6][0]) ? atoi(fields[6]) : -1;
         /* -1 = el fichero es de antes de la columna del gas. */
         e->gas_hoy_g       = (nf >= 8 && fields[7][0]) ? strtof(fields[7], NULL) : -1.0f;
+        /* -1 = el fichero es de antes de la columna del termostato (o esa
+         * muestra es de cuando no habia nivel apuntado: el CSV escribe -1).
+         * La grafica lo pinta como hueco, no como un nivel 0. */
+        e->termo           = (nf >= 9 && fields[8][0]) ? atoi(fields[8]) : -1;
         n++;
     }
     lb_cerrar(&r);
