@@ -801,7 +801,7 @@ static void frigo_loader_task(void *arg)
         if (s_frigo_req_dates) {
             s_frigo_req_dates = false;
             int n = log_browser_list_dates("/sdcard/frigo",
-                                           s_frigo_dates, LOG_BROWSER_MAX_DATES);
+                                           s_frigo_dates, LOG_BROWSER_MAX_DATES, NULL);
             if (n > 0) {
                 char today[11];
                 today_ymd(today);
@@ -838,8 +838,11 @@ static void frigo_loader_task(void *arg)
             }
             char path[64];
             snprintf(path, sizeof(path), "/sdcard/frigo/%s.csv", date);
-            int n = s_frigo_buf ? log_browser_load_frigo(path, s_frigo_buf, FRIGO_LOG_MAX_ENTRIES) : 0;
-            const bool incompleta = log_browser_hubo_error();
+            int n = 0;
+            bool incompleta = false;
+            if (s_frigo_buf)
+                n = log_browser_load_frigo(path, s_frigo_buf, FRIGO_LOG_MAX_ENTRIES,
+                                           &incompleta);
             if (incompleta) ESP_LOGW(TAG_UI, "%s: lectura parcial de la SD", path);
             if (idx < 0 && s_frigo_buf) frigo_append_ring_tail(s_frigo_buf, &n, FRIGO_LOG_MAX_ENTRIES);
 

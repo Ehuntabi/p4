@@ -18,12 +18,6 @@
 
 static const char *TAG = "LOG_BROWSER";
 
-/* #11 de la auditoria SD del 12-dic-2026: antes una lectura cortada (error de
- * read, cierre o cerrojo perdido a mitad) se devolvia como si el dia entero
- * estuviera leido. Ahora se apunta y quien llama puede marcarlo. */
-static bool s_ultimo_error;
-bool log_browser_hubo_error(void) { return s_ultimo_error; }
-
 /* Lineas que se leen entre dos cesiones de CPU en log_browser_load_battery.
  *
  * El CSV de un dia de bateria son ~8640 muestras por fuente (una cada 10 s, ver
@@ -64,6 +58,7 @@ typedef struct {
     size_t pos;        /* donde empieza la siguiente linea sin consumir */
     size_t fin_pos;    /* hasta donde hay datos en buf */
     bool   fin;        /* el fichero se acabo */
+    bool   error;      /* open/read/close fallaron de verdad (#11) */
 } lb_reader_t;
 
 static bool lb_abrir(lb_reader_t *r, const char *path)
@@ -71,7 +66,7 @@ static bool lb_abrir(lb_reader_t *r, const char *path)
     memset(r, 0, sizeof *r);
     r->fd = open(path, O_RDONLY);
     if (r->fd < 0) {
-        if (errno != ENOENT) s_ultimo_error = true;
+        if (errno != ENOENT) r->error = true;
         return false;
     }
     /* LB_LINEA_MAX de mas para poder mover una linea a medias al principio */
@@ -79,7 +74,7 @@ static bool lb_abrir(lb_reader_t *r, const char *path)
     if (!r->buf) {
         close(r->fd);
         r->fd = -1;
-        s_ultimo_error = true;
+        r->error = true;
         return false;
     }
     /* CONTAR LA LECTURA (tanda 4 de la auditoria del 18-oct-2026): "Soltar
@@ -93,7 +88,7 @@ static bool lb_abrir(lb_reader_t *r, const char *path)
 static void lb_cerrar(lb_reader_t *r)
 {
     if (r->fd >= 0) {
-        close(r->fd);
+        if (close(r->fd) != 0) r->error = true;
         sd_reader_cerrar();   /* solo si de verdad estaba abierto (ver lb_abrir) */
     }
     if (r->buf) free(r->buf);
@@ -134,7 +129,7 @@ static char *lb_linea(lb_reader_t *r, char *linea, size_t sz)
         }
         ssize_t n = read(r->fd, r->buf + r->fin_pos, LB_BLOQUE - r->fin_pos);
         if (n < 0) {
-            s_ultimo_error = true;
+            r->error = true;
             r->fin = true;
         } else if (n == 0) {
             r->fin = true;
@@ -146,15 +141,15 @@ static char *lb_linea(lb_reader_t *r, char *linea, size_t sz)
 
 int log_browser_list_dates(const char *dir,
                            char dates_out[][LOG_BROWSER_DATE_LEN],
-                           int max)
+                           int max, bool *error)
 {
+    if (error) *error = false;
     if (!dir || !dates_out || max <= 0) return 0;
-    s_ultimo_error = false;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar el barrido de dir con el GDMA de la camara */
-    if (!sdl) { s_ultimo_error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
+    if (!sdl) { if (error) *error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
     DIR *d = opendir(dir);
     if (!d) {
-        if (errno != ENOENT) s_ultimo_error = true;
+        if (errno != ENOENT && error) *error = true;
         if (sdl) camera_sd_bus_unlock();
         ESP_LOGW(TAG, "opendir %s: %s", dir, strerror(errno));
         return 0;
@@ -169,7 +164,13 @@ int log_browser_list_dates(const char *dir,
     char muestra[3][32];
     int n_muestra = 0;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
+    for (;;) {
+        errno = 0;
+        ent = readdir(d);
+        if (!ent) {
+            if (errno != 0 && error) *error = true;
+            break;
+        }
         const char *name = ent->d_name;
         total++;
         /* Solo "YYYY-MM-DD.csv": 14 chars */
@@ -210,7 +211,7 @@ int log_browser_list_dates(const char *dir,
         memcpy(dates_out[pos], day, LOG_BROWSER_DATE_LEN);
         n++;
     }
-    closedir(d);
+    if (closedir(d) != 0 && error) *error = true;
     if (sdl) camera_sd_bus_unlock();
     ESP_LOGI(TAG, "%s: readdir dio %d entradas -> %d fechas, %d descartadas%s%s%s%s%s%s",
              dir, total, n, descartadas,
@@ -284,21 +285,27 @@ static int csv_split(char *line, char *fields[], int max_fields)
 }
 
 int log_browser_load_frigo(const char *path,
-                           frigo_log_entry_t *out, int max)
+                           frigo_log_entry_t *out, int max, bool *error)
 {
+    if (error) *error = false;
     if (!path || !out || max <= 0) return 0;
-    s_ultimo_error = false;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar SD con el GDMA de la camara */
-    if (!sdl) { s_ultimo_error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
+    if (!sdl) { if (error) *error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
     lb_reader_t r;
     if (!lb_abrir(&r, path)) {
+        if (error) *error = r.error;
         camera_sd_bus_unlock();
         ESP_LOGW(TAG, "abrir %s: %s", path, strerror(errno));
         return 0;
     }
     char line[LB_LINEA_MAX];
     /* Saltar cabecera */
-    if (!lb_linea(&r, line, sizeof(line))) { lb_cerrar(&r); if (sdl) camera_sd_bus_unlock(); return 0; }
+    if (!lb_linea(&r, line, sizeof(line))) {
+        lb_cerrar(&r);
+        if (error) *error = r.error;
+        if (sdl) camera_sd_bus_unlock();
+        return 0;
+    }
     int n = 0;
     while (n < max && lb_linea(&r, line, sizeof(line))) {
         /* El parser de la linea vive en data/frigo_csv.c (C puro, con prueba de
@@ -307,27 +314,35 @@ int log_browser_load_frigo(const char *path,
         n++;
     }
     lb_cerrar(&r);
+    if (error) *error = r.error;
+    if (r.error) ESP_LOGW(TAG, "%s: lectura parcial (%d entradas)", path, n);
     if (sdl) camera_sd_bus_unlock();
     return n;
 }
 
 int log_browser_load_battery(const char *path,
                              battery_log_entry_t *const *out, int max,
-                             int *n_out)
+                             int *n_out, bool *error)
 {
+    if (error) *error = false;
     if (!path || !out || !n_out || max <= 0) return 0;
-    s_ultimo_error = false;
     for (int s = 0; s < BH_SRC_COUNT; ++s) n_out[s] = 0;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar SD con el GDMA de la camara */
-    if (!sdl) { s_ultimo_error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
+    if (!sdl) { if (error) *error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
     lb_reader_t r;
     if (!lb_abrir(&r, path)) {
+        if (error) *error = r.error;
         camera_sd_bus_unlock();
         ESP_LOGW(TAG, "abrir %s: %s", path, strerror(errno));
         return 0;
     }
     char line[LB_LINEA_MAX];
-    if (!lb_linea(&r, line, sizeof(line))) { lb_cerrar(&r); camera_sd_bus_unlock(); return 0; }
+    if (!lb_linea(&r, line, sizeof(line))) {
+        lb_cerrar(&r);
+        if (error) *error = r.error;
+        camera_sd_bus_unlock();
+        return 0;
+    }
     int n = 0;
     int since_yield = 0;
     bool have_lock = true;
@@ -346,7 +361,7 @@ int log_browser_load_battery(const char *path,
             if (!camera_sd_bus_lock(3000)) {
                 ESP_LOGW(TAG, "%s: bus SD ocupado a mitad; devuelvo %d entradas",
                          path, n);
-                s_ultimo_error = true;
+                r.error = true;
                 break;   /* se devuelve lo leido, pero la pantalla lo marca parcial */
             }
             have_lock = true;
@@ -390,10 +405,11 @@ int log_browser_load_battery(const char *path,
      * peor: fuga de descriptor y del buffer de stdio). */
     if (!have_lock) {
         have_lock = camera_sd_bus_lock(3000);
-        if (!have_lock) s_ultimo_error = true;
+        if (!have_lock) r.error = true;
     }
     lb_cerrar(&r);
+    if (error) *error = r.error;
     if (have_lock) camera_sd_bus_unlock();
-    if (s_ultimo_error) ESP_LOGW(TAG, "%s: lectura parcial (%d entradas)", path, n);
+    if (r.error) ESP_LOGW(TAG, "%s: lectura parcial (%d entradas)", path, n);
     return n;
 }

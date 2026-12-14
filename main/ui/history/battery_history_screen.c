@@ -100,7 +100,7 @@ static battery_log_entry_t *s_bh_buf[BH_SRC_COUNT] = {NULL};
  * pan/zoom). -2 = cache vacia O carga en curso; ver bh_loader_task. */
 static int s_bh_loaded_idx = -2;
 static int s_bh_loaded_n[BH_SRC_COUNT] = {0};
-/* La ultima lectura de la SD se quedo a medias (log_browser_hubo_error): se
+/* La ultima lectura de la SD se quedo a medias (error de log_browser): se
  * pinta el dia igualmente pero la fecha lo dice, para no dar un CSV cortado
  * por bueno (#11 de la auditoria SD del 12-dic-2026). */
 static bool s_bh_incompleta = false;
@@ -740,7 +740,7 @@ static void bh_loader_task(void *arg)
         if (s_bh_req_dates) {
             s_bh_req_dates = false;
             int n = log_browser_list_dates("/sdcard/bateria",
-                                           s_bh_dates, LOG_BROWSER_MAX_DATES);
+                                           s_bh_dates, LOG_BROWSER_MAX_DATES, NULL);
             if (n > 0) {
                 char today[11];
                 today_ymd(today);
@@ -782,8 +782,9 @@ static void bh_loader_task(void *arg)
             snprintf(path, sizeof(path), "/sdcard/bateria/%s.csv", date);
             int n[BH_SRC_COUNT] = {0};
             int64_t t0 = esp_timer_get_time();
-            log_browser_load_battery(path, s_bh_buf, BH_LOG_MAX_ENTRIES, n);
-            const bool incompleta = log_browser_hubo_error();
+            bool incompleta = false;
+            log_browser_load_battery(path, s_bh_buf, BH_LOG_MAX_ENTRIES, n,
+                                     &incompleta);
             if (incompleta) ESP_LOGW(TAG_UI, "%s: lectura parcial de la SD", path);
             int from_sd = n[0] + n[1] + n[2] + n[3];
             if (idx < 0) bh_append_ring_tail(n);

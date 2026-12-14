@@ -93,6 +93,7 @@ static char *read_file_to_buf(const char *path, size_t *out_len, bool *error)
 
     if (!camera_sd_bus_lock(3000)) { if (error) *error = true; return NULL; }
     FILE *f = fopen(path, "rb");
+    const int e_open = errno;
     /* A9-02 (auditoria del 29-nov-2026): este lector troceado soltaba el cerrojo
      * entre trozos SIN contarse como lector: "Soltar tarjeta" cabia en el hueco
      * y desmontaba con el FILE* abierto -> el SVG se servia truncado. Se
@@ -100,13 +101,17 @@ static char *read_file_to_buf(const char *path, size_t *out_len, bool *error)
      * y se cierra el contador en TODOS los caminos que cierran el fichero. */
     if (f) sd_reader_abrir();
     camera_sd_bus_unlock();
-    if (!f) return NULL;
+    if (!f) {
+        if (error && e_open != ENOENT) *error = true;
+        return NULL;
+    }
 
     /* PSRAM: hasta 3MB no cabe con margen en la RAM interna (compartida con
      * pila LVGL, WiFi, camara...). Mismo criterio que el resto de buffers
      * grandes del proyecto (log_capture, thumbnails de camara). */
     char *buf = heap_caps_malloc(st.st_size + 1, MALLOC_CAP_SPIRAM);
     if (!buf) {
+        if (error) *error = true;   /* sin memoria no es "no hay fichero" */
         /* El fclose SI tiene que ocurrir (fuga de fd si no), asi que se espera
          * al cerrojo en vez de saltarselo -- pero acotado: un bus SD atascado
          * de verdad no puede colgar esto para siempre (worker httpd, pocos

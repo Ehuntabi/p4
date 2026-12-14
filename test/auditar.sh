@@ -2021,9 +2021,11 @@ if awk '/^static void borrar_modal_cb/,/^}/' main/ui/settings/repostaje_historia
 else
     mal "borrar repostajes vuelve a hacer NVS/SD en el callback de LVGL"
 fi
-grep -q 'xTaskCreate(backup_tarea' main/ui/settings/settings_panel.c \
-    && grep -q 'static void backup_tarea' main/ui/settings/settings_panel.c \
-    && ! awk '/^static void backup_export_cb/,/^}/' main/ui/settings/settings_panel.c \
+awk '/^static void backup_tarea/,/^}/' main/ui/settings/settings_panel.c \
+    | hay 'config_backup_export' \
+    && awk '/^static void backup_lanzar/,/^}/' main/ui/settings/settings_panel.c \
+    | hay 'xTaskCreate(backup_tarea' \
+    && ! awk '/^static void backup_lanzar/,/^}/' main/ui/settings/settings_panel.c \
     | hay 'config_backup_export' \
     && ok "exportar/importar configuracion corre en la tarea bak_sd" \
     || mal "exportar/importar configuracion vuelve a hacer SD/NVS en LVGL"
@@ -2035,7 +2037,9 @@ grep -q 'xTaskCreate(soltar_tarjeta_tarea' main/ui/settings/trip_manager.c \
 grep -q 'xTaskCreate(reboot_tarea' main/ui/settings/settings_about.c \
     && ! awk '/^static void do_reboot_action/,/^}/' main/ui/settings/settings_about.c \
     | hay 'ui_flush_all_before_restart' \
-    && ok "el boton Reiniciar vuelca en la tarea reboot, no en LVGL" \
+    && ! awk '/^static void reboot_tarea/,/^}/' main/ui/settings/settings_about.c \
+    | hay 'lv_' \
+    && ok "el boton Reiniciar vuelca en la tarea reboot (sin LVGL), no en el callback" \
     || mal "el boton Reiniciar vuelve a volcar en LVGL"
 NERR=$(grep -c 'if (!csv && err_io)' main/portal/charts_svg.c || true)
 grep -q 'if (n != (size_t)st.st_size) ok = false;' main/portal/charts_svg.c \
@@ -2054,10 +2058,12 @@ grep -q 'static bool sumar_carpeta' main/portal/config_server_gastos.c \
     && grep -q 'if (!sd_ok)' main/portal/config_server_gastos.c \
     && ok "/api/gastos contesta 500 si alguna lectura de la SD se corta" \
     || mal "/api/gastos vuelve a dar 200 con un total parcial"
-grep -q 'log_browser_hubo_error' main/log_browser.c \
-    && grep -q 'log_browser_hubo_error' main/ui/history/battery_history_screen.c \
-    && grep -q 'log_browser_hubo_error' main/ui/history/frigo_history_screen.c \
-    && ok "log_browser marca lecturas cortas y los historicos lo enseñan (parcial)" \
+grep -q 'bool \*error' main/log_browser.h \
+    && grep -q 'log_browser_load_battery(path, s_bh_buf, BH_LOG_MAX_ENTRIES, n,' main/ui/history/battery_history_screen.c \
+    && grep -q 'log_browser_load_frigo(path, s_frigo_buf, FRIGO_LOG_MAX_ENTRIES,' main/ui/history/frigo_history_screen.c \
+    && grep -q '(parcial)' main/ui/history/battery_history_screen.c \
+    && grep -q '(parcial)' main/ui/history/frigo_history_screen.c \
+    && ok "log_browser marca lecturas cortas por llamada y los historicos lo enseñan" \
     || mal "log_browser vuelve a tratar una lectura corta como un dia completo"
 
 

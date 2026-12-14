@@ -177,6 +177,9 @@ static void reboot_tarea(void *arg)
 
 static void do_reboot_action(void)
 {
+    static volatile bool s_reinicio_en_curso = false;
+    if (s_reinicio_en_curso) return;   /* doble toque: ya se esta reiniciando */
+    s_reinicio_en_curso = true;
     ESP_LOGW(TAG_SETTINGS, "Reboot confirmed by user");
     if (xTaskCreate(reboot_tarea, "reboot", 12288, NULL, 3, NULL) != pdPASS) {
         /* Si no hay memoria para la tarea, el boton no puede quedarse muerto:

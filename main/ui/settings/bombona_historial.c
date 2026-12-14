@@ -174,9 +174,10 @@ static bool      s_borrar_es_compra = false;
 /* El borrado se ejecuta en hist_task, no en el callback de LVGL (auditoria SD
  * del 12-dic-2026, #8): escribir NVS y rehacer el CSV de la SD con el cerrojo
  * del bus tomado congela la pantalla si la tarjeta esta ocupada. */
-static volatile bool s_borrar_pend = false;
+static bool          s_borrar_pend = false;
 static uint32_t      s_borrar_epoch_pend = 0;
 static bool          s_borrar_compra_pend = false;
+static portMUX_TYPE  s_borrar_mux = portMUX_INITIALIZER_UNLOCKED;
 static void hist_pintar(void);
 static void hist_recargar(void);
 
@@ -184,17 +185,22 @@ static void borrar_modal_cb(lv_event_t *e)
 {
     const bool confirma = (lv_event_get_user_data(e) != NULL);
     if (confirma) {
-        if (s_task && !s_borrar_pend) {
-            s_borrar_epoch_pend = s_borrar_epoch;
-            s_borrar_compra_pend = s_borrar_es_compra;
-            s_borrar_pend = true;
-            xTaskNotifyGive(s_task);   /* el borrado lo hace hist_task */
-        } else if (!s_task) {
+        if (!s_task) {
             if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
             ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
                 "La tarea del historico no esta viva.\nPrueba a cerrar y abrir.");
             return;
         }
+        bool lanzar = false;
+        taskENTER_CRITICAL(&s_borrar_mux);
+        if (!s_borrar_pend) {
+            s_borrar_epoch_pend = s_borrar_epoch;
+            s_borrar_compra_pend = s_borrar_es_compra;
+            s_borrar_pend = true;
+            lanzar = true;
+        }
+        taskEXIT_CRITICAL(&s_borrar_mux);
+        if (lanzar) xTaskNotifyGive(s_task);   /* el borrado lo hace hist_task */
         /* Si ya hay un borrado en curso se ignora el segundo toque: el modal se
          * cierra y hist_task repintara cuando acabe el primero. */
     }
@@ -544,10 +550,18 @@ static void hist_task(void *arg)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
+        bool pend = false;
+        uint32_t ep = 0;
+        bool compra = false;
+        taskENTER_CRITICAL(&s_borrar_mux);
         if (s_borrar_pend) {
-            const uint32_t ep = s_borrar_epoch_pend;
-            const bool compra = s_borrar_compra_pend;
+            ep = s_borrar_epoch_pend;
+            compra = s_borrar_compra_pend;
             s_borrar_pend = false;
+            pend = true;
+        }
+        taskEXIT_CRITICAL(&s_borrar_mux);
+        if (pend) {
             const bool ok = compra ? bombonas_compra_borrar(ep)
                                    : bombonas_cambio_borrar(ep);
             if (!ok && lvgl_port_lock(1000)) {

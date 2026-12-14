@@ -164,9 +164,20 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
     bool sd_ok = true;
     DIR *d = opendir(VIAJES_DIR);
     if (d) {
-        struct dirent *e;
-        errno = 0;
-        while ((e = readdir(d))) {
+        /* errno se limpia JUSTO antes de cada readdir: si se dejara el de
+         * stat() o el de un fopen de dentro del bucle, al llegar al final
+         * (readdir devuelve NULL sin tocar errno) pareceria un error de
+         * readdir y se contestaria un 500 falso (arbitraje del 14-dic). */
+        for (;;) {
+            errno = 0;
+            struct dirent *e = readdir(d);
+            if (!e) {
+                if (errno != 0) {
+                    sd_ok = false;
+                    ESP_LOGW(TAG, "readdir de %s fallo: %s", VIAJES_DIR, strerror(errno));
+                }
+                break;
+            }
             if (e->d_name[0] == '.') continue;
             char carpeta[sizeof(VIAJES_DIR) + 256];
             snprintf(carpeta, sizeof(carpeta), VIAJES_DIR "/%s", e->d_name);
@@ -180,9 +191,7 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
                 mes[7] = 0;
             }
             if (!sumar_carpeta(g, carpeta, mes)) sd_ok = false;
-            errno = 0;
         }
-        if (errno != 0) { sd_ok = false; ESP_LOGW(TAG, "readdir de %s fallo", VIAJES_DIR); }
         if (closedir(d) != 0) sd_ok = false;
     } else {
         if (errno != ENOENT) sd_ok = false;

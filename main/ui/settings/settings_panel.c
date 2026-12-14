@@ -1366,8 +1366,9 @@ void ui_settings_panel_refresh_victron_devices(ui_state_t *ui)
  * vive en una pagina de Ajustes que se crea una sola vez, asi que el puntero
  * sigue siendo valido; aun asi se comprueba s_bak_status_lbl bajo el cerrojo. */
 enum { BAK_TAREA_EXPORTAR = 1, BAK_TAREA_IMPORTAR = 2 };
-static TaskHandle_t s_bak_task = NULL;
+static volatile TaskHandle_t s_bak_task = NULL;
 static lv_obj_t *s_bak_status_lbl = NULL;
+static portMUX_TYPE s_bak_mux = portMUX_INITIALIZER_UNLOCKED;
 
 static void backup_tarea(void *arg)
 {
@@ -1405,7 +1406,9 @@ static void backup_tarea(void *arg)
         vTaskDelay(pdMS_TO_TICKS(200));
         esp_restart();
     }
+    taskENTER_CRITICAL(&s_bak_mux);
     s_bak_task = NULL;
+    taskEXIT_CRITICAL(&s_bak_mux);
     vTaskDelete(NULL);
 }
 
@@ -1413,7 +1416,12 @@ static void backup_lanzar(lv_event_t *e, int op)
 {
     lv_obj_t *btn = lv_event_get_target(e);
     lv_obj_t *status = (lv_obj_t *)lv_obj_get_user_data(btn);
-    if (s_bak_task) {
+    bool ocupada;
+    taskENTER_CRITICAL(&s_bak_mux);
+    ocupada = (s_bak_task != NULL);
+    if (!ocupada) s_bak_task = (TaskHandle_t)1;   /* reserva mientras se crea */
+    taskEXIT_CRITICAL(&s_bak_mux);
+    if (ocupada) {
         if (status) {
             lv_label_set_text(status, "Espera: hay otra copia en curso");
             lv_obj_set_style_text_color(status, UI_COLOR_YELLOW, 0);
@@ -1426,13 +1434,15 @@ static void backup_lanzar(lv_event_t *e, int op)
             ? "Exportando..." : "Importando...");
         lv_obj_set_style_text_color(status, UI_COLOR_YELLOW, 0);
     }
-    if (xTaskCreate(backup_tarea, "bak_sd", 12288, (void *)(intptr_t)op, 3,
-                    &s_bak_task) != pdPASS) {
-        s_bak_task = NULL;
-        if (status) {
-            lv_label_set_text(status, "ERROR: sin memoria para la copia");
-            lv_obj_set_style_text_color(status, UI_COLOR_RED_DARK, 0);
-        }
+    TaskHandle_t h = NULL;
+    const BaseType_t ok = xTaskCreate(backup_tarea, "bak_sd", 12288,
+                                      (void *)(intptr_t)op, 3, &h);
+    taskENTER_CRITICAL(&s_bak_mux);
+    s_bak_task = (ok == pdPASS) ? h : NULL;
+    taskEXIT_CRITICAL(&s_bak_mux);
+    if (ok != pdPASS && status) {
+        lv_label_set_text(status, "ERROR: sin memoria para la copia");
+        lv_obj_set_style_text_color(status, UI_COLOR_RED_DARK, 0);
     }
 }
 
