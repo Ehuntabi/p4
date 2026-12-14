@@ -1,7 +1,7 @@
 # RAM interna de la P4: dónde está y qué se ha movido a PSRAM (14-dic-2026)
 
-Lo que va justo no es la flash (el binario de la v5.91 ocupa 3.526.496 B de
-4.194.304: quedan **667.808 B**, un 16 %), es la **RAM interna**. La PSRAM va
+Lo que va justo no es la flash (el binario de la v5.91 ocupa 3.526.624 B de
+4.194.304: quedan **667.680 B**, un 16 %), es la **RAM interna**. La PSRAM va
 sobrada (32 MB; ~16 MB libres) y es donde se van moviendo los búferes que solo
 toca la CPU.
 
