@@ -535,8 +535,10 @@ void create_sd_settings_page(ui_state_t *ui, lv_obj_t *page_sd)
     /* WRAP (ancho fijo pct 100, no flex_grow -> sin riesgo WDT): las lineas
      * se reparten llenando todo el ancho de la card. */
     lv_label_set_long_mode(bak_desc, LV_LABEL_LONG_WRAP);
+    /* 14-dic-2026: la copia ya SI lleva las claves (Wi-Fi, administracion y
+     * AES de los Victron), en un bloque cifrado; ver config_backup.c. */
     lv_label_set_text(bak_desc,
-        "Exporta toda la configuracion. El password WI-FI no se exporta por seguridad.");
+        "Exporta toda la configuracion (claves Wi-Fi, admin y AES). Guardala.");
 
     lv_obj_t *bak_row = lv_obj_create(card_bak);
     lv_obj_remove_style_all(bak_row);

@@ -1858,6 +1858,61 @@ else
     mal "el parser del CSV del frigo se ha quedado sin prueba de host"
 fi
 
+echo "=== 36. La copia de configuracion lleva los secretos (y respeta la vista) (14-dic-2026) ==="
+# La placa del banco perdio la NVS entera el 14-dic-2026 (el .bin -full a 0x0
+# borra la NVS) y con ella las 3 claves AES de Victron: la copia de la SD no
+# las llevaba. Ahora van en un bloque "secrets" cifrado con AES-256-GCM
+# (data/backup_secretos.c; clave derivada de la MAC, sin nada que recordar).
+CB=main/config_backup.c
+BS=main/data/backup_secretos.c
+if grep -q 'backup_secretos_cifrar' "$CB" && grep -q 'cJSON_AddItemToObject(root, "secrets"' "$CB"; then
+    ok "el export guarda los secretos de la copia en un bloque cifrado"
+else
+    mal "el export de la copia ya no guarda los secretos cifrados (claves AES/Wi-Fi/admin)"
+fi
+if grep -q 'backup_secretos_descifrar' "$CB" && grep -q 'cJSON_GetObjectItem(root, "secrets")' "$CB"; then
+    ok "el import descifra los secretos de la copia"
+else
+    mal "el import no descifra el bloque de secretos de la copia"
+fi
+if grep -q '"wifi_pass"' "$CB" && grep -q '"admin_pass"' "$CB" && grep -q 'hex_encode(devs\[i\].aes_key' "$CB"; then
+    ok "la copia mete en los secretos la clave del Wi-Fi, la de administracion y las AES"
+else
+    mal "a la copia le falta alguna clave (Wi-Fi, administracion o AES de Victron)"
+fi
+if grep -q 'mbedtls_gcm_crypt_and_tag' "$BS" && grep -q 'mbedtls_gcm_auth_decrypt' "$BS" \
+   && grep -q 'BK_NONCE_LEN' "$BS"; then
+    ok "el cifrado de los secretos es AES-GCM (mbedtls), con nonce y etiqueta"
+else
+    mal "backup_secretos.c no cifra con AES-GCM"
+fi
+if grep -q 'claves Wi-Fi, admin y AES' main/ui/settings/settings_panel.c; then
+    ok "la pantalla avisa de que la copia lleva las claves"
+else
+    mal "la pantalla de Tarjeta SD no avisa de que la copia lleva claves"
+fi
+# view_mode del import: 0..6 (UI_VIEW_MODE_COUNT-1). Con 0..1 el Overview (6)
+# se convertia en vista de bateria al importar (visto por el dueno 14-dic-2026).
+if grep -q 'campo_rango(disp, "view_mode", 0, 6, 6)' "$CB"; then
+    ok "el import de view_mode admite 0..6 y deja Overview (6) por defecto"
+else
+    mal "el import de view_mode ha vuelto a limitar a 0..1 (Overview -> bateria)"
+fi
+if grep -q '\*mode_out = 6;' components/config_storage/config_storage.c; then
+    ok "sin ajuste guardado, la vista por defecto es Overview (6)"
+else
+    mal "sin ajuste guardado, la vista por defecto ya no es Overview"
+fi
+# POST /save: nombre opcional de la app (name=), con tope de 31 bytes.
+CS=main/portal/config_server.c
+if grep -q 'strstr(body, "name=")' "$CS" && grep -q 'name too long (max 31 bytes)' "$CS" \
+   && grep -q 'device_name, sizeof devs\[i\].device_name, "%s", nombre' "$CS"; then
+    ok "/save acepta el nombre opcional (name=) con tope de 31 bytes"
+else
+    mal "/save ya no guarda el nombre opcional que manda la app"
+fi
+
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

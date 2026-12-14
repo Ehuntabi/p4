@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <strings.h>   /* strcasecmp: casar la MAC al poner el nombre opcional de /save */
 #include <stdlib.h>
 #include <dirent.h>
 #include <ctype.h>
@@ -773,6 +774,43 @@ static esp_err_t post_save(httpd_req_t *req) {
         char tmp[3] = { key_str[i*2], key_str[i*2+1], 0 };
         key[i] = strtol(tmp, NULL, 16);
     }
+
+    /* Nombre opcional (14-dic-2026, lo manda la app): name=<url-encoded>.
+     * Sin name (la pagina /keys de siempre) el aparato queda como "Device XXXX".
+     * La app manda espacios y acentos codificados (encodeQueryComponent): se
+     * decodifica %XX y '+' -> espacio. Hasta 31 bytes UTF-8; si no cabe se
+     * rechaza con 400 en vez de cortar una tilde por la mitad. */
+    char nombre[32] = "";
+    char *name_param = strstr(body, "name=");
+    if (name_param) {
+        const char *p = name_param + 5;
+        size_t o = 0;
+        bool corto = false;
+        while (*p && *p != '&') {
+            unsigned char c = (unsigned char)*p++;
+            if (c == '+') {
+                c = ' ';
+            } else if (c == '%' && p[0] && p[1]) {
+                int hi = isxdigit((unsigned char)p[0])
+                       ? (isdigit((unsigned char)p[0]) ? p[0] - '0' : (tolower((unsigned char)p[0]) - 'a' + 10)) : -1;
+                int lo = isxdigit((unsigned char)p[1])
+                       ? (isdigit((unsigned char)p[1]) ? p[1] - '0' : (tolower((unsigned char)p[1]) - 'a' + 10)) : -1;
+                if (hi >= 0 && lo >= 0) {
+                    c = (unsigned char)((hi << 4) | lo);
+                    p += 2;
+                }
+            }
+            if (o >= sizeof nombre - 1) { corto = true; break; }
+            nombre[o++] = (char)c;
+        }
+        nombre[o] = '\0';
+        if (corto) {
+            ESP_LOGW(TAG, "/save: nombre demasiado largo, rechazado");
+            free(body);
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "name too long (max 31 bytes)");
+            return ESP_FAIL;
+        }
+    }
     
     ESP_LOGI(TAG, "Parsed MAC address: %02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -794,6 +832,28 @@ static esp_err_t post_save(httpd_req_t *req) {
         return ESP_FAIL;
     }
     
+    /* Nombre opcional (ver arriba): add_victron_device guarda la clave y deja
+     * "Device XXXX"; si ha venido name= se cambia aqui, casando por MAC. */
+    if (nombre[0]) {
+        victron_device_config_t devs[VICTRON_MAX_DEVICES];
+        uint8_t cnt = 0;
+        if (load_victron_devices(devs, &cnt, VICTRON_MAX_DEVICES) == ESP_OK) {
+            char macfmt[18];
+            snprintf(macfmt, sizeof macfmt, "%02X:%02X:%02X:%02X:%02X:%02X",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            for (uint8_t i = 0; i < cnt; i++) {
+                if (strcasecmp(devs[i].mac_address, macfmt) == 0) {
+                    snprintf(devs[i].device_name, sizeof devs[i].device_name, "%s", nombre);
+                    if (save_victron_devices(devs, cnt) != ESP_OK)
+                        ESP_LOGW(TAG, "/save: clave guardada pero no pude guardar el nombre");
+                    else
+                        ESP_LOGI(TAG, "/save: nombre puesto al aparato %s", macfmt);
+                    break;
+                }
+            }
+        }
+    }
+
     // Reload BLE configuration to include the new device
     victron_ble_reload_device_config();
     

@@ -3,6 +3,9 @@
 #include "alerts.h"
 #include "frigo.h"
 #include "cJSON.h"
+#include "audio_es8311.h"            /* volumen y silencio: ajustes de Sonido */
+#include "data/backup_secretos.h"    /* blob cifrado de secretos (14-dic-2026) */
+#include "portal/config_server_auth.h"   /* credenciales de administracion */
 
 #include <stdio.h>
 #include <unistd.h>   /* unlink(), fsync(): publicar el respaldo sin dejarlo a medias */
@@ -17,8 +20,16 @@
 
 static const char *TAG = "CFG_BAK";
 
-/* hex_encode retirado: era solo para exportar las claves AES, que ya no salen
- * del aparato. hex_decode se conserva para leer backups antiguos. */
+/* Clave AES en 32 hex, para meterla en el blob de secretos. */
+static void hex_encode(const uint8_t *in, size_t n, char *out)
+{
+    static const char hx[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        out[i * 2]     = hx[in[i] >> 4];
+        out[i * 2 + 1] = hx[in[i] & 0x0F];
+    }
+    out[n * 2] = '\0';
+}
 
 static int hex_decode(const char *hex, uint8_t *out, size_t n)
 {
@@ -48,7 +59,7 @@ esp_err_t config_backup_export(const char *path)
     load_brightness(&bri);
     cJSON_AddNumberToObject(disp, "brightness", bri);
 
-    uint8_t view_mode = 1;
+    uint8_t view_mode = 6;   /* Overview: mismo defecto que ui.c / config_storage.c */
     load_ui_view_mode(&view_mode);
     cJSON_AddNumberToObject(disp, "view_mode", view_mode);
 
@@ -79,6 +90,22 @@ esp_err_t config_backup_export(const char *path)
     cJSON_AddNumberToObject(ss, "mode", ss_mode);
     cJSON_AddNumberToObject(ss, "rotate_period_min", ss_period);
 
+    /* Splash (0 = sin logo, 1 = logo de la furgo) */
+    uint8_t splash = 1;
+    load_splash_mode(&splash);
+    cJSON_AddNumberToObject(disp, "splash", splash);
+
+    /* Sonido: volumen y silencio (Ajustes -> Sonido y alertas) */
+    cJSON *aud = cJSON_AddObjectToObject(root, "audio");
+    cJSON_AddNumberToObject(aud, "volume", audio_get_volume());
+    cJSON_AddBoolToObject(aud, "mute", audio_is_muted());
+
+    /* Auto-encendido (luz + bomba) al arranque */
+    bool autostart = false;
+    load_autostart_loads(&autostart);
+    cJSON *ne = cJSON_AddObjectToObject(root, "ne185");
+    cJSON_AddBoolToObject(ne, "autostart", autostart);
+
     /* Alerts */
     cJSON *al = cJSON_AddObjectToObject(root, "alerts");
     cJSON_AddNumberToObject(al, "freezer_minutes", alerts_get_freezer_minutes());
@@ -86,22 +113,27 @@ esp_err_t config_backup_export(const char *path)
     cJSON_AddNumberToObject(al, "soc_critical", alerts_get_soc_critical());
     cJSON_AddNumberToObject(al, "soc_warning", alerts_get_soc_warning());
 
-    /* Wi-Fi (sin password por seguridad) */
+    /* Wi-Fi: aqui solo lo que no es secreto (el SSID, si esta encendido y la
+     * pagina inicial del portal); la CLAVE va en el blob cifrado "secrets". */
     char ssid[33] = {0}, pass[65] = {0};
     size_t ssid_len = sizeof(ssid), pass_len = sizeof(pass);
     uint8_t wifi_en = 0;
     load_wifi_config(ssid, &ssid_len, pass, &pass_len, &wifi_en);
+    uint8_t portal_page = 2;
+    {
+        nvs_handle_t h;
+        if (nvs_open("wifi", NVS_READONLY, &h) == ESP_OK) {
+            nvs_get_u8(h, "portal_page", &portal_page);
+            nvs_close(h);
+        }
+    }
     cJSON *wf = cJSON_AddObjectToObject(root, "wifi");
     cJSON_AddStringToObject(wf, "ssid", ssid);
     cJSON_AddBoolToObject(wf, "enabled", wifi_en != 0);
+    cJSON_AddNumberToObject(wf, "portal_page", portal_page);
 
-    /* Victron devices.
-     * Las claves AES NO se exportan, mismo criterio que el password del Wi-Fi:
-     * este JSON vive en la SD y se sirve entero por HTTP en /data/config.tar,
-     * asi que exportarlas en claro las sacaba del aparato por la red. Al
-     * importar se conserva la clave que ya hubiera en NVS para esa MAC (ver
-     * config_backup_import), asi que un ciclo exportar/importar en el mismo
-     * equipo no pierde nada. */
+    /* Victron devices: MAC/nombre/encendido en claro (no son secretos); la
+     * clave AES va en el blob cifrado "secrets" (ver data/backup_secretos.h). */
     cJSON *vict = cJSON_AddArrayToObject(root, "victron_devices");
     victron_device_config_t devs[VICTRON_MAX_DEVICES];
     uint8_t count = 0;
@@ -112,6 +144,47 @@ esp_err_t config_backup_export(const char *path)
         cJSON_AddStringToObject(d, "name", devs[i].device_name);
         cJSON_AddBoolToObject(d, "enabled", devs[i].enabled);
         cJSON_AddItemToArray(vict, d);
+    }
+
+    /* ── Secretos, en un blob cifrado ──────────────────────────────────────
+     * Desde el 14-dic-2026 la copia SI lleva las claves: la placa del banco
+     * perdio la NVS entera y con ella las 3 AES de Victron (y la del Wi-Fi y
+     * la de administracion), que hubo que volver a escribir a mano. Antes se
+     * dejaban fuera porque el JSON se sirve en /data/config.tar; ahora
+     * config.tar pide la clave de administracion (REQUIRE_AUTH_STRICT) y
+     * ademas las claves van cifradas (AES-256-GCM, clave derivada de la MAC
+     * de esta placa, sin nada que el dueno tenga que recordar; ver
+     * data/backup_secretos.h). Formato viejo (aes_key_hex en claro) sigue
+     * entrando al importar. */
+    cJSON *sec = cJSON_CreateObject();
+    if (sec) {
+        cJSON_AddStringToObject(sec, "wifi_pass", pass);
+        char adm_user[33] = {0}, adm_pass[33] = {0};
+        config_server_get_admin_credentials(adm_user, sizeof adm_user,
+                                            adm_pass, sizeof adm_pass);
+        cJSON_AddStringToObject(sec, "admin_user", adm_user);
+        cJSON_AddStringToObject(sec, "admin_pass", adm_pass);
+        cJSON *sv = cJSON_AddArrayToObject(sec, "victron");
+        for (uint8_t i = 0; i < count && sv; i++) {
+            char khex[33];
+            hex_encode(devs[i].aes_key, 16, khex);
+            cJSON *d = cJSON_CreateObject();
+            cJSON_AddStringToObject(d, "mac", devs[i].mac_address);
+            cJSON_AddStringToObject(d, "key", khex);
+            cJSON_AddItemToArray(sv, d);
+        }
+        char mac_placa[24] = "";
+        cJSON *blob = NULL;
+        if (backup_mac_placa(mac_placa, sizeof mac_placa))
+            blob = backup_secretos_cifrar(mac_placa, sec);
+        if (blob) {
+            cJSON_AddItemToObject(root, "secrets", blob);
+        } else {
+            /* Se exporta el resto, pero que se sepa: sin secretos la copia NO
+             * devuelve las claves. */
+            ESP_LOGE(TAG, "NO he podido cifrar los secretos: la copia sale SIN claves AES/Wi-Fi/admin");
+        }
+        cJSON_Delete(sec);
     }
 
     /* Frigo: SOLO los ajustes de mando (umbrales del ventilador, suelo y SoC
@@ -129,6 +202,12 @@ esp_err_t config_backup_export(const char *path)
     cJSON_AddBoolToObject(frigo, "sol_enabled", frigo_solar_get_enabled());
     cJSON_AddNumberToObject(frigo, "sol_soc_on", frigo_solar_get_soc_on());
     cJSON_AddNumberToObject(frigo, "sol_soc_off", frigo_solar_get_soc_off());
+    /* Nivel del termostato apuntado a mano (-1 si todavia sin apuntar) */
+    {
+        const uint8_t termo = frigo_termo_get();
+        cJSON_AddNumberToObject(frigo, "termo",
+                                termo <= FRIGO_TERMO_MAX ? (int)termo : -1);
+    }
 
     /* Victron debug */
     bool vdbg = false;
@@ -287,6 +366,25 @@ esp_err_t config_backup_import(const char *path)
     free(buf);
     if (!root) { ESP_LOGE(TAG, "JSON invalido"); return ESP_FAIL; }
 
+    /* Secretos cifrados (14-dic-2026): si vienen, se descifran aqui y se usan
+     * mas abajo (clave Wi-Fi, administracion, claves AES de Victron). Si el
+     * bloque no viene (backup viejo) o no descifra, se importa el resto y las
+     * claves se quedan como estan. */
+    cJSON *sec = NULL;
+    cJSON *sec_blob = cJSON_GetObjectItem(root, "secrets");
+    if (sec_blob) {
+        sec = backup_secretos_descifrar(sec_blob);
+        if (!sec)
+            ESP_LOGW(TAG, "secretos de la copia: no se pueden descifrar; se importa el resto y las claves se quedan como estan");
+    }
+    const char *sec_wifi_pass = NULL, *sec_adm_user = NULL, *sec_adm_pass = NULL;
+    if (sec) {
+        const cJSON *sv;
+        sv = cJSON_GetObjectItem(sec, "wifi_pass");  if (cJSON_IsString(sv)) sec_wifi_pass = sv->valuestring;
+        sv = cJSON_GetObjectItem(sec, "admin_user"); if (cJSON_IsString(sv)) sec_adm_user = sv->valuestring;
+        sv = cJSON_GetObjectItem(sec, "admin_pass"); if (cJSON_IsString(sv)) sec_adm_pass = sv->valuestring;
+    }
+
     /* Display */
     cJSON *disp = cJSON_GetObjectItem(root, "display");
     if (disp) {
@@ -294,7 +392,13 @@ esp_err_t config_backup_import(const char *path)
         if ((v = cJSON_GetObjectItem(disp, "brightness")) && cJSON_IsNumber(v))
             save_brightness((uint8_t)campo_rango(disp, "brightness", 5, 100, 80));
         if ((v = cJSON_GetObjectItem(disp, "view_mode")) && cJSON_IsNumber(v))
-            save_ui_view_mode((uint8_t)campo_rango(disp, "view_mode", 0, 1, 0));
+            /* 0..6 = UI_VIEW_MODE_COUNT-1 (ver ui/widgets/ui_state.h), no 0..1:
+             * el tope estaba en 1 (DEFAULT_BATTERY) y al importar una copia con
+             * Overview (6) la vista por defecto pasaba a ser la de bateria.
+             * Visto por el dueño el 14-dic-2026: antes de Exportar estaba en
+             * Overview y tras Importar salio la bateria. Si se anade un modo
+             * nuevo al enum, subir este 6. */
+            save_ui_view_mode((uint8_t)campo_rango(disp, "view_mode", 0, 6, 6));
         if ((v = cJSON_GetObjectItem(disp, "timezone")) && cJSON_IsString(v)) {
             /* A8-05 (auditoria del 29-nov-2026): sin limite de longitud, un TZ
              * de >=48 chars se guardaba "bien" y a partir de ahi
@@ -335,6 +439,27 @@ esp_err_t config_backup_import(const char *path)
             save_screensaver_settings(en, (uint8_t)b, (uint16_t)to);
             save_screensaver_mode((uint8_t)md, (uint8_t)pe);
         }
+        cJSON *jsp = cJSON_GetObjectItem(disp, "splash");
+        if (jsp && cJSON_IsNumber(jsp) && (jsp->valueint == 0 || jsp->valueint == 1))
+            save_splash_mode((uint8_t)jsp->valueint);
+    }
+
+    /* Sonido: volumen (0..100) y silencio */
+    cJSON *aud = cJSON_GetObjectItem(root, "audio");
+    if (cJSON_IsObject(aud)) {
+        const cJSON *v = cJSON_GetObjectItem(aud, "volume");
+        if (cJSON_IsNumber(v) && v->valueint >= 0 && v->valueint <= 100 &&
+            (double)v->valueint == v->valuedouble)
+            audio_set_volume(v->valueint);
+        v = cJSON_GetObjectItem(aud, "mute");
+        if (cJSON_IsBool(v)) audio_set_mute(cJSON_IsTrue(v));
+    }
+
+    /* Auto-encendido (luz + bomba) al arranque */
+    cJSON *ne = cJSON_GetObjectItem(root, "ne185");
+    if (cJSON_IsObject(ne)) {
+        const cJSON *v = cJSON_GetObjectItem(ne, "autostart");
+        if (cJSON_IsBool(v)) save_autostart_loads(cJSON_IsTrue(v));
     }
 
     cJSON *al = cJSON_GetObjectItem(root, "alerts");
@@ -367,37 +492,68 @@ esp_err_t config_backup_import(const char *path)
         }
     }
 
-    /* Wi-Fi (A8-06, auditoria del 29-nov-2026): el export escribe ssid/enabled
-     * (sin password) pero el import NO los restauraba ni lo decia. Se restauran
-     * los DOS campos que el backup si lleva, con la misma validacion que la
-     * pantalla de Ajustes (SSID no vacio y <=32, tope 802.11). La clave NO se
-     * toca: no viene en el backup y pisarla romperia la WPA2 del AP (mismo
-     * criterio que el export: la clave no sale del aparato). Igual que al
-     * guardar el SSID desde Ajustes, el AP no se reaplica en caliente: el
-     * nombre nuevo entra cuando se reinicia la radio. */
+    /* Wi-Fi: SSID/enabled/portal_page en claro y la CLAVE en el blob de
+     * secretos (14-dic-2026). Igual que al guardar el SSID desde Ajustes, el AP
+     * no se reaplica en caliente: el nombre y la clave nuevos entran al
+     * reiniciar (el import ya reinicia). El boot iguala la clave del portal
+     * (http_pass) a la del AP (config_server_ensure_ap_password). */
     cJSON *wf = cJSON_GetObjectItem(root, "wifi");
     if (cJSON_IsObject(wf)) {
         const cJSON *jssid = cJSON_GetObjectItem(wf, "ssid");
         const cJSON *jen   = cJSON_GetObjectItem(wf, "enabled");
+        const cJSON *jpp   = cJSON_GetObjectItem(wf, "portal_page");
         const char *ssid = cJSON_IsString(jssid) ? jssid->valuestring : NULL;
-        if (ssid && ssid[0] && strlen(ssid) <= 32 && cJSON_IsBool(jen)) {
-            esp_err_t we = ESP_FAIL;
+        const bool ssid_ok = ssid && ssid[0] && strlen(ssid) <= 32 && cJSON_IsBool(jen);
+        const bool clave_ok = sec_wifi_pass && strlen(sec_wifi_pass) >= 8 &&
+                              strlen(sec_wifi_pass) <= 64;
+        if (ssid_ok || clave_ok) {
             nvs_handle_t h;
+            esp_err_t we = ESP_FAIL;
             if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
-                we = nvs_set_str(h, "ssid", ssid);
-                if (we == ESP_OK) we = nvs_set_u8(h, "enabled", cJSON_IsTrue(jen) ? 1 : 0);
+                we = ESP_OK;
+                if (ssid_ok) {
+                    we = nvs_set_str(h, "ssid", ssid);
+                    if (we == ESP_OK) we = nvs_set_u8(h, "enabled", cJSON_IsTrue(jen) ? 1 : 0);
+                }
+                if (we == ESP_OK && clave_ok) we = nvs_set_str(h, "password", sec_wifi_pass);
+                if (we == ESP_OK && cJSON_IsNumber(jpp) &&
+                    jpp->valueint >= 0 && jpp->valueint <= 2)
+                    we = nvs_set_u8(h, "portal_page", (uint8_t)jpp->valueint);
                 if (we == ESP_OK) we = nvs_commit(h);
                 nvs_close(h);
             }
             if (we != ESP_OK) {
                 ESP_LOGW(TAG, "wifi del backup no restaurado: %s", esp_err_to_name(we));
             } else {
-                ESP_LOGI(TAG, "wifi restaurado: ssid=%s, enabled=%d",
-                         ssid, (int)(cJSON_IsTrue(jen) ? 1 : 0));
+                ESP_LOGI(TAG, "wifi restaurado: ssid=%s, enabled=%d, clave=%s, portal_page=%d",
+                         ssid_ok ? ssid : "(sin cambio)",
+                         ssid_ok ? (int)(cJSON_IsTrue(jen) ? 1 : 0) : -1,
+                         clave_ok ? "si" : "no",
+                         cJSON_IsNumber(jpp) ? jpp->valueint : -1);
             }
         } else if (jssid) {
             ESP_LOGW(TAG, "wifi del backup invalido (ssid vacio/>32 o enabled sin valor): no se restaura");
         }
+    }
+
+    /* Credenciales de administracion (las de /ota, /keys, /save y config.tar).
+     * Solo vienen en el blob cifrado; sin blob (backup viejo) no se tocan.
+     * Se aplican al reiniciar, que es lo que hace el import cuando acaba bien. */
+    if (sec_adm_pass && strlen(sec_adm_pass) >= 8 && strlen(sec_adm_pass) <= 32) {
+        const char *auser = (sec_adm_user && sec_adm_user[0] &&
+                             strlen(sec_adm_user) <= 32) ? sec_adm_user : "portal";
+        nvs_handle_t h;
+        esp_err_t ae = ESP_FAIL;
+        if (nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK) {
+            ae = nvs_set_str(h, "adm_user", auser);
+            if (ae == ESP_OK) ae = nvs_set_str(h, "adm_pass", sec_adm_pass);
+            if (ae == ESP_OK) ae = nvs_commit(h);
+            nvs_close(h);
+        }
+        if (ae == ESP_OK)
+            ESP_LOGI(TAG, "credenciales de administracion restauradas (se aplican al reiniciar)");
+        else
+            ESP_LOGW(TAG, "no pude restaurar las credenciales de administracion: %s", esp_err_to_name(ae));
     }
 
     /* Frigo (19-nov-2026). Se aplica con los setters de siempre, que validan
@@ -461,6 +617,16 @@ esp_err_t config_backup_import(const char *path)
         }
 #undef VALOR_U8_OK
 
+        /* Nivel del termostato apuntado a mano (13-dic-2026): -1 = sin apuntar,
+         * 0..4 = nivel. Solo se aplica si es un entero valido. */
+        cJSON *v_termo = cJSON_GetObjectItem(fr, "termo");
+        if (cJSON_IsNumber(v_termo) && v_termo->valueint >= 0 &&
+            v_termo->valueint <= FRIGO_TERMO_MAX &&
+            (double)v_termo->valueint == v_termo->valuedouble) {
+            if (frigo_termo_set((uint8_t)v_termo->valueint) != ESP_OK)
+                ESP_LOGW(TAG, "frigo: no pude restaurar el nivel del termostato");
+        }
+
         frigo_state_t fst;
         frigo_get_state_copy(&fst);
         ESP_LOGI(TAG, "frigo importado: umbrales %d/%d, suelo %d%%, sol %s %d/%d",
@@ -476,9 +642,10 @@ esp_err_t config_backup_import(const char *path)
         victron_device_config_t devs[VICTRON_MAX_DEVICES];
         memset(devs, 0, sizeof(devs));
         uint8_t count = 0;
-        /* Config actual: el backup ya no lleva las claves AES (ver export), asi
-         * que se recuperan de aqui casando por MAC. Los backups ANTIGUOS que si
-         * las llevan siguen funcionando (tienen prioridad). */
+        /* De donde sale la clave AES, por orden: del blob cifrado "secrets" de
+         * la copia nueva (14-dic-2026), del aes_key_hex en claro de una copia
+         * antigua, y si no de la NVS actual casando por MAC (un ciclo
+         * exportar/importar sin claves no las pierde). */
         victron_device_config_t cur[VICTRON_MAX_DEVICES];
         uint8_t cur_count = 0;
         load_victron_devices(cur, &cur_count, VICTRON_MAX_DEVICES);
@@ -487,6 +654,19 @@ esp_err_t config_backup_import(const char *path)
             if (count >= VICTRON_MAX_DEVICES) break;
             const char *mac  = cJSON_GetObjectItem(d, "mac") ? cJSON_GetObjectItem(d, "mac")->valuestring : NULL;
             const char *khex = cJSON_GetObjectItem(d, "aes_key_hex") ? cJSON_GetObjectItem(d, "aes_key_hex")->valuestring : NULL;
+            if (!khex && sec) {
+                const cJSON *sv = cJSON_GetObjectItem(sec, "victron");
+                const cJSON *e;
+                cJSON_ArrayForEach(e, sv) {
+                    const cJSON *em = cJSON_GetObjectItem(e, "mac");
+                    const cJSON *ek = cJSON_GetObjectItem(e, "key");
+                    if (cJSON_IsString(em) && cJSON_IsString(ek) &&
+                        strcasecmp(em->valuestring, mac) == 0) {
+                        khex = ek->valuestring;
+                        break;
+                    }
+                }
+            }
             cJSON *jname = cJSON_GetObjectItem(d, "name");
             const char *name = cJSON_IsString(jname) ? jname->valuestring : "";
             bool en = cJSON_IsTrue(cJSON_GetObjectItem(d, "enabled"));
@@ -494,7 +674,8 @@ esp_err_t config_backup_import(const char *path)
             strncpy(devs[count].mac_address, mac, sizeof(devs[count].mac_address) - 1);
             strncpy(devs[count].device_name, name, sizeof(devs[count].device_name) - 1);
 
-            bool have_key = (khex && hex_decode(khex, devs[count].aes_key, 16) == 0);
+            bool have_key = (khex && strlen(khex) == 32 &&
+                             hex_decode(khex, devs[count].aes_key, 16) == 0);
             if (!have_key) {
                 for (uint8_t k = 0; k < cur_count; k++) {
                     if (strcasecmp(cur[k].mac_address, devs[count].mac_address) == 0) {
@@ -521,6 +702,7 @@ esp_err_t config_backup_import(const char *path)
     if (vd) save_victron_debug(cJSON_IsTrue(vd));
 
     cJSON_Delete(root);
+    if (sec) cJSON_Delete(sec);
     ESP_LOGI(TAG, "Importado desde %s", path);
     return ESP_OK;
 }

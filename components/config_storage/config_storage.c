@@ -530,7 +530,11 @@ esp_err_t load_ui_view_mode(uint8_t *mode_out)
     
     err = nvs_get_u8(h, UI_VIEW_MODE_KEY, mode_out);
     if (err != ESP_OK) {
-        *mode_out = 1; // Default to UI_VIEW_MODE_DEFAULT_BATTERY (value 1)
+        /* 6 = UI_VIEW_MODE_OVERVIEW (ver main/ui/widgets/ui_state.h). Antes era
+         * 1 (DEFAULT_BATTERY): una placa con la NVS borrada arrancaba en la
+         * vista de bateria en vez de la vista general, que es la de inicio
+         * (el dueño lo vio el 14-dic-2026 tras restaurar la NVS del banco). */
+        *mode_out = 6;
         if (nvs_missing_or_log(err, "ui_view_mode")) {
             nvs_set_u8(h, UI_VIEW_MODE_KEY, *mode_out);
             nvs_commit(h);
