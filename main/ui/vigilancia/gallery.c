@@ -153,8 +153,9 @@ static int gallery_scan_en(int folder, const char *subdir,
     camera_sd_bus_unlock();
     if (!d) return (e_open == ENOENT) ? 0 : -1;
 
+    bool cortado_por_bus = false;
     while (n < max) {
-        if (!camera_sd_bus_lock(1000)) break;
+        if (!camera_sd_bus_lock(1000)) { cortado_por_bus = true; break; }
         struct dirent *e = readdir(d);
         if (e == NULL) { camera_sd_bus_unlock(); break; }
         const char *nombre = e->d_name;
@@ -186,6 +187,7 @@ static int gallery_scan_en(int folder, const char *subdir,
     if (!got_lock) ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s de espera");
     closedir(d);
     if (got_lock) camera_sd_bus_unlock();
+    if (cortado_por_bus) return -2;   /* tarjeta ocupada a mitad: no es "vacio" */
     if (n > 1) qsort(out, n, GAL_NAME_LEN, cmp_names);
     return n;
 }

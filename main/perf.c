@@ -177,7 +177,7 @@ static const char *motivo_reinicio(esp_reset_reason_t r)
 
 /* ── 5. JSON y log ───────────────────────────────────────────────────────── */
 
-/* Copia ordenada por CPU (mayor primero). Con 40 tareas y un array pequeno:
+/* Copia ordenada por CPU (mayor primero). Con 48 tareas y un array pequeno:
  * seleccion directa, es una sola vez por peticion. */
 static void perf_ordenadas(perf_uso_t *dst, uint32_t *n)
 {
@@ -252,6 +252,7 @@ size_t perf_json(char *out, size_t n)
             (unsigned)orden[i].pila_libre, orden[i].nucleo);
     }
     w += (size_t)snprintf(out + w, (w < n) ? n - w : 0, "]}");
+    if (w >= n) return 0;   /* no cabe: mejor 500 que mandar un JSON truncado */
     return w;
 }
 

@@ -872,7 +872,7 @@ static esp_err_t handle_api_perf(httpd_req_t *req)
     /* 4096 y no 2400 (14-dic-2026): con 42-48 tareas el JSON no cabia y se
      * cortaba a medias (JSON invalido). Va estatico en interna: lo llena y lo
      * manda el handler ligero, sin DMA sobre el. */
-    static char buf[4096];
+    static char buf[4096];  /* con PERF_MAX_TAREAS=48 el JSON cabe (~3,4 KB) */
     size_t n = perf_json(buf, sizeof buf);
     if (n == 0) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "sin datos");
@@ -1392,12 +1392,13 @@ static esp_err_t arranca_pesado(void)
     cfg_heavy.ctrl_port += 1;   /* puerto de control interno, tambien distinto */
     cfg_heavy.uri_match_fn = httpd_uri_match_wildcard;
     cfg_heavy.task_priority = 3;
-    /* 12 KB y no 20 (14-dic-2026): los handlers del pesado son .tar/OTA/
-     * formularios en streaming; medido en /api/perf usaba <1 KB de pila, y la
-     * auditoria de memoria del 10-dic pedia bajar los 20 KB sin justificar.
-     * Se dejan 12 KB por si coincide con la respuesta mas larga. El ligero
-     * (puerto 80) sigue con 20 KB porque /captura hace lv_snapshot. */
-    cfg_heavy.stack_size = 12288;
+    /* 16 KB y no 20 (14-dic-2026): la auditoria de memoria del 10-dic pedia
+     * bajar los 20 KB sin justificar. En el banco, tras bajar a 12 KB, la
+     * descarga de /data/logs.tar dejo 5,7 KB libres (usaba ~6,5 KB); 12 KB
+     * aguantaba, pero el arbitraje del pase pidio margen hasta medir los
+     * handlers mas grandes. 16 KB deja ~4 KB mas y sigue ahorrando 4 KB. El
+     * ligero (puerto 80) sigue con 20 KB porque /captura hace lv_snapshot. */
+    cfg_heavy.stack_size = 16384;
     /* 90 Y NO 30 (08-nov-2026): con 30 s, un movil que deja de leer un momento
      * (Wi-Fi flojo, pantalla apagandose) hacia que el .tar se cortara a medias
      * -- "Connection closed while receiving data" en la app, con el paquete de

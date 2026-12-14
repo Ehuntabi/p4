@@ -1598,9 +1598,9 @@ grep -q 'data/apunte_archivo.h' main/portal/config_server_viaje.c \
     || mal "falta la prueba de host del archivo en test/run.sh"
 # La tarea que escribe el JSON: con los anillos en la pila se quedo sin ella
 # (stack protection fault, 11-dic-2026). 12 KB es el suelo.
-grep -q 'xTaskCreateWithCaps(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
-    && ok "la tarea del JSON tiene 12 KB de pila (construir_json lleva los anillos)" \
-    || mal "la tarea del JSON vuelve a 8 KB: construir_json se sale de la pila"
+grep -q 'xTaskCreate(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
+    && ok "la tarea del JSON tiene 12 KB de pila interna (construir_json lleva los anillos)" \
+    || mal "la tarea del JSON vuelve a 8 KB o se ha movido a PSRAM: construir_json/SD necesitan pila interna"
 
 echo "=== 28. Gastos y el CSV no pierden un apunte que solo esta en la NVS ==="
 # 11-dic-2026: con la tarjeta caida el apunte a mano se guarda en la NVS pero no
@@ -1943,12 +1943,12 @@ grep -q 'static EXT_RAM_BSS_ATTR char html\[6144\]' main/portal/config_server_ap
     || mal "el html del apunte ha vuelto a la RAM interna"
 grep -q 'xTaskCreateWithCaps(bh_loader_task, "bh_loader", 5120' main/ui/history/battery_history_screen.c \
     && grep -q 'xTaskCreateWithCaps(frigo_loader_task, "frigo_loader", 5120' main/ui/history/frigo_history_screen.c \
-    && grep -q 'xTaskCreateWithCaps(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
-    && ok "los 3 loaders solo-SD tienen la pila en PSRAM (22 KB menos de interna)" \
-    || mal "los loaders solo-SD han vuelto a pedir la pila en RAM interna"
-grep -q 'cfg_heavy.stack_size = 12288;' main/portal/config_server.c \
-    && ok "el httpd pesado tiene 12 KB de pila (antes 20 KB)" \
-    || mal "el httpd pesado ha vuelto a 20 KB de pila"
+    && ! grep -q 'xTaskCreateWithCaps(tarea_hist_sd' main/data/historicos_sd.c \
+    && ok "los 2 loaders solo-SD tienen la pila en PSRAM (10 KB menos de interna); hist_sd sigue en interna" \
+    || mal "los loaders han vuelto a pedir PSRAM (o hist_sd se ha movido a PSRAM con NVS dentro)"
+grep -q 'cfg_heavy.stack_size = 16384;' main/portal/config_server.c \
+    && ok "el httpd pesado tiene 16 KB de pila (antes 20 KB)" \
+    || mal "el httpd pesado ha perdido su pila de 16 KB"
 grep -q '#define DATALOGGER_MAX_ENTRIES  288' components/datalogger/datalogger.h \
     && ok "el anillo del datalogger guarda 24 h (288 entradas)" \
     || mal "el anillo del datalogger ha vuelto a 200 (16 h 40 min)"

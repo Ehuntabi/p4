@@ -430,7 +430,7 @@ static const char PAGINA_ARRIBA[] =
 static esp_err_t pagina(httpd_req_t *req, int codigo, const char *aviso,
                         const apunte_form_t *f)
 {
-    /* Estatica y no de pila: la tarea del httpd pesado tiene 12 KB y esta
+    /* Estatica y no de pila: la tarea del httpd pesado tiene 16 KB y esta
      * pagina es la unica respuesta del portal que se compone a trozos. El httpd
      * pesado es de una sola tarea, asi que no hay carrera (mismo criterio que
      * los buffers estaticos de las paginas de charts). En PSRAM (14-dic-2026):

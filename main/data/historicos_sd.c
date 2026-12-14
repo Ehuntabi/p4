@@ -18,7 +18,7 @@
  *      - ademas, los lectores de la NVS que hacen falta para escribir el JSON
  *        (repostajes_cargar / bombonas_compras_cargar) pueden acabar en la
  *        importacion UNICA de los CSV de la tarjeta (recorrer /sdcard/viajes),
- *        que es cara y quiere pila: la tarea se crea con 8192 B, como las
+ *        que es cara y quiere pila: la tarea se crea con 12288 B, como las
  *        tareas "rephist"/"bombhist" que ya hacen esa misma lectura;
  *      - y no el callback del esp_timer (5 s), porque la tarea del esp_timer
  *        son 3584 B (sdkconfig) y ahi dentro acaba entrando FatFs/stdio y, la
@@ -200,10 +200,13 @@ static void asegurar(void)
          * copia de los anillos (repostajes_t son ~1,9 KB con 80 apuntes, mas
          * las compras) y con 8 KB se desbordaba al crecer los anillos. Lo cazo
          * una prueba en placa ("Stack protection fault" en hist_sd). */
-        /* Pila en PSRAM (14-dic-2026): exporta a la SD y espera avisos; no
-         * llama a NVS ni escribe flash. Libera 12 KB de RAM interna. */
-        if (xTaskCreateWithCaps(tarea_hist_sd, "hist_sd", 12288, NULL, 3,
-                                &s_tarea, MALLOC_CAP_SPIRAM) != pdPASS) {
+        /* Pila INTERNA a proposito (14-dic-2026): esta tarea llama a
+         * construir_json(), que a su vez llama a repostajes_cargar() y
+         * bombonas_compras_cargar(); esas pueden escribir NVS (importacion
+         * unica / guardado). Las operaciones de flash/NVS no pueden correr con
+         * pila en PSRAM (guia de RAM externa de ESP-IDF), asi que hist_sd se
+         * queda en RAM interna aunque bh_loader/frigo_loader si vayan a PSRAM. */
+        if (xTaskCreate(tarea_hist_sd, "hist_sd", 12288, NULL, 3, &s_tarea) != pdPASS) {
             s_tarea = NULL;
             ESP_LOGE(TAG, "no he podido crear la tarea que guarda el historico: "
                           "solo se escribira cuando lo pida el portal");

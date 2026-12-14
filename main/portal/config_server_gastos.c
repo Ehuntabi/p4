@@ -11,7 +11,8 @@
  *
  * Se pide con la clave del PORTAL (como /api/state): es leer, no cambiar nada.
  * El barrido toca la SD, asi que va con el cerrojo del bus; son ficheros
- * pequeños y solo se pide cuando el usuario abre la pestaña de gastos. */
+ * pequeños y solo se pide cuando el usuario abre la pestaña de gastos.
+ * Corre en el httpd PESADO (8081, ver config_server.c). */
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>

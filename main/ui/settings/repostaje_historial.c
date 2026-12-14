@@ -27,6 +27,7 @@
 #include "ui.h"
 #include "ui/widgets/ui_card.h"
 #include "ui/widgets/ui_modal.h"
+#include "ui/settings/settings_common.h"   /* ui_show_info_dialog */
 #include "ui/settings/apunte_form.h"   /* apuntar a mano desde el panel (11-dic) */
 #include "data/repostajes.h"
 
@@ -160,14 +161,21 @@ static void hist_pintar(void);
 
 static void borrar_modal_cb(lv_event_t *e)
 {
-    const bool ok = (lv_event_get_user_data(e) != NULL);
-    if (ok) {
+    const bool confirma = (lv_event_get_user_data(e) != NULL);
+    bool ok = true;
+    if (confirma) {
         if (repostajes_borrar(s_borrar_epoch)) {
             repostajes_cargar(&s_rep);
             hist_pintar();
+        } else {
+            ok = false;
         }
     }
     if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
+    if (confirma && !ok) {
+        ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
+            "La memoria interna no acepto el cambio.\nPrueba otra vez.");
+    }
 }
 
 /* El texto del dialogo, con los DATOS del apunte (11-dic-2026, lo pidio el

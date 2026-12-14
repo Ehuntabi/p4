@@ -466,9 +466,12 @@ static bool firma_miniatura(const uint8_t *t, uint8_t out[3])
 #define JPEG_W        960   /* el thumbnail ya es 960 (multiplo de 16) */
 #define JPEG_H        528   /* recorte del thumbnail 540 -> 528 (multiplo de 16) */
 /* Tope de pixeles de un JPEG leido de la SD (14-dic-2026): el header lo elige
- * el fichero y antes se aceptaban 4096x4096 (50 MB de RGB888 de golpe). Las
- * fotos que hace la P4 son 960x528; 2048x2048 deja margen de sobra. */
-#define CAM_MAX_PIXELES  (2048u * 2048u)
+ * el fichero. Las fotos que hace la P4 son 960x528 y las capturas 1024x600;
+ * 1920x1080 (2 Mpx) deja margen y evita que un header corrupto reserve 50 MB.
+ * Ademas se comprueba que quepa en la PSRAM libre con el suelo de vigilancia
+ * (arbitraje del 14-dic: un JPEG de 5 KB con header 2000x2000 pasaba el tope
+ * anterior de 2048x2048 y pedia ~21 MB). */
+#define CAM_MAX_PIXELES  (1920u * 1080u)
 /* 78, no 85: se bajo al medir el tamano real. 92+YUV444 daba ~500KB/foto y el
  * trafico del encoder (2D-DMA) mas servir esas imagenes por WiFi saturaba el bus
  * -> INT WDT. El 85 del comentario era el valor de una prueba anterior. */
@@ -537,6 +540,13 @@ bool camera_decode_jpeg_rgb565(const uint8_t *jpg, size_t len,
     const int ah = (h + 15) & ~15;
     if (w <= 0 || h <= 0 || aw > 4096 || ah > 4096 ||
         (uint64_t)aw * (uint64_t)ah > CAM_MAX_PIXELES) return false;
+    {
+        /* Lo que se reserva a la vez: entrada + RGB888 + RGB565, y encima el
+         * suelo de PSRAM que la vigilancia necesita para el SDIO. */
+        const size_t need = len + (size_t)aw * ah * 3 + (size_t)aw * h * 2
+                          + VIG_PSRAM_FLOOR;
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < need) return false;
+    }
 
     jpeg_decode_memory_alloc_cfg_t in_mc  = { .buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER };
     jpeg_decode_memory_alloc_cfg_t out_mc = { .buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER };
@@ -874,7 +884,9 @@ bool camera_encode_rgb565_jpeg(const uint16_t *rgb, int w, int h, int quality,
         jpeg_encode_memory_alloc_cfg_t out_cfg = { .buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER };
         size_t in_sz = 0, out_sz = 0;
         uint8_t *in = jpeg_alloc_encoder_mem((size_t)w * h * 3, &in_cfg, &in_sz);
-        uint8_t *ob = jpeg_alloc_encoder_mem((size_t)w * h * 3 / 2, &out_cfg, &out_sz);
+        /* 2 bytes/pixel (YUV422 sin comprimir) y no 1,5: margen para JPEG que
+         * no comprimen bien (la misma leccion que el encoder de vigilancia). */
+        uint8_t *ob = jpeg_alloc_encoder_mem((size_t)w * h * 2, &out_cfg, &out_sz);
         if (in && ob) {
             const int n = w * h;
             /* OJO con el orden: el bufer de LVGL de ESTA pantalla viene con rojo
