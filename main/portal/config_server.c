@@ -1081,7 +1081,13 @@ static esp_err_t handle_captive_redirect(httpd_req_t *req) {
 static esp_err_t handle_settime(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
-    long ts = 0;
+    /* long long y NO long (14-dic-2026): en el ESP32-P4 long son 32 bits, y
+     * TS_MAX = 4102444800L (2100-01-01) se desbordaba a negativo. El tope se
+     * añadió en la auditoría del 29-nov y desde entonces /settime rechazaba
+     * TODAS las horas ("hora rechazada: ... fuera de 1000000000..-192522496"):
+     * el reloj solo lo ponía el GPS. En la P4 de reserva (sin GPS) se quedó
+     * una hora atrasada tras el borrado de la NVS. Ver `TS_MAX` más abajo. */
+    long long ts = 0;
     char buf[128];
 
     if (req->method == HTTP_GET) {
@@ -1091,7 +1097,7 @@ static esp_err_t handle_settime(httpd_req_t *req)
             if (httpd_req_get_url_query_str(req, buf, sizeof(buf)) == ESP_OK) {
                 char val[32];
                 if (httpd_query_key_value(buf, "timestamp", val, sizeof(val)) == ESP_OK) {
-                    ts = strtol(val, NULL, 10);
+                    ts = strtoll(val, NULL, 10);
                 }
             }
         }
@@ -1120,13 +1126,15 @@ static esp_err_t handle_settime(httpd_req_t *req)
         }
         buf[ret] = '\0';
         const char *p = strstr(buf, "timestamp=");
-        if (p) sscanf(p, "timestamp=%ld", &ts);
+        if (p) sscanf(p, "timestamp=%lld", &ts);
     }
     /* Ventana de fechas razonables. El tope superior faltaba: con credenciales
      * se le podia poner al reloj una fecha del año 5000 y los ficheros del
-     * datalogger se llaman por fecha. 4102444800 = 2100-01-01 UTC. */
-    const long TS_MIN = 1000000000L;   /* 2001-09-09 */
-    const long TS_MAX = 4102444800L;   /* 2100-01-01 */
+     * datalogger se llaman por fecha. 4102444800 = 2100-01-01 UTC.
+     * OJO: long long/LL, NO long/L: long son 32 bits en la P4 y 4102444800L se
+     * desborda a negativo (rompio /settime en silencio del 29-nov al 14-dic). */
+    const long long TS_MIN = 1000000000LL;   /* 2001-09-09 */
+    const long long TS_MAX = 4102444800LL;   /* 2100-01-01 */
     if (ts > TS_MIN && ts <= TS_MAX) {
         time_t epoch = (time_t)ts;
         /* El epoch que envía el móvil es Unix UTC, y el RTC guarda UTC desde el
@@ -1162,7 +1170,8 @@ static esp_err_t handle_settime(httpd_req_t *req)
         /* Refrescar el label del reloj inmediatamente */
         ui_refresh_clock();
     } else if (ts != 0) {
-        ESP_LOGW(TAG, "hora rechazada: %ld fuera de %ld..%ld", ts, TS_MIN, TS_MAX);
+        ESP_LOGW(TAG, "hora rechazada: %lld fuera de %lld..%lld",
+                 ts, TS_MIN, TS_MAX);
     }
 
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");

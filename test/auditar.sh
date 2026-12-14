@@ -1912,6 +1912,22 @@ else
     mal "/save ya no guarda el nombre opcional que manda la app"
 fi
 
+echo "=== 37. /settime usa epoch de 64 bits (14-dic-2026) ==="
+# long son 32 bits en la P4: TS_MAX = 4102444800L (2100-01-01) se desbordaba a
+# negativo y /settime rechazaba TODAS las horas desde la auditoria del 29-nov;
+# devolvia OK igualmente, asi que la app y el portal no se enteraban. El reloj
+# solo lo ponia el GPS y la P4 de reserva (sin GPS) se quedo 1 h atrasada tras
+# el borrado de la NVS. Con long long/LL el tope de 2100 funciona.
+if awk '/static esp_err_t handle_settime/,/^}/' "$CS" | hay 'long long ts = 0' \
+   && awk '/static esp_err_t handle_settime/,/^}/' "$CS" | hay 'ts = strtoll(val, NULL, 10)' \
+   && awk '/static esp_err_t handle_settime/,/^}/' "$CS" | hay 'sscanf(p, "timestamp=%lld", &ts)' \
+   && awk '/static esp_err_t handle_settime/,/^}/' "$CS" | hay 'TS_MAX = 4102444800LL' \
+   && ! awk '/static esp_err_t handle_settime/,/^}/' "$CS" | hay '4102444800L;'; then
+    ok "/settime lee y valida el epoch como 64 bits (entre 2001 y 2100)"
+else
+    mal "/settime vuelve a usar long de 32 bits: rechaza todas las horas en silencio"
+fi
+
 
 echo
 if [ "$fallos" -eq 0 ]; then
