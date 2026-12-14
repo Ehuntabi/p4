@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <time.h>
+#include <errno.h>
 
 static const char *TAG = "charts_svg";
 
@@ -67,24 +68,30 @@ static void get_latest_csv_path(const char *subdir, char *out, size_t out_len)
     else out[0] = 0;
 }
 
-/* Lee fichero entero a buffer malloc'd. Devuelve NULL si falla. */
-static char *read_file_to_buf(const char *path, size_t *out_len)
+/* Lee fichero entero a buffer malloc'd. Devuelve NULL si falla. Si 'error' no
+ * es NULL, deja true cuando ha fallado la tarjeta/lectura (para que el endpoint
+ * conteste 500 en vez de servir un CSV truncado como bueno: #11 de la auditoria
+ * SD del 12-dic-2026); false si simplemente no habia fichero. */
+static char *read_file_to_buf(const char *path, size_t *out_len, bool *error)
 {
+    if (error) *error = false;
     struct stat st;
     /* Serializar el I/O de SD con el GDMA de la camara (no-op si no hay camara).
      * Solo unlock si el lock se consiguio: dar un mutex ajeno = assert de FreeRTOS. */
     /* Sin cerrojo no se toca la SD: se falla la lectura en vez de pisar el GDMA
      * de la camara. 2026-07-26. */
-    if (!camera_sd_bus_lock(3000)) return NULL;
+    if (!camera_sd_bus_lock(3000)) { if (error) *error = true; return NULL; }
     bool have_stat = (stat(path, &st) == 0);
+    const int e_stat = errno;
     camera_sd_bus_unlock();
     /* Limite 3MB: el CSV de bateria (4 fuentes cada ~10s) llega a ~1,5MB por
      * dia completo; 512KB (limite anterior) se quedaba corto a partir de un
      * tercio del dia y el endpoint devolvia vacio el resto -> "el log de
      * bateria sale vacio" reportado el 09-ago. 2026-08-09. */
-    if (!have_stat || st.st_size <= 0 || st.st_size > 3 * 1024 * 1024) return NULL;
+    if (!have_stat) { if (error && e_stat != ENOENT) *error = true; return NULL; }
+    if (st.st_size <= 0 || st.st_size > 3 * 1024 * 1024) return NULL;
 
-    if (!camera_sd_bus_lock(3000)) return NULL;
+    if (!camera_sd_bus_lock(3000)) { if (error) *error = true; return NULL; }
     FILE *f = fopen(path, "rb");
     /* A9-02 (auditoria del 29-nov-2026): este lector troceado soltaba el cerrojo
      * entre trozos SIN contarse como lector: "Soltar tarjeta" cabia en el hueco
@@ -118,24 +125,32 @@ static char *read_file_to_buf(const char *path, size_t *out_len)
      * tanto tiempo que bloqueaba interrupciones >300ms -> INT WDT. Mismo
      * patron ya arreglado en tar_stream_dir (data_export_tar.c). 2026-08-09. */
     size_t n = 0;
+    bool ok = true;
     while (n < (size_t)st.st_size) {
         size_t want = (size_t)st.st_size - n;
         if (want > 4096) want = 4096;
-        if (!camera_sd_bus_lock(3000)) break;
+        if (!camera_sd_bus_lock(3000)) { ok = false; break; }
         size_t r = fread(buf + n, 1, want, f);
+        const bool io_err = (ferror(f) != 0);
         camera_sd_bus_unlock();
-        if (r == 0) break;
+        if (io_err || r == 0) { ok = false; break; }
         n += r;
         if ((n % (8 * 4096)) == 0) vTaskDelay(1);   /* ceder CPU cada ~32KB */
     }
+    if (n != (size_t)st.st_size) ok = false;   /* lectura corta: NO es un CSV bueno */
     /* Mismo criterio que el fclose de arriba: acotado con
      * camera_sd_bus_lock_wait en vez de esperar sin limite. */
     bool got_lock = camera_sd_bus_lock_wait(5000);
-    if (!got_lock) ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera");
-    fclose(f);
+    if (!got_lock) { ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera"); ok = false; }
+    if (fclose(f) != 0) ok = false;
     if (got_lock) camera_sd_bus_unlock();
     sd_reader_cerrar();   /* A9-02: mismo criterio que los caminos de arriba */
 
+    if (!ok) {
+        if (error) *error = true;
+        free(buf);
+        return NULL;
+    }
     buf[n] = 0;
     if (out_len) *out_len = n;
     return buf;
@@ -487,10 +502,10 @@ esp_err_t handle_data_frigo(httpd_req_t *req)
     char path[96];
     get_today_csv_path("frigo", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len);
+    char *csv = read_file_to_buf(path, &csv_len, NULL);
     if (!csv) {
         get_latest_csv_path("frigo", path, sizeof path);
-        if (path[0]) csv = read_file_to_buf(path, &csv_len);
+        if (path[0]) csv = read_file_to_buf(path, &csv_len, NULL);
     }
     bool from_sd = (csv != NULL);
 
@@ -563,7 +578,16 @@ esp_err_t handle_data_frigo_csv(httpd_req_t *req)
     char path[64];
     get_today_csv_path("frigo", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len);
+    bool err_io = false;
+    char *csv = read_file_to_buf(path, &csv_len, &err_io);
+    if (!csv && err_io) {
+        /* SD fallo a mitad: no servir un CSV truncado/una cabecera como si no
+         * hubiera datos (#11 de la auditoria SD del 12-dic-2026). */
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "no he podido leer la tarjeta");
+        return ESP_FAIL;
+    }
     if (!csv) csv = datalogger_get_csv();
     httpd_resp_set_type(req, "text/csv");
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=frigo.csv");
@@ -587,7 +611,14 @@ esp_err_t handle_data_ne185v_csv(httpd_req_t *req)
     char path[64];
     get_today_csv_path("ne185v", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len);
+    bool err_io = false;
+    char *csv = read_file_to_buf(path, &csv_len, &err_io);
+    if (!csv && err_io) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "no he podido leer la tarjeta");
+        return ESP_FAIL;
+    }
     httpd_resp_set_type(req, "text/csv");
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=ne185v.csv");
     if (csv) {
@@ -814,10 +845,10 @@ esp_err_t handle_data_bateria(httpd_req_t *req)
     char path[96];
     get_today_csv_path("bateria", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len);
+    char *csv = read_file_to_buf(path, &csv_len, NULL);
     if (!csv) {
         get_latest_csv_path("bateria", path, sizeof path);
-        if (path[0]) csv = read_file_to_buf(path, &csv_len);
+        if (path[0]) csv = read_file_to_buf(path, &csv_len, NULL);
     }
     bool from_sd = (csv != NULL);
 
@@ -885,7 +916,14 @@ esp_err_t handle_data_bateria_csv(httpd_req_t *req)
     char path[64];
     get_today_csv_path("bateria", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len);
+    bool err_io = false;
+    char *csv = read_file_to_buf(path, &csv_len, &err_io);
+    if (!csv && err_io) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "no he podido leer la tarjeta");
+        return ESP_FAIL;
+    }
     httpd_resp_set_type(req, "text/csv");
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=bateria.csv");
     if (csv) {

@@ -18,7 +18,11 @@ void create_display_settings_page(ui_state_t *ui, lv_obj_t *page_display);
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <lvgl.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_lvgl_port.h"
 #include "config_storage.h"
 #include "portal/config_server.h"
 #include "victron_ble.h"
@@ -1353,71 +1357,87 @@ void ui_settings_panel_refresh_victron_devices(ui_state_t *ui)
     victron_config_refresh(ui);
 }
 
-/* ── Callbacks Backup/Restore configuración ───────────────────── */
-static void backup_export_cb(lv_event_t *e)
+/* ── Backup/Restore de configuración, en tarea aparte (#8) ────────────────
+ *
+ * La auditoria SD del 12-dic-2026 (#8) señalo que exportar/importar desde el
+ * callback de LVGL hace I/O de SD (y NVS) con el cerrojo de LVGL tomado:
+ * tirones y riesgo de watchdog. Ahora lo hace una tarea corta y el callback
+ * solo enseña "Exportando.../Importando..." y vuelve. La etiqueta de estado
+ * vive en una pagina de Ajustes que se crea una sola vez, asi que el puntero
+ * sigue siendo valido; aun asi se comprueba s_bak_status_lbl bajo el cerrojo. */
+enum { BAK_TAREA_EXPORTAR = 1, BAK_TAREA_IMPORTAR = 2 };
+static TaskHandle_t s_bak_task = NULL;
+static lv_obj_t *s_bak_status_lbl = NULL;
+
+static void backup_tarea(void *arg)
+{
+    const int op = (int)(intptr_t)arg;
+    const esp_err_t err = (op == BAK_TAREA_EXPORTAR)
+        ? config_backup_export(CONFIG_BACKUP_PATH)
+        : config_backup_import(CONFIG_BACKUP_PATH);
+
+    if (lvgl_port_lock(1000)) {
+        if (s_bak_status_lbl) {
+            if (op == BAK_TAREA_EXPORTAR) {
+                lv_label_set_text(s_bak_status_lbl, err == ESP_OK
+                    ? "Exportado a " CONFIG_BACKUP_PATH
+                    : "ERROR exportando (¿SD montada?)");
+            } else {
+                lv_label_set_text(s_bak_status_lbl, err == ESP_OK
+                    ? "Importado. Reiniciando para aplicar todos los cambios..."
+                    : "ERROR importando (¿fichero existe?)");
+            }
+            lv_obj_set_style_text_color(s_bak_status_lbl,
+                err == ESP_OK ? UI_COLOR_GREEN : UI_COLOR_RED_DARK, 0);
+        }
+        lvgl_port_unlock();
+    }
+
+    if (op == BAK_TAREA_IMPORTAR && err == ESP_OK) {
+        /* Reinicio 2 s despues de importar (19-nov-2026): la pantalla seguia
+         * enseñando los valores VIEJOS hasta apagar. Se le dejan 2 s para leer
+         * el mensaje y se hace el MISMO volcado previo que en el resto de
+         * reinicios (restart_flush.h), ahora fuera de LVGL. */
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        ESP_LOGW(TAG_SETTINGS, "config importada: reinicio para aplicar todo");
+        watchdog_marca_reinicio_pedido();
+        ui_flush_all_before_restart();
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
+    }
+    s_bak_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void backup_lanzar(lv_event_t *e, int op)
 {
     lv_obj_t *btn = lv_event_get_target(e);
     lv_obj_t *status = (lv_obj_t *)lv_obj_get_user_data(btn);
-    esp_err_t err = config_backup_export(CONFIG_BACKUP_PATH);
-    if (status) {
-        lv_label_set_text(status, err == ESP_OK
-            ? "Exportado a " CONFIG_BACKUP_PATH
-            : "ERROR exportando (¿SD montada?)");
-        lv_obj_set_style_text_color(status,
-            err == ESP_OK ? UI_COLOR_GREEN : UI_COLOR_RED_DARK, 0);
+    if (s_bak_task) {
+        if (status) {
+            lv_label_set_text(status, "Espera: hay otra copia en curso");
+            lv_obj_set_style_text_color(status, UI_COLOR_YELLOW, 0);
+        }
+        return;
     }
-}
-
-/* Reinicio 2 s despues de importar (19-nov-2026). Sin esto la pantalla seguia
- * enseñando los valores VIEJOS hasta que el usuario apagase: la importacion
- * escribe la NVS y la RAM, pero no repinta los widgets ya construidos, asi que
- * la pantalla y el aparato no decian lo mismo -- la misma clase de fallo que el
- * del panel del frigo. Se le dejan 2 s para leer el mensaje. */
-static void reinicio_tras_importar_cb(lv_timer_t *t)
-{
-    (void)t;
-    ESP_LOGW(TAG_SETTINGS, "config importada: reinicio para aplicar todo");
-    /* MISMO CONTRATO QUE LOS DEMAS CAMINOS DE REINICIO (boton Reiniciar,
-     * escalera del AP y OTA; ver restart_flush.h): volcar antes y marcar el
-     * reinicio como pedido. Sin esto, este reinicio se llevaba por
-     * delante hasta ~5 min de contadores de viaje, el dia de solar y el vlog
-     * del NE185, y ademas el arranque siguiente lo apuntaba como reinicio NO
-     * pedido en Acerca de (auditoria del 19-nov-2026). */
-    watchdog_marca_reinicio_pedido();
-    ui_flush_all_before_restart();
-    vTaskDelay(pdMS_TO_TICKS(200));
-    esp_restart();
-}
-
-static void backup_import_cb(lv_event_t *e)
-{
-    lv_obj_t *btn = lv_event_get_target(e);
-    lv_obj_t *status = (lv_obj_t *)lv_obj_get_user_data(btn);
-    esp_err_t err = config_backup_import(CONFIG_BACKUP_PATH);
+    s_bak_status_lbl = status;
     if (status) {
-        lv_label_set_text(status, err == ESP_OK
-            ? "Importado. Reiniciando para aplicar todos los cambios..."
-            : "ERROR importando (¿fichero existe?)");
-        lv_obj_set_style_text_color(status,
-            err == ESP_OK ? UI_COLOR_GREEN : UI_COLOR_RED_DARK, 0);
+        lv_label_set_text(status, op == BAK_TAREA_EXPORTAR
+            ? "Exportando..." : "Importando...");
+        lv_obj_set_style_text_color(status, UI_COLOR_YELLOW, 0);
     }
-    if (err == ESP_OK) {
-        /* Un solo reinicio pendiente: dos importaciones seguidas no tienen que
-         * dejar dos temporizadores (inofensivo, pero es gratis evitarlo). */
-        static bool s_reinicio_programado = false;
-        if (s_reinicio_programado) return;
-        s_reinicio_programado = true;
-        lv_timer_t *t = lv_timer_create(reinicio_tras_importar_cb, 2000, NULL);
-        if (t) {
-            lv_timer_set_repeat_count(t, 1);
-        } else {
-            /* Sin timer (heap LVGL) el mensaje "Reiniciando..." mentiria: se
-             * reinicia ya, con el mismo volcado previo. */
-            ESP_LOGE(TAG_SETTINGS, "sin timer para el reinicio: reinicio en el acto");
-            reinicio_tras_importar_cb(NULL);
+    if (xTaskCreate(backup_tarea, "bak_sd", 12288, (void *)(intptr_t)op, 3,
+                    &s_bak_task) != pdPASS) {
+        s_bak_task = NULL;
+        if (status) {
+            lv_label_set_text(status, "ERROR: sin memoria para la copia");
+            lv_obj_set_style_text_color(status, UI_COLOR_RED_DARK, 0);
         }
     }
 }
+
+static void backup_export_cb(lv_event_t *e) { backup_lanzar(e, BAK_TAREA_EXPORTAR); }
+static void backup_import_cb(lv_event_t *e) { backup_lanzar(e, BAK_TAREA_IMPORTAR); }
 
 
 

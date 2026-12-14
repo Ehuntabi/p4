@@ -76,7 +76,10 @@ echo "=== 2b. LVGL siempre bajo cerrojo ==="
 #     los DOS sitios que las llaman (main.c) estan dentro de lvgl_port_lock(0).
 #     Comprobado leyendo los dos sitios, no el comentario.
 #   main/ui.c: es el codigo de la propia tarea de LVGL.
-EXCEPCIONES_LVGL=" main/alarma_estado.c main/splash.c main/ui.c main/lv_port.c main/esp_bsp.c "
+#   main/ui/settings/settings_about.c: su unica tarea nueva (reboot_tarea) no
+#     toca LVGL (solo flush de SD/NVS y esp_restart); los lv_* estan en
+#     callbacks y timers de LVGL.
+EXCEPCIONES_LVGL=" main/alarma_estado.c main/splash.c main/ui.c main/lv_port.c main/esp_bsp.c main/ui/settings/settings_about.c "
 sospechosos=""
 for f in $(grep -rlE '\blv_[a-z_]+\(' main components --include="*.c" 2>/dev/null | grep -v managed_components | grep -v espressif__); do
     case "$EXCEPCIONES_LVGL" in *" $f "*) continue;; esac
@@ -1993,6 +1996,69 @@ grep -q 'repostajes_t nuevo = s;' main/data/repostajes.c \
 grep -q '"buffer de dibujo LVGL' main/esp_bsp.c \
     && ok "el arranque canta donde cae el buffer de dibujo de LVGL" \
     || mal "el buffer de dibujo de LVGL ha vuelto a no decir donde vive"
+
+echo "=== 39. La SD fuera de la tarea de LVGL y sin lecturas cortas mudas (14-dic-2026) ==="
+# #8 y #11 de la auditoria SD del 12-dic: lo que hacia E/S de SD en callbacks de
+# LVGL se paso a tareas (borrados, backup, soltar tarjeta, reinicio) y las
+# lecturas que se quedan cortas ya no se sirven como buenas.
+if awk '/^static void borrar_modal_cb/,/^}/' main/ui/settings/bombona_historial.c \
+   | hay 's_borrar_pend = true' \
+   && ! awk '/^static void borrar_modal_cb/,/^}/' main/ui/settings/bombona_historial.c \
+   | hay 'bombonas_compra_borrar(' \
+   && awk '/^static void hist_task/,/^}/' main/ui/settings/bombona_historial.c \
+   | hay 'bombonas_cambio_borrar(ep)'; then
+    ok "borrar bombonas se ejecuta en hist_task, no en el callback de LVGL"
+else
+    mal "borrar bombonas vuelve a hacer NVS/SD en el callback de LVGL"
+fi
+if awk '/^static void borrar_modal_cb/,/^}/' main/ui/settings/repostaje_historial.c \
+   | hay 's_borrar_pend = true' \
+   && ! awk '/^static void borrar_modal_cb/,/^}/' main/ui/settings/repostaje_historial.c \
+   | hay 'repostajes_borrar(' \
+   && awk '/^static void hist_task/,/^}/' main/ui/settings/repostaje_historial.c \
+   | hay 'repostajes_borrar(ep)'; then
+    ok "borrar repostajes se ejecuta en hist_task, no en el callback de LVGL"
+else
+    mal "borrar repostajes vuelve a hacer NVS/SD en el callback de LVGL"
+fi
+grep -q 'xTaskCreate(backup_tarea' main/ui/settings/settings_panel.c \
+    && grep -q 'static void backup_tarea' main/ui/settings/settings_panel.c \
+    && ! awk '/^static void backup_export_cb/,/^}/' main/ui/settings/settings_panel.c \
+    | hay 'config_backup_export' \
+    && ok "exportar/importar configuracion corre en la tarea bak_sd" \
+    || mal "exportar/importar configuracion vuelve a hacer SD/NVS en LVGL"
+grep -q 'xTaskCreate(soltar_tarjeta_tarea' main/ui/settings/trip_manager.c \
+    && ! awk '/^static void do_soltar_tarjeta_action/,/^}/' main/ui/settings/trip_manager.c \
+    | hay 'battery_history_flush' \
+    && ok "soltar tarjeta vuelca y desmonta en soltar_sd, no en LVGL" \
+    || mal "soltar tarjeta vuelve a hacer los flush en LVGL"
+grep -q 'xTaskCreate(reboot_tarea' main/ui/settings/settings_about.c \
+    && ! awk '/^static void do_reboot_action/,/^}/' main/ui/settings/settings_about.c \
+    | hay 'ui_flush_all_before_restart' \
+    && ok "el boton Reiniciar vuelca en la tarea reboot, no en LVGL" \
+    || mal "el boton Reiniciar vuelve a volcar en LVGL"
+NERR=$(grep -c 'if (!csv && err_io)' main/portal/charts_svg.c || true)
+grep -q 'if (n != (size_t)st.st_size) ok = false;' main/portal/charts_svg.c \
+    && [ "${NERR:-0}" -ge 3 ] \
+    && ok "charts_svg distingue fichero ausente de lectura corta (500 en CSV)" \
+    || mal "charts_svg vuelve a servir un CSV truncado como bueno"
+grep -q 'bool io_err = (ferror(f) != 0);' main/portal/data_bombonas.c \
+    && grep -q 'return -1;' main/portal/data_bombonas.c \
+    && ok "data_bombonas devuelve error si fgets/cierre fallan" \
+    || mal "data_bombonas vuelve a devolver un historial parcial como bueno"
+grep -q 'bool ok = true;' main/portal/config_server_vigilancia.c \
+    && grep -q 'if (!ok) {' main/portal/config_server_vigilancia.c \
+    && ok "vigilancia corta la respuesta JPEG si la lectura falla a mitad" \
+    || mal "vigilancia vuelve a cerrar el chunked como si la foto estuviera entera"
+grep -q 'static bool sumar_carpeta' main/portal/config_server_gastos.c \
+    && grep -q 'if (!sd_ok)' main/portal/config_server_gastos.c \
+    && ok "/api/gastos contesta 500 si alguna lectura de la SD se corta" \
+    || mal "/api/gastos vuelve a dar 200 con un total parcial"
+grep -q 'log_browser_hubo_error' main/log_browser.c \
+    && grep -q 'log_browser_hubo_error' main/ui/history/battery_history_screen.c \
+    && grep -q 'log_browser_hubo_error' main/ui/history/frigo_history_screen.c \
+    && ok "log_browser marca lecturas cortas y los historicos lo enseñan (parcial)" \
+    || mal "log_browser vuelve a tratar una lectura corta como un dia completo"
 
 
 echo

@@ -27,6 +27,9 @@
 #include <string.h>
 #include <time.h>
 #include <lvgl.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "data/trip_computer.h"
 #include "battery_history.h"
@@ -58,8 +61,68 @@ static void trip_reset_btn_cb(lv_event_t *e)
  * desmonta, para poder sacarla sin corromper nada. Despues ya no se escribe mas
  * hasta reiniciar; el aviso final lo deja claro.
  *
- * No cierra el viaje -- eso lo hace el cuaderno de la cabina. Aqui solo se
- * guardan los contadores (flush) por si se corta la corriente. */
+ * El trabajo va en su propia tarea (#8 de la auditoria SD del 12-dic-2026):
+ * los flush y datalogger_close_sd hacen E/S de SD y NVS; hacerlo en el callback
+ * de LVGL congelaba la pantalla mientras la tarjeta respondia. El callback solo
+ * valida el estado y lanza la tarea; el dialogo final se enseña al volver con
+ * el cerrojo de LVGL. */
+static volatile bool s_soltar_en_curso = false;
+
+static void soltar_tarjeta_tarea(void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG_SETTINGS, "Soltar tarjeta: volcando todo");
+    /* SE MIRA SI LOS VOLCADOS ENTRARON (auditoria 13-nov): antes se llamaba a
+     * todos, se desmontaba igual y se decia "Todo guardado" aunque alguno se
+     * hubiera saltado por no conseguir el bus (200 ms) — lo que quedaba en RAM
+     * se tiraba con el desmontaje y el usuario leia que estaba todo. */
+    bool todo_ok = battery_history_flush();        /* historico de corriente/tension/panel */
+    solar_daily_flush();                           /* dia de produccion (solo NVS) */
+    todo_ok = ne185_vlog_flush() && todo_ok;       /* comparativa NE185 (hasta 10 min en RAM) */
+    trip_computer_flush();                         /* contadores a NVS */
+    todo_ok = datalogger_flush() && todo_ok;       /* lo que quede del registro del frigo */
+
+    const char *titulo = NULL;
+    const char *cuerpo = NULL;
+    if (!todo_ok) {
+        titulo = LV_SYMBOL_WARNING "  No se pudo guardar todo";
+        cuerpo = "Algun volcado no ha entrado (la tarjeta estaba\n"
+                 "ocupada o ha fallado). NO se ha soltado la tarjeta\n"
+                 "para no perder lo que queda en memoria.\n\n"
+                 "Espera unos segundos y vuelve a intentarlo.";
+    } else {
+        const esp_err_t err = datalogger_close_sd();   /* incluye su propio flush */
+        if (err == ESP_OK) {
+            titulo = LV_SYMBOL_SD_CARD "  Tarjeta suelta";
+            cuerpo = "Todo guardado.\n\nYa puedes sacar la tarjeta.\n\n"
+                     "Para volver a registrar, reinicia la pantalla.";
+        } else if (sd_reader_cuantos() > 0) {
+            /* Ficheros de la tarjeta abiertos por un lector troceado (una
+             * descarga en curso desde la web, la galeria). Desmontar ahora
+             * dejaria el .tar o la foto a medias, asi que no se hace: se dice
+             * lo que pasa (16-oct-2026). */
+            titulo = LV_SYMBOL_WARNING "  Tarjeta en uso";
+            cuerpo = "Se ha guardado todo lo pendiente, pero hay una\n"
+                     "descarga o una lectura en curso de la tarjeta.\n\n"
+                     "Espera a que acabe y vuelve a intentarlo.";
+        } else {
+            titulo = LV_SYMBOL_WARNING "  Tarjeta ocupada";
+            cuerpo = "Se ha guardado todo lo pendiente, pero la tarjeta\n"
+                     "no se ha podido soltar (puede estar ocupada).\n\n"
+                     "Espera unos segundos y vuelve a intentarlo.";
+        }
+    }
+
+    if (lvgl_port_lock(1000)) {
+        ui_show_info_dialog(titulo, cuerpo);
+        lvgl_port_unlock();
+    } else {
+        ESP_LOGW(TAG_SETTINGS, "Soltar tarjeta: sin cerrojo LVGL para enseñar el resultado");
+    }
+    s_soltar_en_curso = false;
+    vTaskDelete(NULL);
+}
+
 static void do_soltar_tarjeta_action(void)
 {
     /* A9-09 (auditoria del 29-nov-2026): con la SD no montada o ya soltada, los
@@ -79,44 +142,16 @@ static void do_soltar_tarjeta_action(void)
             "Puedes sacarla; para volver a usarla\nreinicia la pantalla.");
         return;
     }
-    ESP_LOGI(TAG_SETTINGS, "Soltar tarjeta: volcando todo");
-    /* SE MIRA SI LOS VOLCADOS ENTRARON (auditoria 13-nov): antes se llamaba a
-     * todos, se desmontaba igual y se decia "Todo guardado" aunque alguno se
-     * hubiera saltado por no conseguir el bus (200 ms) — lo que quedaba en RAM
-     * se tiraba con el desmontaje y el usuario leia que estaba todo. */
-    bool todo_ok = battery_history_flush();        /* historico de corriente/tension/panel */
-    solar_daily_flush();                           /* dia de produccion (solo NVS) */
-    todo_ok = ne185_vlog_flush() && todo_ok;       /* comparativa NE185 (hasta 10 min en RAM) */
-    trip_computer_flush();                         /* contadores a NVS */
-    todo_ok = datalogger_flush() && todo_ok;       /* lo que quede del registro del frigo */
-    if (!todo_ok) {
-        ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo guardar todo",
-            "Algun volcado no ha entrado (la tarjeta estaba\n"
-            "ocupada o ha fallado). NO se ha soltado la tarjeta\n"
-            "para no perder lo que queda en memoria.\n\n"
-            "Espera unos segundos y vuelve a intentarlo.");
+    if (s_soltar_en_curso) {
+        ui_show_info_dialog(LV_SYMBOL_SD_CARD "  Tarjeta SD",
+            "Ya se esta soltando la tarjeta.\n\nEspera al aviso.");
         return;
     }
-
-    const esp_err_t err = datalogger_close_sd();   /* incluye su propio flush */
-    if (err == ESP_OK) {
-        ui_show_info_dialog(LV_SYMBOL_SD_CARD "  Tarjeta suelta",
-            "Todo guardado.\n\nYa puedes sacar la tarjeta.\n\n"
-            "Para volver a registrar, reinicia la pantalla.");
-    } else if (sd_reader_cuantos() > 0) {
-        /* Ficheros de la tarjeta abiertos por un lector troceado (una descarga
-         * en curso desde la web, la galeria). Desmontar ahora dejaria el .tar o
-         * la foto a medias, asi que no se hace: se dice lo que pasa, que el
-         * mensaje "puede estar ocupada" no ayuda a nadie (16-oct-2026). */
-        ui_show_info_dialog(LV_SYMBOL_WARNING "  Tarjeta en uso",
-            "Se ha guardado todo lo pendiente, pero hay una\n"
-            "descarga o una lectura en curso de la tarjeta.\n\n"
-            "Espera a que acabe y vuelve a intentarlo.");
-    } else {
-        ui_show_info_dialog(LV_SYMBOL_WARNING "  Tarjeta ocupada",
-            "Se ha guardado todo lo pendiente, pero la tarjeta\n"
-            "no se ha podido soltar (puede estar ocupada).\n\n"
-            "Espera unos segundos y vuelve a intentarlo.");
+    s_soltar_en_curso = true;
+    if (xTaskCreate(soltar_tarjeta_tarea, "soltar_sd", 12288, NULL, 3, NULL) != pdPASS) {
+        s_soltar_en_curso = false;
+        ui_show_info_dialog(LV_SYMBOL_WARNING "  Sin memoria",
+            "No he podido crear la tarea para soltar la tarjeta.\nPrueba otra vez.");
     }
 }
 

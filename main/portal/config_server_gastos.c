@@ -14,6 +14,7 @@
  * pequeños y solo se pide cuando el usuario abre la pestaña de gastos.
  * Corre en el httpd PESADO (8081, ver config_server.c). */
 #include <dirent.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -63,14 +64,24 @@ static bool anade(char *buf, size_t cap, size_t *pos, const char *fmt, ...)
     return true;
 }
 
-/* Suma las hojas de una carpeta (un viaje o el historial del vehiculo). */
-static void sumar_carpeta(gastos_t *g, const char *carpeta, const char *mes_km)
+/* Suma las hojas de una carpeta (un viaje o el historial del vehiculo).
+ * Devuelve false si alguna lectura fallo a medias (ferror, fopen que no sea
+ * ENOENT, fclose): el handler contesta 500 en vez de dar un total parcial como
+ * bueno (#11 de la auditoria SD del 12-dic-2026). */
+static bool sumar_carpeta(gastos_t *g, const char *carpeta, const char *mes_km)
 {
+    bool ok = true;
     char ruta[256];
     for (size_t i = 0; i < sizeof(TIPOS) / sizeof(TIPOS[0]); i++) {
         snprintf(ruta, sizeof(ruta), "%s/%ss.csv", carpeta, TIPOS[i]);
         FILE *f = fopen(ruta, "r");
-        if (!f) continue;
+        if (!f) {
+            if (errno != ENOENT) {
+                ESP_LOGW(TAG, "no puedo abrir %s: %s", ruta, strerror(errno));
+                ok = false;
+            }
+            continue;
+        }
         gastos_sumar_tipo(g, TIPOS[i], f);
         /* Y de paso, los epochs de repostajes y compras: al final se suman los
          * de la NVS que no esten aqui (los apuntados con la tarjeta caida). */
@@ -93,16 +104,31 @@ static void sumar_carpeta(gastos_t *g, const char *carpeta, const char *mes_km)
                     gastos_epoch_visto(s_vistos, &s_nvistos, GASTOS_MAX_EPOCHS, ep);
             }
         }
-        fclose(f);
+        if (ferror(f)) {
+            ESP_LOGW(TAG, "lectura incompleta de %s", ruta);
+            ok = false;
+        }
+        if (fclose(f) != 0) {
+            ESP_LOGW(TAG, "cierre fallido de %s", ruta);
+            ok = false;
+        }
     }
     if (mes_km && mes_km[0]) {
         snprintf(ruta, sizeof(ruta), "%s/contadores.csv", carpeta);
         FILE *f = fopen(ruta, "r");
         if (f) {
             gastos_sumar_km(g, mes_km, f);
-            fclose(f);
+            if (ferror(f)) {
+                ESP_LOGW(TAG, "lectura incompleta de %s", ruta);
+                ok = false;
+            }
+            if (fclose(f) != 0) ok = false;
+        } else if (errno != ENOENT) {
+            ESP_LOGW(TAG, "no puedo abrir %s: %s", ruta, strerror(errno));
+            ok = false;
         }
     }
+    return ok;
 }
 
 esp_err_t handle_api_gastos(httpd_req_t *req)
@@ -135,9 +161,11 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
         return ESP_FAIL;
     }
 
+    bool sd_ok = true;
     DIR *d = opendir(VIAJES_DIR);
     if (d) {
         struct dirent *e;
+        errno = 0;
         while ((e = readdir(d))) {
             if (e->d_name[0] == '.') continue;
             char carpeta[sizeof(VIAJES_DIR) + 256];
@@ -151,17 +179,28 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
                 memcpy(mes, e->d_name, 7);
                 mes[7] = 0;
             }
-            sumar_carpeta(g, carpeta, mes);
+            if (!sumar_carpeta(g, carpeta, mes)) sd_ok = false;
+            errno = 0;
         }
-        closedir(d);
+        if (errno != 0) { sd_ok = false; ESP_LOGW(TAG, "readdir de %s fallo", VIAJES_DIR); }
+        if (closedir(d) != 0) sd_ok = false;
     } else {
-        ESP_LOGW(TAG, "no puedo abrir %s", VIAJES_DIR);
+        if (errno != ENOENT) sd_ok = false;
+        ESP_LOGW(TAG, "no puedo abrir %s: %s", VIAJES_DIR, strerror(errno));
     }
     /* Y lo que no es de ningun viaje (ITV en el taller, bombona fuera): su
      * fecha sale de cada fila, asi que aqui no hay mes de carpeta. */
-    sumar_carpeta(g, VEHICULO_DIR, NULL);
+    if (!sumar_carpeta(g, VEHICULO_DIR, NULL)) sd_ok = false;
 
     camera_sd_bus_unlock();
+
+    if (!sd_ok) {
+        free(g);
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "no he podido leer la tarjeta completa");
+        return ESP_FAIL;
+    }
 
     /* ── LO QUE SOLO ESTA EN LA NVS (11-dic-2026) ─────────────────────────────
      *

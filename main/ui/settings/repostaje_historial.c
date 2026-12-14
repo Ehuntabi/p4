@@ -157,25 +157,29 @@ static void tabla_cabecera(lv_obj_t *card)
  * a la vez; la fecha viaja en el user_data de la fila. */
 static lv_obj_t *s_borrar_modal = NULL;
 static uint32_t  s_borrar_epoch = 0;
+/* El borrado se hace en hist_task, fuera del callback de LVGL (#8 de la
+ * auditoria SD del 12-dic-2026): NVS + reescritura del CSV en la SD pueden
+ * esperar al cerrojo del bus y congelar la pantalla. */
+static volatile bool s_borrar_pend = false;
+static uint32_t      s_borrar_epoch_pend = 0;
 static void hist_pintar(void);
 
 static void borrar_modal_cb(lv_event_t *e)
 {
     const bool confirma = (lv_event_get_user_data(e) != NULL);
-    bool ok = true;
     if (confirma) {
-        if (repostajes_borrar(s_borrar_epoch)) {
-            repostajes_cargar(&s_rep);
-            hist_pintar();
-        } else {
-            ok = false;
+        if (s_task && !s_borrar_pend) {
+            s_borrar_epoch_pend = s_borrar_epoch;
+            s_borrar_pend = true;
+            xTaskNotifyGive(s_task);
+        } else if (!s_task) {
+            if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
+            ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
+                "La tarea del historico no esta viva.\nPrueba a cerrar y abrir.");
+            return;
         }
     }
     if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
-    if (confirma && !ok) {
-        ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
-            "La memoria interna no acepto el cambio.\nPrueba otra vez.");
-    }
 }
 
 /* El texto del dialogo, con los DATOS del apunte (11-dic-2026, lo pidio el
@@ -477,6 +481,19 @@ static void hist_task(void *arg)
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        if (s_borrar_pend) {
+            const uint32_t ep = s_borrar_epoch_pend;
+            s_borrar_pend = false;
+            const bool ok = repostajes_borrar(ep);
+            if (!ok && lvgl_port_lock(1000)) {
+                if (s_scr) {
+                    ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
+                        "La memoria interna no acepto el cambio.\nPrueba otra vez.");
+                }
+                lvgl_port_unlock();
+            }
+        }
 
         repostajes_cargar(&s_rep);
 

@@ -171,29 +171,34 @@ static void tabla_cabecera(lv_obj_t *card, const col_t *cols, int n)
 static lv_obj_t *s_borrar_modal = NULL;
 static uint32_t  s_borrar_epoch = 0;
 static bool      s_borrar_es_compra = false;
+/* El borrado se ejecuta en hist_task, no en el callback de LVGL (auditoria SD
+ * del 12-dic-2026, #8): escribir NVS y rehacer el CSV de la SD con el cerrojo
+ * del bus tomado congela la pantalla si la tarjeta esta ocupada. */
+static volatile bool s_borrar_pend = false;
+static uint32_t      s_borrar_epoch_pend = 0;
+static bool          s_borrar_compra_pend = false;
 static void hist_pintar(void);
 static void hist_recargar(void);
 
 static void borrar_modal_cb(lv_event_t *e)
 {
     const bool confirma = (lv_event_get_user_data(e) != NULL);
-    bool ok = true;
     if (confirma) {
-        ok = s_borrar_es_compra ? bombonas_compra_borrar(s_borrar_epoch)
-                                : bombonas_cambio_borrar(s_borrar_epoch);
-        /* hist_recargar() y NO hist_pintar(): pintar repinta con las copias que
-         * se leyeron al abrir la pantalla, asi que la fila borrada seguia
-         * viendose (y los contadores y la bombona en curso, viejos). Lo cazo el
-         * arbitraje del 11-dic-2026. */
-        if (ok) hist_recargar();
+        if (s_task && !s_borrar_pend) {
+            s_borrar_epoch_pend = s_borrar_epoch;
+            s_borrar_compra_pend = s_borrar_es_compra;
+            s_borrar_pend = true;
+            xTaskNotifyGive(s_task);   /* el borrado lo hace hist_task */
+        } else if (!s_task) {
+            if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
+            ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
+                "La tarea del historico no esta viva.\nPrueba a cerrar y abrir.");
+            return;
+        }
+        /* Si ya hay un borrado en curso se ignora el segundo toque: el modal se
+         * cierra y hist_task repintara cuando acabe el primero. */
     }
     if (s_borrar_modal) { lv_obj_del(s_borrar_modal); s_borrar_modal = NULL; }
-    if (confirma && !ok) {
-        /* Ahora el borrado devuelve false si la NVS rechaza el guardado; antes
-         * se cerraba el modal y parecia hecho (arbitraje del 14-dic-2026). */
-        ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
-            "La memoria interna no acepto el cambio.\nPrueba otra vez.");
-    }
 }
 
 /* El texto del dialogo, con los DATOS del apunte (11-dic-2026, lo pidio el
@@ -538,6 +543,21 @@ static void hist_task(void *arg)
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        if (s_borrar_pend) {
+            const uint32_t ep = s_borrar_epoch_pend;
+            const bool compra = s_borrar_compra_pend;
+            s_borrar_pend = false;
+            const bool ok = compra ? bombonas_compra_borrar(ep)
+                                   : bombonas_cambio_borrar(ep);
+            if (!ok && lvgl_port_lock(1000)) {
+                if (s_scr) {
+                    ui_show_info_dialog(LV_SYMBOL_WARNING "  No se pudo borrar",
+                        "La memoria interna no acepto el cambio.\nPrueba otra vez.");
+                }
+                lvgl_port_unlock();
+            }
+        }
 
         bombonas_get(&s_cambios);
         s_dias   = bombonas_dias_actual();

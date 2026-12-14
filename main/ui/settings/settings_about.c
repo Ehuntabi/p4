@@ -161,15 +161,29 @@ static void about_timer_cb(lv_timer_t *t)
     about_refresh_dynamic(ui);
 }
 
-static void do_reboot_action(void)
+/* El volcado previo al reinicio hace E/S de SD y NVS: se saca del callback de
+ * LVGL (#8 de la auditoria SD del 12-dic-2026) para que la pantalla no se quede
+ * congelada mientras se vuelca. Tarea corta con pila interna (escribe flash). */
+static void reboot_tarea(void *arg)
 {
-    ESP_LOGW(TAG_SETTINGS, "Reboot confirmed by user");
+    (void)arg;
     /* Este reinicio lo pide el usuario: el arranque siguiente no lo apunta como
      * "ultimo reinicio" ni lo cuenta como averia. */
     watchdog_marca_reinicio_pedido();
     ui_flush_all_before_restart();
     vTaskDelay(pdMS_TO_TICKS(200));
-    esp_restart();
+    esp_restart();   /* no vuelve */
+}
+
+static void do_reboot_action(void)
+{
+    ESP_LOGW(TAG_SETTINGS, "Reboot confirmed by user");
+    if (xTaskCreate(reboot_tarea, "reboot", 12288, NULL, 3, NULL) != pdPASS) {
+        /* Si no hay memoria para la tarea, el boton no puede quedarse muerto:
+         * se hace en el acto como antes. */
+        ESP_LOGE(TAG_SETTINGS, "sin memoria para la tarea de reinicio; reinicio directo");
+        reboot_tarea(NULL);
+    }
 }
 
 static void reboot_btn_cb(lv_event_t *e)

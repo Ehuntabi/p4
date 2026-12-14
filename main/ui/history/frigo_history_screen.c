@@ -106,6 +106,9 @@ static frigo_log_entry_t *s_frigo_buf = NULL;
 /* Cache: dia (idx) ya parseado en s_frigo_buf y su n. Evita re-leer/re-parsear
  * el CSV de la SD en cada tick de pan/zoom (apply_window). -2 = cache vacia. */
 static int s_frigo_loaded_idx = -2;
+/* La ultima lectura de la SD se quedo a medias; la fecha lo marca como
+ * "(parcial)" en vez de dar el CSV cortado por bueno (#11). */
+static bool s_frigo_incompleta = false;
 static int s_frigo_loaded_n   = 0;
 /* Tarea que lee el CSV de la SD fuera del hilo de LVGL (mismo patron que
  * bh_loader_task en battery_history_screen.c). Se crea una vez y vive lo que
@@ -738,11 +741,15 @@ static void frigo_paint_day(void)
     update_frigo_xlabels_from_buf(n);
     if (s_frigo_lbl_date) {
         if (s_frigo_loaded_idx < 0) {
-            lv_label_set_text(s_frigo_lbl_date, "HOY");
+            lv_label_set_text(s_frigo_lbl_date,
+                s_frigo_incompleta ? "HOY (parcial)" : "HOY");
         } else {
             char disp[11];
             fmt_date_ddmmaaaa(s_frigo_dates[s_frigo_loaded_idx], disp, sizeof disp);
-            lv_label_set_text(s_frigo_lbl_date, disp);
+            if (s_frigo_incompleta)
+                lv_label_set_text_fmt(s_frigo_lbl_date, "%s (parcial)", disp);
+            else
+                lv_label_set_text(s_frigo_lbl_date, disp);
         }
     }
     lv_chart_refresh(s_chart);
@@ -832,12 +839,15 @@ static void frigo_loader_task(void *arg)
             char path[64];
             snprintf(path, sizeof(path), "/sdcard/frigo/%s.csv", date);
             int n = s_frigo_buf ? log_browser_load_frigo(path, s_frigo_buf, FRIGO_LOG_MAX_ENTRIES) : 0;
+            const bool incompleta = log_browser_hubo_error();
+            if (incompleta) ESP_LOGW(TAG_UI, "%s: lectura parcial de la SD", path);
             if (idx < 0 && s_frigo_buf) frigo_append_ring_tail(s_frigo_buf, &n, FRIGO_LOG_MAX_ENTRIES);
 
             if (s_frigo_req_idx != idx) { idx = s_frigo_req_idx; continue; }  /* cambio de dia a mitad */
 
             if (lvgl_port_lock(1000)) {
                 s_frigo_loaded_n   = n;
+                s_frigo_incompleta = incompleta;
                 s_frigo_loaded_idx = idx;
                 /* Puede haberse cerrado la pantalla o cambiado de dia
                  * mientras se leia: solo pintamos si sigue siendo el dia en

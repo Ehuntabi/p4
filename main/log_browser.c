@@ -18,6 +18,12 @@
 
 static const char *TAG = "LOG_BROWSER";
 
+/* #11 de la auditoria SD del 12-dic-2026: antes una lectura cortada (error de
+ * read, cierre o cerrojo perdido a mitad) se devolvia como si el dia entero
+ * estuviera leido. Ahora se apunta y quien llama puede marcarlo. */
+static bool s_ultimo_error;
+bool log_browser_hubo_error(void) { return s_ultimo_error; }
+
 /* Lineas que se leen entre dos cesiones de CPU en log_browser_load_battery.
  *
  * El CSV de un dia de bateria son ~8640 muestras por fuente (una cada 10 s, ver
@@ -64,12 +70,16 @@ static bool lb_abrir(lb_reader_t *r, const char *path)
 {
     memset(r, 0, sizeof *r);
     r->fd = open(path, O_RDONLY);
-    if (r->fd < 0) return false;
+    if (r->fd < 0) {
+        if (errno != ENOENT) s_ultimo_error = true;
+        return false;
+    }
     /* LB_LINEA_MAX de mas para poder mover una linea a medias al principio */
     r->buf = heap_caps_malloc(LB_BLOQUE + LB_LINEA_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!r->buf) {
         close(r->fd);
         r->fd = -1;
+        s_ultimo_error = true;
         return false;
     }
     /* CONTAR LA LECTURA (tanda 4 de la auditoria del 18-oct-2026): "Soltar
@@ -123,8 +133,14 @@ static char *lb_linea(lb_reader_t *r, char *linea, size_t sz)
             r->fin_pos = disp;
         }
         ssize_t n = read(r->fd, r->buf + r->fin_pos, LB_BLOQUE - r->fin_pos);
-        if (n <= 0) r->fin = true;
-        else        r->fin_pos += (size_t)n;
+        if (n < 0) {
+            s_ultimo_error = true;
+            r->fin = true;
+        } else if (n == 0) {
+            r->fin = true;
+        } else {
+            r->fin_pos += (size_t)n;
+        }
     }
 }
 
@@ -133,10 +149,12 @@ int log_browser_list_dates(const char *dir,
                            int max)
 {
     if (!dir || !dates_out || max <= 0) return 0;
+    s_ultimo_error = false;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar el barrido de dir con el GDMA de la camara */
-    if (!sdl) return 0;   /* bus ocupado por la camara: no tocar la SD */
+    if (!sdl) { s_ultimo_error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
     DIR *d = opendir(dir);
     if (!d) {
+        if (errno != ENOENT) s_ultimo_error = true;
         if (sdl) camera_sd_bus_unlock();
         ESP_LOGW(TAG, "opendir %s: %s", dir, strerror(errno));
         return 0;
@@ -269,8 +287,9 @@ int log_browser_load_frigo(const char *path,
                            frigo_log_entry_t *out, int max)
 {
     if (!path || !out || max <= 0) return 0;
+    s_ultimo_error = false;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar SD con el GDMA de la camara */
-    if (!sdl) return 0;   /* bus ocupado por la camara: no tocar la SD */
+    if (!sdl) { s_ultimo_error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
     lb_reader_t r;
     if (!lb_abrir(&r, path)) {
         camera_sd_bus_unlock();
@@ -297,9 +316,10 @@ int log_browser_load_battery(const char *path,
                              int *n_out)
 {
     if (!path || !out || !n_out || max <= 0) return 0;
+    s_ultimo_error = false;
     for (int s = 0; s < BH_SRC_COUNT; ++s) n_out[s] = 0;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar SD con el GDMA de la camara */
-    if (!sdl) return 0;   /* bus ocupado por la camara: no tocar la SD */
+    if (!sdl) { s_ultimo_error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
     lb_reader_t r;
     if (!lb_abrir(&r, path)) {
         camera_sd_bus_unlock();
@@ -326,7 +346,8 @@ int log_browser_load_battery(const char *path,
             if (!camera_sd_bus_lock(3000)) {
                 ESP_LOGW(TAG, "%s: bus SD ocupado a mitad; devuelvo %d entradas",
                          path, n);
-                break;   /* un dia parcial se ve mejor que una grafica vacia */
+                s_ultimo_error = true;
+                break;   /* se devuelve lo leido, pero la pantalla lo marca parcial */
             }
             have_lock = true;
         }
@@ -367,8 +388,12 @@ int log_browser_load_battery(const char *path,
     /* El fclose toca la SD: recuperar el cerrojo si se salio del bucle sin el.
      * Si tampoco se consigue, se cierra igual (dejar el FILE abierto seria
      * peor: fuga de descriptor y del buffer de stdio). */
-    if (!have_lock) have_lock = camera_sd_bus_lock(3000);
+    if (!have_lock) {
+        have_lock = camera_sd_bus_lock(3000);
+        if (!have_lock) s_ultimo_error = true;
+    }
     lb_cerrar(&r);
     if (have_lock) camera_sd_bus_unlock();
+    if (s_ultimo_error) ESP_LOGW(TAG, "%s: lectura parcial (%d entradas)", path, n);
     return n;
 }

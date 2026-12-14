@@ -44,6 +44,13 @@ int  log_browser_load_battery(const char *path,
                               battery_log_entry_t *const *out, int max,
                               int *n_out);
 
+/* true si la ULTIMA llamada a log_browser_list_dates/load_frigo/load_battery
+ * se quedo a medias por un error real (tarjeta ocupada, open/read/cierre):
+ * entonces lo devuelto es parcial y la pantalla lo marca como tal (#11 de la
+ * auditoria SD del 12-dic-2026). Se reinicia al empezar cada llamada. Un
+ * fichero que simplemente no existe (ENOENT) no es error. */
+bool log_browser_hubo_error(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -100,6 +100,10 @@ static battery_log_entry_t *s_bh_buf[BH_SRC_COUNT] = {NULL};
  * pan/zoom). -2 = cache vacia O carga en curso; ver bh_loader_task. */
 static int s_bh_loaded_idx = -2;
 static int s_bh_loaded_n[BH_SRC_COUNT] = {0};
+/* La ultima lectura de la SD se quedo a medias (log_browser_hubo_error): se
+ * pinta el dia igualmente pero la fecha lo dice, para no dar un CSV cortado
+ * por bueno (#11 de la auditoria SD del 12-dic-2026). */
+static bool s_bh_incompleta = false;
 /* Totales del dia completo (no de la ventana visible), calculados una vez al
  * cargar: Ah cargados / descargados por fuente. */
 static float s_bh_tot_ch[BH_SRC_COUNT]  = {0};
@@ -655,11 +659,15 @@ static void bh_paint_hist_day(void)
     }
     if (s_bh_lbl_date) {
         if (s_bh_loaded_idx < 0) {
-            lv_label_set_text(s_bh_lbl_date, "HOY (24H)");
+            lv_label_set_text(s_bh_lbl_date,
+                s_bh_incompleta ? "HOY (24H) (parcial)" : "HOY (24H)");
         } else {
             char disp[11];
             fmt_date_ddmmaaaa(s_bh_dates[s_bh_loaded_idx], disp, sizeof disp);
-            lv_label_set_text(s_bh_lbl_date, disp);
+            if (s_bh_incompleta)
+                lv_label_set_text_fmt(s_bh_lbl_date, "%s (parcial)", disp);
+            else
+                lv_label_set_text(s_bh_lbl_date, disp);
         }
     }
     lv_chart_refresh(s_bh_chart);
@@ -775,6 +783,8 @@ static void bh_loader_task(void *arg)
             int n[BH_SRC_COUNT] = {0};
             int64_t t0 = esp_timer_get_time();
             log_browser_load_battery(path, s_bh_buf, BH_LOG_MAX_ENTRIES, n);
+            const bool incompleta = log_browser_hubo_error();
+            if (incompleta) ESP_LOGW(TAG_UI, "%s: lectura parcial de la SD", path);
             int from_sd = n[0] + n[1] + n[2] + n[3];
             if (idx < 0) bh_append_ring_tail(n);
             ESP_LOGI(TAG_UI, "%s cargado en %lld ms: %d de la SD + %d del anillo "
@@ -799,6 +809,7 @@ static void bh_loader_task(void *arg)
 
             if (lvgl_port_lock(1000)) {
                 for (int s = 0; s < BH_SRC_COUNT; ++s) s_bh_loaded_n[s] = n[s];
+                s_bh_incompleta = incompleta;
                 s_bh_loaded_idx = idx;
                 /* Puede haberse cerrado la pantalla o cambiado de dia mientras
                  * se leia: solo pintamos si sigue siendo el dia en curso. */

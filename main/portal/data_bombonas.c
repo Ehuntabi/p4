@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -69,7 +70,20 @@ static int leer_compras(bombona_compra_t *out, int max)
             bombona_compra_t c;
             if (bombona_csv_fila(linea, &cab, &c)) out[n++] = c;
         }
-        fclose(f);
+        /* Una lectura cortada por error de SD no es "estas son todas las
+         * compras": se devuelve -1 y el endpoint contesta 500 (#11 de la
+         * auditoria SD del 12-dic-2026). */
+        bool io_err = (ferror(f) != 0);
+        if (fclose(f) != 0) io_err = true;
+        if (io_err) {
+            sd_reader_cerrar();
+            camera_sd_bus_unlock();
+            return -1;
+        }
+    } else if (errno != ENOENT) {
+        sd_reader_cerrar();
+        camera_sd_bus_unlock();
+        return -1;
     }
 
     sd_reader_cerrar();
@@ -106,7 +120,8 @@ esp_err_t handle_data_bombonas_csv(httpd_req_t *req)
     int nc = leer_compras(compras, COMPRAS_MAX);
     if (nc < 0) {
         free(buf); free(compras);
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "la tarjeta esta ocupada");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            "la tarjeta esta ocupada o ha fallado la lectura");
         return ESP_FAIL;
     }
     if (nc > 1) qsort(compras, (size_t)nc, sizeof compras[0], cmp_compra);

@@ -228,29 +228,33 @@ static esp_err_t vig_sd_send(httpd_req_t *req, const char *base_dir, const char 
 
     httpd_resp_set_type(req, "image/jpeg");
     static EXT_RAM_BSS_ATTR char buf[4096];   /* estatico: la pila del httpd la comparten mas handlers */
+    /* Si falla el cerrojo o la lectura a mitad, NO se manda el chunk final:
+     * cerrar el chunked como si todo hubiera ido bien serviria una foto
+     * truncada con pinta de buena (#11 de la auditoria SD del 12-dic-2026). Al
+     * devolver ESP_FAIL sin el cierre, el cliente ve la conexion cortada. */
+    bool ok = true;
     for (;;) {
-        if (!camera_sd_bus_lock(2000)) break;
+        if (!camera_sd_bus_lock(2000)) { ok = false; break; }
         const size_t r = fread(buf, 1, sizeof(buf), f);
+        const bool io_err = (ferror(f) != 0);
         camera_sd_bus_unlock();
+        if (io_err) { ok = false; break; }
         if (r == 0) break;
-        if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) {
-            bool got_lock = camera_sd_bus_lock_wait(5000);
-            if (!got_lock) ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera");
-            fclose(f);
-            if (got_lock) camera_sd_bus_unlock();
-            sd_reader_cerrar();
-            return ESP_FAIL;
-        }
+        if (httpd_resp_send_chunk(req, buf, r) != ESP_OK) { ok = false; break; }
         vTaskDelay(1);   /* ceder al GDMA de la camara entre trozos */
     }
     {
         bool got_lock = camera_sd_bus_lock_wait(5000);
-        if (!got_lock) ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera");
-        fclose(f);
+        if (!got_lock) { ESP_LOGW(TAG, "fclose sin cerrojo SD tras 5s de espera"); ok = false; }
+        if (fclose(f) != 0) ok = false;
         if (got_lock) camera_sd_bus_unlock();
         sd_reader_cerrar();
     }
-    httpd_resp_send_chunk(req, NULL, 0);
+    if (!ok) {
+        ESP_LOGW(TAG, "vig_sd_send: lectura/entrega incompleta de %s", path);
+        return ESP_FAIL;
+    }
+    if (httpd_resp_send_chunk(req, NULL, 0) != ESP_OK) return ESP_FAIL;
     return ESP_OK;
 }
 /* El id de un fichero de tarjeta es ahora "sesion/fichero.jpg" (antes solo
