@@ -190,7 +190,8 @@ const char SETTIME_SCRIPT[] =
  *
  * La cadena "Basic <base64>" se calcula en RAM al arrancar el HTTP server
  * y se guarda en s_auth_header. check_basic_auth() solo compara strings. */
-static char s_auth_header[96] = "";
+/* 128 y no 96 (14-dic-2026): con 32+32 da 95/96, un byte de margen. */
+static char s_auth_header[128] = "";
 
 /* ── EL USUARIO DEL PORTAL YA NO ES "victron" (02-nov-2026) ─────────────────
  *
@@ -207,7 +208,7 @@ static char s_auth_header[96] = "";
  * se puede hacer sin actualizar antes las tres placas ni la app. */
 #define PORTAL_USER_FABRICA  "p4"
 #define PORTAL_USER_LEGADO   "victron"
-static char s_auth_header_legado[96] = "";
+static char s_auth_header_legado[128] = "";
 
 /* NIVEL DE ADMINISTRACION: OTRO SECRETO (auditoria de seguridad del
  * 13-oct-2026). /ota (escribir firmware), /keys (las claves AES de los Victron)
@@ -220,7 +221,7 @@ static char s_auth_header_legado[96] = "";
  * siempre (s_admin_header copia s_auth_header). Asi una P4 que ya esta en la
  * autocaravana sigue funcionando igual hasta que su dueño le ponga las nuevas
  * desde Ajustes -> Wi-Fi, que es un boton. */
-static char s_admin_header[96] = "";
+static char s_admin_header[128] = "";
 
 /* Construye "Basic <base64(user:pass)>" en 'dest'. Devuelve si lo ha logrado. */
 static bool cabecera_basic(const char *user, const char *pass, char *dest, size_t n)

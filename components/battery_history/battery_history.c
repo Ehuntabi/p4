@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"  /* EXT_RAM_BSS_ATTR: snapshot solo-CPU en PSRAM */
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -118,7 +119,10 @@ typedef struct {
     bh_point_t pts[BH_FLUSH_SNAPSHOT_MAX];
     size_t     n;
 } bh_flush_slot_t;
-static bh_flush_slot_t s_flush_snapshot[BH_SRC_COUNT];
+/* Solo lo toca la tarea de volcado de la bateria (bh_flush_task): no es DMA ni
+ * se usa en interrupciones. En PSRAM (14-dic-2026) libera 14,3 KB de RAM
+ * interna; el driver SD ya copia a su temporal interno DMA. */
+static EXT_RAM_BSS_ATTR bh_flush_slot_t s_flush_snapshot[BH_SRC_COUNT];
 
 static const char *s_source_names[BH_SRC_COUNT] = {
     "BatteryMonitor",

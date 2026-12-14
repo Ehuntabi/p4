@@ -200,7 +200,10 @@ static void asegurar(void)
          * copia de los anillos (repostajes_t son ~1,9 KB con 80 apuntes, mas
          * las compras) y con 8 KB se desbordaba al crecer los anillos. Lo cazo
          * una prueba en placa ("Stack protection fault" en hist_sd). */
-        if (xTaskCreate(tarea_hist_sd, "hist_sd", 12288, NULL, 3, &s_tarea) != pdPASS) {
+        /* Pila en PSRAM (14-dic-2026): exporta a la SD y espera avisos; no
+         * llama a NVS ni escribe flash. Libera 12 KB de RAM interna. */
+        if (xTaskCreateWithCaps(tarea_hist_sd, "hist_sd", 12288, NULL, 3,
+                                &s_tarea, MALLOC_CAP_SPIRAM) != pdPASS) {
             s_tarea = NULL;
             ESP_LOGE(TAG, "no he podido crear la tarea que guarda el historico: "
                           "solo se escribira cuando lo pida el portal");

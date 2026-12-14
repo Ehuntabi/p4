@@ -213,11 +213,12 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
         tar_build_header(hdr, entry, st.st_size, st.st_mtime);
         if (httpd_resp_send_chunk(req, (const char*)hdr, TAR_BLOCK) != ESP_OK) ok = false;
 
-        /* Contenido en chunks de 2KB. Cada op de SD bajo el cerrojo; se SUELTA
+        /* Contenido en chunks de 8KB (14-dic-2026, antes 2KB: 4x menos tomas
+         * del cerrojo del bus). Cada op de SD bajo el cerrojo; se SUELTA
          * en el envio de red para que la camara interleave. */
         size_t remaining = ok ? (size_t)st.st_size : 0;
         while (remaining > 0) {
-            size_t to_read = remaining > 2048 ? 2048 : remaining;
+            size_t to_read = remaining > 8192 ? 8192 : remaining;
             if (!camera_sd_bus_lock(3000)) { ok = false; break; }
             size_t n = fread(buf, 1, to_read, f);
             camera_sd_bus_unlock();
@@ -358,7 +359,7 @@ static esp_err_t tar_send_dirs(httpd_req_t *req, const char *attach_name,
     strncat(disp, attach_name, sizeof(disp) - strlen(disp) - 1);
     httpd_resp_set_hdr(req, "Content-Disposition", disp);
 
-    char *buf = malloc(2048);
+    char *buf = malloc(8192);
     if (!buf) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
         return ESP_FAIL;
@@ -763,7 +764,7 @@ static esp_err_t handle_tar_capturas(httpd_req_t *req)
     captura_t *caps = heap_caps_malloc(sizeof(captura_t) * CAPTURAS_NUEVAS,
                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!caps) caps = malloc(sizeof(captura_t) * CAPTURAS_NUEVAS);
-    char *buf = malloc(2048);
+    char *buf = malloc(8192);
     if (!caps || !buf) {
         free(caps); free(buf);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OOM");
@@ -809,7 +810,7 @@ static esp_err_t handle_tar_capturas(httpd_req_t *req)
 
         size_t remaining = ok ? (size_t)st.st_size : 0;
         while (remaining > 0) {
-            size_t to_read = remaining > 2048 ? 2048 : remaining;
+            size_t to_read = remaining > 8192 ? 8192 : remaining;
             if (!camera_sd_bus_lock(3000)) { ok = false; break; }
             size_t m = fread(buf, 1, to_read, f);
             camera_sd_bus_unlock();
@@ -924,13 +925,13 @@ esp_err_t handle_data_config_tar(httpd_req_t *req)
 
     uint8_t hdr[TAR_BLOCK];
     tar_build_header(hdr, "config_backup.json", (size_t)st.st_size, st.st_mtime);
-    char *buf = malloc(2048);
+    char *buf = malloc(8192);
     bool ok = (buf != NULL);
     if (ok && httpd_resp_send_chunk(req, (const char *)hdr, TAR_BLOCK) != ESP_OK) ok = false;
 
     size_t remaining = ok ? (size_t)st.st_size : 0;
     while (remaining > 0) {
-        size_t to_read = remaining > 2048 ? 2048 : remaining;
+        size_t to_read = remaining > 8192 ? 8192 : remaining;
         if (!camera_sd_bus_lock(3000)) { ok = false; break; }
         size_t n = fread(buf, 1, to_read, f);
         camera_sd_bus_unlock();

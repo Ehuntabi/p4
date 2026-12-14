@@ -103,10 +103,7 @@ static void cambio_cb(lv_event_t *e)
 /* EL BOTON "DESHACER" YA NO ESTA (10-dic-2026). Lo pidio el duenno: ahora los
  * cambios y las compras se gestionan como los repostajes, pulsando la fila en el
  * historico y confirmando el borrado (ver bombona_historial.c). Tener dos formas
- * de borrar (la ultima, a ciegas, y la precisa por fila) solo confundia.
- * bombonas_deshacer() sigue en data/bombonas.c porque es la primitiva de "quita
- * el ultimo cambio" y la usa la exportacion/importacion con lapidas; lo que
- * desaparece es su boton. */
+ * de borrar (la ultima, a ciegas, y la precisa por fila) solo confundia. */
 
 /* Historial: cambios y compras. La pantalla se construye en su propio fichero
  * (bombona_historial.c); aqui solo se pide. */

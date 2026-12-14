@@ -217,13 +217,14 @@ static esp_err_t vig_sd_send(httpd_req_t *req, const char *base_dir, const char 
                             "tarjeta ocupada, reintenta");
         return ESP_FAIL;
     }
+    /* Registrarse DENTRO del cerrojo, antes del fopen (14-dic-2026, #12 de la
+     * auditoria SD): asi "Soltar tarjeta" no desmonta en la ventana entre el
+     * fopen y el alta. Se cierra en TODOS los caminos. */
+    sd_reader_abrir();
     FILE *f = fopen(path, "rb");
+    if (!f) sd_reader_cerrar();
     camera_sd_bus_unlock();
     if (!f) { httpd_resp_send_404(req); return ESP_FAIL; }
-    /* Avisar de que hay un fichero abierto mientras se suelta el cerrojo entre
-     * trozos: asi "Soltar tarjeta" no desmonta por debajo y no se sirve media
-     * foto (ver sd_reader_abrir en camera.h). Se cierra en TODOS los caminos. */
-    sd_reader_abrir();
 
     httpd_resp_set_type(req, "image/jpeg");
     static EXT_RAM_BSS_ATTR char buf[4096];   /* estatico: la pila del httpd la comparten mas handlers */

@@ -899,7 +899,10 @@ static void log_estado_nvs(void)
     ESP_LOGI(TAG, "NVS: %u/%u entradas usadas (%u libres), %u namespace(s)",
              (unsigned)ns.used_entries, (unsigned)ns.total_entries,
              (unsigned)ns.free_entries, (unsigned)ns.namespace_count);
-    if (ns.free_entries < 40)
+    /* 126 y no 40 (auditoria de memoria del 10-dic-2026): con el borrado de
+     * claves y la rotacion de viajes el problema de espacio empieza a ~126
+     * entradas libres, y a 40 ya es tarde. Se avisa con margen. */
+    if (ns.free_entries < 126)
         ESP_LOGW(TAG, "NVS casi llena: %u entradas libres. Si se llena, no se "
                       "podra abrir viaje (507) -- hay que ampliar la particion",
                  (unsigned)ns.free_entries);

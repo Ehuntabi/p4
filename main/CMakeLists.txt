@@ -57,8 +57,6 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     LV_LVGL_H_INCLUDE_SIMPLE
 )
 
-target_link_options(__idf_main PRIVATE "-Wl,--defsym=hal_disable_nan_tsf=0")
-
 # ── LVGL: que un assert deje coredump (tanda 4 de la auditoria del 18-oct-2026)
 #
 # LVGL 8.4 trae "define LV_ASSERT_HANDLER while(1);" y con eso un assert se queda

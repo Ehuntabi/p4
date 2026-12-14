@@ -8,8 +8,6 @@ if(NOT DEFINED IDF_TARGET)
     set(IDF_TARGET "esp32p4")
 endif()
 
-set(EXTRA_C_FLAGS "-Wl,--defsym=hal_disable_nan_tsf=0")
-
 # Version del firmware (About + nombre del .bin). ESP-IDF por defecto hace
 # `git describe --tags` SIN filtro -> coge el tag mas reciente, y los tags
 # `sdkconfig-known-good-*` rompian el About mostrando "sdkconfig-dev". Fijamos

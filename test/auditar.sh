@@ -961,16 +961,19 @@ else
     mal "lector de SD DESBALANCEADO (mas abrir que cerrar):$desbalance"
 fi
 
-echo "=== 15. Simbolos retirados: no vuelven (limpieza del 30-nov-2026) ==="
+echo "=== 15. Simbolos retirados: no vuelven (limpieza del 30-nov-2026 y 14-dic-2026) ==="
 # Codigo muerto quitado en la limpieza del 30-nov-2026 (ver
-# documentacion/AUDITORIA_2026-11-30_CODIGO_MUERTO.md). Si alguno reaparece es
-# que se ha recuperado codigo viejo de una rama, o que se ha vuelto a escribir
-# una funcion que ya no llama nadie: las dos cosas se dicen aqui y no dentro de
-# seis meses. NO estan los que se conservan a proposito (por ejemplo
-# watchdog_suspend_ex o los enganches de la maqueta), que esos no se borraron.
+# documentacion/AUDITORIA_2026-11-30_CODIGO_MUERTO.md) y en la del 14-dic-2026
+# (widget SOC viejo, getters de camara sin llamadores, bombonas_deshacer y el
+# stub de hal_disable_nan_tsf, que en IDF 5.5.6 ya no referencia nadie). Si
+# alguno reaparece es que se ha recuperado codigo viejo de una rama, o que se
+# ha vuelto a escribir una funcion que ya no llama nadie: las dos cosas se dicen
+# aqui y no dentro de seis meses. NO estan los que se conservan a proposito (por
+# ejemplo watchdog_suspend_ex, los enganches de la maqueta o el simulador), que
+# esos no se borraron.
 # `grep -w` respeta el guion bajo: watchdog_suspend no casa con _ex, y
 # p4_api_cuerpo_alarma no casa con _sentido, que es justo lo que se quiere.
-RETIRADOS="alarma_silenciar_mask watchdog_suspend s_suspended sim_minuto_de_hoy ui_metric_set_value_font config_server_set_admin_credentials config_server_set_web_credentials frigo_set_assignment"
+RETIRADOS="alarma_silenciar_mask watchdog_suspend s_suspended sim_minuto_de_hoy ui_metric_set_value_font config_server_set_admin_credentials config_server_set_web_credentials frigo_set_assignment ui_battery_soc_create ui_battery_soc_set bombonas_deshacer camera_grano camera_rg hal_disable_nan_tsf"
 resucitados=""
 for s in $RETIRADOS; do
     hit=$(grep -rnwE "$s" main components --include="*.c" --include="*.h" 2>/dev/null | head -3)
@@ -1595,7 +1598,7 @@ grep -q 'data/apunte_archivo.h' main/portal/config_server_viaje.c \
     || mal "falta la prueba de host del archivo en test/run.sh"
 # La tarea que escribe el JSON: con los anillos en la pila se quedo sin ella
 # (stack protection fault, 11-dic-2026). 12 KB es el suelo.
-grep -q 'xTaskCreate(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
+grep -q 'xTaskCreateWithCaps(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
     && ok "la tarea del JSON tiene 12 KB de pila (construir_json lleva los anillos)" \
     || mal "la tarea del JSON vuelve a 8 KB: construir_json se sale de la pila"
 
@@ -1927,6 +1930,65 @@ if awk '/static esp_err_t handle_settime/,/^}/' "$CS" | hay 'long long ts = 0' \
 else
     mal "/settime vuelve a usar long de 32 bits: rechaza todas las horas en silencio"
 fi
+
+echo "=== 38. Memoria, SD y LVGL: el pase del 14-dic-2026 ==="
+# Lo que se movio a PSRAM, lo que se dimensiono y el orden de cerrojos que se
+# arreglo en el pase que salio de las auditorias de memoria (10-dic), SD
+# (12-dic) y LVGL (12-dic). Si alguien lo deshace sin querer, la bateria lo dice.
+grep -q 'static EXT_RAM_BSS_ATTR bh_flush_slot_t s_flush_snapshot' components/battery_history/battery_history.c \
+    && ok "el snapshot de battery_history (14,3 KB) vive en PSRAM" \
+    || mal "s_flush_snapshot ha vuelto a la RAM interna (14,3 KB)"
+grep -q 'static EXT_RAM_BSS_ATTR char html\[6144\]' main/portal/config_server_apunte.c \
+    && ok "el html del apunte (6 KB) vive en PSRAM" \
+    || mal "el html del apunte ha vuelto a la RAM interna"
+grep -q 'xTaskCreateWithCaps(bh_loader_task, "bh_loader", 5120' main/ui/history/battery_history_screen.c \
+    && grep -q 'xTaskCreateWithCaps(frigo_loader_task, "frigo_loader", 5120' main/ui/history/frigo_history_screen.c \
+    && grep -q 'xTaskCreateWithCaps(tarea_hist_sd, "hist_sd", 12288' main/data/historicos_sd.c \
+    && ok "los 3 loaders solo-SD tienen la pila en PSRAM (22 KB menos de interna)" \
+    || mal "los loaders solo-SD han vuelto a pedir la pila en RAM interna"
+grep -q 'cfg_heavy.stack_size = 12288;' main/portal/config_server.c \
+    && ok "el httpd pesado tiene 12 KB de pila (antes 20 KB)" \
+    || mal "el httpd pesado ha vuelto a 20 KB de pila"
+grep -q '#define DATALOGGER_MAX_ENTRIES  288' components/datalogger/datalogger.h \
+    && ok "el anillo del datalogger guarda 24 h (288 entradas)" \
+    || mal "el anillo del datalogger ha vuelto a 200 (16 h 40 min)"
+grep -q 'const size_t cap = 96 \* 1024;' main/portal/config_server_gastos.c \
+    && grep -q 'datalogger_sd_estado()' main/portal/config_server_gastos.c \
+    && ok "/api/gastos cabe 240 meses y no da 200 sin tarjeta" \
+    || mal "/api/gastos vuelve a 32 KB o a dar 200 con la tarjeta caida"
+grep -q 'char linea\[512\];' main/data/bombonas.c \
+    && ok "compras_de_csv lee lineas de 512 B (no parte las largas)" \
+    || mal "compras_de_csv ha vuelto a linea[256]"
+grep -q 'static char s_auth_header\[128\]' main/portal/config_server_auth.c \
+    && ok "las cabeceras Basic tienen 128 B de margen" \
+    || mal "s_auth_header ha vuelto a 96 B (95/96 con 32+32)"
+grep -q 'remaining > 8192 ? 8192 : remaining' main/portal/data_export_tar.c \
+    && ok "el .tar lee en trozos de 8 KB" \
+    || mal "el .tar ha vuelto a trozos de 2 KB"
+grep -q 'CAM_MAX_PIXELES' components/camera/camera.c \
+    && grep -q 'JPEG_W \* JPEG_H \* 2' components/camera/camera.c \
+    && ok "la camara limita los pixeles del JPEG y da margen a la salida" \
+    || mal "la camara vuelve a aceptar 4096x4096 o a quedarse sin margen de JPEG"
+grep -q 'ns.free_entries < 126' main/portal/config_server_viaje.c \
+    && ok "la NVS avisa con 126 entradas libres (antes 40)" \
+    || mal "la NVS ha vuelto a avisar a 40 entradas libres"
+grep -q '#define PERF_MAX_TAREAS 48' main/perf.c \
+    && grep -q 'static char buf\[4096\];' main/portal/config_server.c \
+    && ok "/api/perf cabe 48 tareas y el JSON no se corta (4096 B)" \
+    || mal "/api/perf vuelve a perder la lista de tareas con los historicos abiertos"
+if awk '/^void ui_on_panel_data/,/^}/' main/ui.c \
+   | awk '/ble_ingest_feed_history\(d\)/{b=NR} /lvgl_port_lock\(100\)/{l=NR} END{exit !(b>0 && l>0 && b<l)}'; then
+    ok "BLE apunta el historico ANTES de coger el cerrojo de LVGL (sin inversion con SD)"
+else
+    mal "BLE vuelve a coger el cerrojo de LVGL antes del historico (inversion con SD)"
+fi
+grep -q 'compras_nvs_t nuevo = s_compras;' main/data/bombonas.c \
+    && grep -q 'if (guardar_compras_locked(&nuevo) == ESP_OK)' main/data/bombonas.c \
+    && ok "borrar bombonas guarda en copia y solo adopta si la NVS acepta" \
+    || mal "borrar bombonas vuelve a mutar la RAM antes de saber si la NVS acepto"
+grep -q '"buffer de dibujo LVGL' main/esp_bsp.c \
+    && ok "el arranque canta donde cae el buffer de dibujo de LVGL" \
+    || mal "el buffer de dibujo de LVGL ha vuelto a no decir donde vive"
 
 
 echo

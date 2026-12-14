@@ -474,8 +474,10 @@ void ui_show_chart_screen(ui_state_t *ui)
     /* Lector de dias historicos en su propia tarea: no toca la SD desde el
      * hilo de LVGL. Prioridad 3, por debajo de LVGL. */
     if (!s_frigo_loader_task) {
-        if (xTaskCreate(frigo_loader_task, "frigo_loader", 5120, NULL, 3,
-                        &s_frigo_loader_task) != pdPASS) {
+        /* Pila en PSRAM (14-dic-2026): solo lee la SD y espera avisos; no
+         * toca NVS ni flash. Libera 5 KB de RAM interna. */
+        if (xTaskCreateWithCaps(frigo_loader_task, "frigo_loader", 5120, NULL, 3,
+                                &s_frigo_loader_task, MALLOC_CAP_SPIRAM) != pdPASS) {
             s_frigo_loader_task = NULL;
             ESP_LOGE(TAG_UI, "no se pudo crear frigo_loader: los dias historicos no cargaran");
         }

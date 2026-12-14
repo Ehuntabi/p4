@@ -35,6 +35,7 @@
 #include "data/apunte_campos.h"       /* numero + topes, probados en host */
 
 #include "esp_log.h"
+#include "esp_attr.h"  /* EXT_RAM_BSS_ATTR: html solo-CPU en PSRAM */
 #include "esp_timer.h"
 #include "cJSON.h"
 
@@ -429,11 +430,13 @@ static const char PAGINA_ARRIBA[] =
 static esp_err_t pagina(httpd_req_t *req, int codigo, const char *aviso,
                         const apunte_form_t *f)
 {
-    /* Estatica y no de pila: la tarea del httpd tiene 20 KB y esta pagina es la
-     * unica respuesta del portal que se compone a trozos. El httpd pesado es de
-     * una sola tarea, asi que no hay carrera (mismo criterio que los buffers
-     * estaticos de las paginas de charts). */
-    static char html[6144];
+    /* Estatica y no de pila: la tarea del httpd pesado tiene 12 KB y esta
+     * pagina es la unica respuesta del portal que se compone a trozos. El httpd
+     * pesado es de una sola tarea, asi que no hay carrera (mismo criterio que
+     * los buffers estaticos de las paginas de charts). En PSRAM (14-dic-2026):
+     * solo la lee el handler; httpd_resp_sendstr la copia a la red antes de
+     * volver, sin DMA directo sobre este buffer. */
+    static EXT_RAM_BSS_ATTR char html[6144];
     const size_t cap = sizeof html;
     size_t o = 0;
 

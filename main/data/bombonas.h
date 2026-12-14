@@ -55,12 +55,6 @@ bool bombonas_cambio_poner(uint32_t epoch);
 /* Copia el registro. Thread-safe. */
 void bombonas_get(bombonas_t *out);
 
-/* Deshace el ultimo cambio apuntado. Para el dedazo: si no se puede corregir,
- * un toque accidental estropea la estadistica para siempre. Devuelve false si
- * no habia ningun cambio que deshacer o si la NVS no acepta el borrado (en ese
- * caso el cambio SIGUE apuntado). */
-bool bombonas_deshacer(void);
-
 /* Dias que lleva puesta la bombona actual, o -1 si no hay ningun cambio
  * apuntado todavia (o el reloj no esta en hora). */
 int bombonas_dias_actual(void);
@@ -115,9 +109,8 @@ void bombonas_compras_cargar(bombonas_compras_t *out);
 
 /* Borra un CAMBIO de bombona del historico (NVS) por su fecha. El CSV de la
  * tarjeta NO se toca, a proposito: es el diario de lo que se pulso y
- * reescribirlo es mas peligroso que dejar una linea de mas (mismo criterio que
- * bombonas_deshacer). Lo pide el duenno el 10-dic-2026: un apunte malo se
- * quedaba para siempre.
+ * reescribirlo es mas peligroso que dejar una linea de mas. Lo pide el duenno
+ * el 10-dic-2026: un apunte malo se quedaba para siempre.
  *
  * Deja una LAPIDA (ver historicos_borrados.h): el cambio borrado no puede
  * volver de la otra placa con la tarjeta. */

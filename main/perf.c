@@ -32,7 +32,11 @@ static const char *TAG = "perf";
 static void perf_mira_sd(void);   /* se define mas abajo */
 
 /* ── 1. CPU y pila por tarea ─────────────────────────────────────────────── */
-#define PERF_MAX_TAREAS 40
+/* 48 y no 40 (14-dic-2026): con los historicos abiertos el sistema pasa de 40
+ * tareas y uxTaskGetSystemState() devuelve 0 si el array no cabe -> /api/perf
+ * se quedaba con "tareas":[] y parecia que no habia tareas. 48 deja margen
+ * para los loaders, OTA y camara. */
+#define PERF_MAX_TAREAS 48
 
 typedef struct {
     TaskHandle_t h;
@@ -59,6 +63,13 @@ static void perf_muestra(void)
     perf_mira_sd();
     static TaskStatus_t st[PERF_MAX_TAREAS];
     uint32_t n = uxTaskGetSystemState(st, PERF_MAX_TAREAS, NULL);
+    if (n == 0) {
+        /* Mas tareas que PERF_MAX_TAREAS: se conserva la ultima muestra en vez
+         * de vaciar la lista (uxTaskGetSystemState devuelve 0 en ese caso). */
+        ESP_LOGW(TAG, "no caben todas las tareas en %u; /api/perf conserva la muestra anterior",
+                 (unsigned)PERF_MAX_TAREAS);
+        return;
+    }
     int64_t ahora = esp_timer_get_time();
     int64_t dt_us = s_previa_us ? (ahora - s_previa_us) : 0;
 

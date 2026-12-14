@@ -23,6 +23,7 @@
 #include "esp_log.h"
 
 #include "camera.h"                    /* camera_sd_bus_lock/unlock */
+#include "datalogger.h"                /* datalogger_sd_estado: no dar total parcial */
 #include "config_server_gastos.h"
 #include "config_server_internal.h"    /* REQUIRE_AUTH, VEHICULO_DIR */
 #include "data/gastos_logica.h"
@@ -115,6 +116,18 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
     gastos_init(g);
     s_nvistos = 0;   /* los CSV que se van a sumar en esta peticion */
 
+    /* Sin tarjeta util NO se contesta 200 con lo que solo esta en NVS: los CSV
+     * de los viajes viven en la SD y el total pareceria completo sin serlo
+     * (auditoria SD del 12-dic-2026, #10). 503 y que la app lo diga. */
+    const datalogger_sd_estado_t est = datalogger_sd_estado();
+    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA || est == DL_SD_FALLOS) {
+        free(g);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "tarjeta SD no disponible");
+        return ESP_FAIL;
+    }
+
     if (!camera_sd_bus_lock(5000)) {
         free(g);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "la tarjeta esta ocupada");
@@ -190,7 +203,11 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
 
     gastos_ordenar(g);
 
-    const size_t cap = 32 * 1024;
+    /* 96 KB y no 32 (auditoria de memoria del 10-dic-2026): GASTOS_MAX_MESES
+     * son 240 meses y cada mes ocupa ~250 B en el JSON (~60 KB). Con 32 KB el
+     * endpoint devolvia 500 "no cabe el JSON" a partir de ~120 meses. Va en
+     * PSRAM, donde sobra. */
+    const size_t cap = 96 * 1024;
     char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf) {
         free(g);

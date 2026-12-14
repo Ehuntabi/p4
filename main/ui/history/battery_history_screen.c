@@ -473,8 +473,12 @@ void ui_show_battery_history_screen(ui_state_t *ui)
      * (los buffers en PSRAM tambien se reutilizan entre visitas). Prioridad 3,
      * por debajo de la de LVGL, para no robarle tiempo a la UI. */
     if (!s_bh_loader_task) {
-        if (xTaskCreate(bh_loader_task, "bh_loader", 5120, NULL, 3,
-                        &s_bh_loader_task) != pdPASS) {
+        /* Pila en PSRAM (14-dic-2026): esta tarea solo lee la SD y espera
+         * avisos; no llama a NVS ni escribe flash (documentado en la guia de
+         * RAM externa de ESP-IDF: las operaciones que apagan la cache tienen
+         * que correr con pila interna). Libera 5 KB de RAM interna. */
+        if (xTaskCreateWithCaps(bh_loader_task, "bh_loader", 5120, NULL, 3,
+                                &s_bh_loader_task, MALLOC_CAP_SPIRAM) != pdPASS) {
             s_bh_loader_task = NULL;
             ESP_LOGE(TAG_UI, "no se pudo crear bh_loader: los dias historicos no cargaran");
         }

@@ -5,7 +5,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define DATALOGGER_MAX_ENTRIES  200
+/* 288 = 24 h a una muestra cada 5 min (14-dic-2026). Con 200 eran 16 h 40 min
+ * y, sin tarjeta, se perdia lo mas viejo del dia. El anillo vive en PSRAM
+ * (8,8 KB -> 12,7 KB), asi que no quita RAM interna. */
+#define DATALOGGER_MAX_ENTRIES  288
 
 /* Formato del CSV del frigo, en UN solo sitio: lo escriben el volcado a la SD
  * (datalogger_flush), el CSV de RAM que sirve el portal (datalogger_get_csv),

@@ -1,81 +1,83 @@
-# RAM interna de la P4: dónde se va y qué se puede hacer
+# RAM interna de la P4: dónde está y qué se ha movido a PSRAM (14-dic-2026)
 
-Lo que va justo no es la flash (quedan 868 KB en la partición de la app), es la
-**RAM interna**: de los 576 KB que el enlazador deja para la aplicación, 233 KB se
-quedan fijos al arrancar y con todo funcionando quedaban **61 KB libres** (medido en
-la pantalla *Acerca de* el 22-sep-2026, v2.43). La PSRAM, en cambio, va al 15 %
-(27,2 MB libres de 32).
+Lo que va justo no es la flash (el binario de la v5.91 ocupa 3.525.968 B de
+4.194.304: quedan **668 KB**, un 16 %), es la **RAM interna**. La PSRAM va
+sobrada (32 MB; ~16 MB libres) y es donde se van moviendo los búferes que solo
+toca la CPU.
 
-## El reparto, medido
+> Este documento sustituye al del 29-sep-2026 (v3.35), que daba cifras viejas.
+> El detalle de la auditoría de memoria del 10-dic está en
+> `documentacion/AUDITORIA_MEMORIA_2026-12-10.md`; el de la SD, en
+> `AUDITORIA_2026-12-12_SD.md`; el de LVGL, en `AUDITORIA_2026-12-12_LVGL.md`.
 
-Del informe de tamaño de la compilación (`idf.py size`, v3.35):
+## Medido en la v5.91 (banco, 14-dic-2026)
 
-| Sección | Tamaño | Qué es | ¿Se toca? |
-|---|---|---|---|
-| `.iram0.text` | 135 KB | Código que **tiene que** correr desde RAM interna: init de PSRAM y caché, el asignador TLSF, manejadores de interrupción | No |
-| `.dram1.bss` + `.dram0.bss` | 74 KB | Variables estáticas | Sí, en parte |
-| `.dram0.data` | 11 KB | Variables inicializadas | Poco margen |
-| `.flash.text` / `.flash.rodata` | 2,7 MB | Código y constantes, en flash | No ocupan RAM |
+| Qué | Valor | De dónde |
+|---|---|---|
+| Estáticos que quedan en DIRAM | **198.031 B de 576.464** (eran 216.023 en la v5.90) | `idf.py size` |
+| `.bss` en RAM externa | 36,6 KB (anillo del datalogger, solar diario, galería, NE185, Ajustes, vigilancia, battery_history, apunte) | `idf.py size` / `nm` |
+| Heap interno al arrancar (35 tareas) | **103,8 KB libres, mínimo 80,7 KB** | `GET /api/perf` |
+| Heap interno con los 4 históricos abiertos (42 tareas) | **82,9 KB libres, mínimo 66,0 KB** | `GET /api/perf` |
+| Buffer de dibujo de LVGL | **102.400 B (1024×50 px) en PSRAM** | log de arranque |
+| Flush de LVGL | ~484 µs de media (máx. 2,1 ms en la medida); ~3 refrescos/s | `GET /api/perf` |
+| NVS | 165/504 entradas usadas, 20 namespace(s) | log de arranque |
 
-Lo grande que es nuestro, símbolo a símbolo:
+## Lo que se ha movido a PSRAM
 
-| Buffer | Tamaño | Fichero | Para qué |
-|---|---|---|---|
-| `s_flush_snapshot` | 14,0 KB | `datalogger.c` | Volcado del registro a la SD |
-| `s_dias` | 7,8 KB | `solar_daily.c` | Historial diario del solar |
-| `s_buf` | 7,8 KB | `datalogger.c` | Línea del CSV |
-| `s_files` | 6,0 KB | `gallery.c` | Lista de fotos |
-| `buf.0` | 4,0 KB | `config_server_vigilancia.c` | JSON de vigilancia |
-| `s_buf` | 2,5 KB | `ne185_vlog.c` | Registro del NE185 |
-| `ses.2` + `sd_names` | 3,5 KB | `config_server_vigilancia.c` | Sesiones y nombres |
-| `s_page_ctxs` | 1,5 KB | `settings_panel.c` | Contextos de la pantalla |
-| `s_crudo` | 1,5 KB | `gps.c` | Últimas tramas del GPS |
+Estáticos con `EXT_RAM_BSS_ATTR` (nunca se usan en interrupción ni los toca DMA
+directamente; si algún día se usan así, hay que volver a mirarlo):
 
-Suma: **unos 48 KB movibles** a PSRAM sin que se note.
+| Variable | Tamaño | Fichero |
+|---|---|---|
+| `s_flush_snapshot` | 14,3 KB | `components/battery_history/battery_history.c` (15-dic) |
+| `s_buf` (anillo, 288 entradas) | 13,8 KB | `components/datalogger/datalogger.c` (09-dic; 288 desde 15-dic) |
+| `s_dias` | 8,0 KB | `main/data/solar_daily.c` |
+| `s_files` | 6,0 KB | `main/ui/vigilancia/gallery.c` |
+| `html` | 6,0 KB | `main/portal/config_server_apunte.c` (15-dic) |
+| `s_buf` (NE185) | 2,5 KB | `main/ne185_vlog.c` |
+| Sesiones/nombres/búfer de vigilancia + `s_page_ctxs` | ~10 KB | `config_server_vigilancia.c`, `settings_panel.c` |
 
-El resto de la RAM interna no son datos, es **heap en marcha**: las pilas de las
-tareas (entre todas piden unos 175 KB en los `xTaskCreate`), los buffers de Wi-Fi,
-Bluetooth y del enlace con el C6, y los de TLS cuando hay HTTPS.
+**Pilas de tarea en PSRAM** (`xTaskCreateWithCaps(..., MALLOC_CAP_SPIRAM)`, 15-dic):
+`hist_sd` 12 KB, `bh_loader` 5 KB y `frigo_loader` 5 KB (22 KB de RAM interna
+menos). Solo se movieron estas tres porque **solo leen la SD y esperan avisos**:
+no llaman a NVS ni escriben flash. La guía de ESP-IDF es explícita: las
+operaciones que apagan la caché (flash, NVS, OTA) tienen que correr en una tarea
+con pila interna
+(https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/external-ram.html).
+Por eso `bombhist` y `rephist` (8 KB cada una, pueden escribir NVS) y las tareas
+de sistema/LVGL/HTTP/radio siguen con pila interna.
 
-## Qué se puede hacer, por orden de riesgo
+## Lo que queda en interna y se puede mejorar
 
-1. **Diagnóstico (ya hecho, v3.36).** *Acerca de* enseña ahora `int X KB (min Y KB)`:
-   el mínimo desde que arrancó es el número que importa, porque el libre de ahora
-   mismo puede estar alto por no haber nada abierto. El log periódico
-   (`heap_log_cb`) lleva lo mismo. **Sin esto no se puede medir nada de lo que sigue.**
+- **Pilas**: la auditoría del 10-dic estimó ~177 KB en pilas de tarea. Quedan
+  muchas en interna a propósito (LVGL 20 KB, httpd ligero 20 KB, radio/tareas del
+  sistema); las candidatas claras serían las 5 tareas loader si se destruyen al
+  cerrar su pantalla (hoy `hist_sd` 12 KB, `bh_loader` 5 KB, `frigo_loader` 5 KB
+  ya están en PSRAM; `bombhist`/`rephist` 8 KB cada una siguen en interna).
+- **httpd**: el pesado bajó de 20 a **12 KB** (15-dic, medido <1 KB usado); el
+  ligero sigue a 20 KB porque `/captura` hace `lv_snapshot`.
+- **Estáticos CPU-only que quedan**: `s_spiffs_files` 1,5 KB, `s_crudo` (GPS)
+  1,5 KB, `s_vistos` (gastos) 2 KB, `s_previa`/`s_uso` de `perf` (~2 KB)… Son
+  pequeños; solo se moverían con medida delante.
+- **Flash**: las 4 Montserrat de fallback cuestan ~100 KB (hay 668 KB libres;
+  no es urgente) y `CONFIG_LV_FONT_MONTSERRAT_32/36/46=y` sigue en `sdkconfig`
+  aunque el enlazador no se las lleve (config muerta, no ocupa).
 
-2. **mbedTLS a PSRAM** — `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`. Los buffers de TLS
-   (16 KB de entrada y 4 KB de salida por conexión) se van a PSRAM: unos **20 KB**
-   mientras hay una sesión HTTPS (portal, OTA), que es justo cuando aprieta.
-   Riesgo bajo; comprobar que el portal y la OTA siguen funcionando.
+## Reglas que no se tocan
 
-3. **Buffers estáticos a PSRAM** — unos **48 KB**. Hace falta activar
-   `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` y poner `EXT_RAM_BSS_ATTR` en cada
-   variable de la tabla de arriba. **Cuidado con dos cosas**: ninguna puede usarse
-   dentro de una interrupción, y si el DMA lee o escribe directamente en ellas (el
-   datalogger y la galería escriben en la SD) hay que comprobar que el driver hace
-   el mantenimiento de caché que toca. Probar a grabar en la SD después del cambio.
-
-4. **Pilas de tareas a PSRAM** — hasta **100 KB**, el cambio que más libera. Ya está
-   permitido en la configuración (`CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y`):
-   basta cambiar `xTaskCreate` por `xTaskCreateWithCaps(..., MALLOC_CAP_SPIRAM)` en
-   las tareas normales. **No** en las de Wi-Fi y Bluetooth ni en las que puedan
-   correr con la caché apagada. Cuesta un poco más de latencia al cambiar de tarea.
-
-5. **`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL`: de 16 KB a 4 KB.** Todo lo que se pide al
-   heap por debajo de ese tamaño cae hoy en RAM interna; bajándolo, lo mediano (los
-   objetos de LVGL, los JSON del portal) se va a PSRAM y el heap interno respira.
-   Es el cambio que más se nota y el que más hay que probar: algunos drivers
-   esperan memoria interna sin decirselo.
-
-6. **Recortar `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN`** (16 KB → 8 KB): unos 8 KB más por
-   conexión, pero puede romper el apretón de manos si el otro extremo manda
-   certificados grandes. Solo si con todo lo anterior no llega.
+- Lo que toca un periférico por DMA va en RAM interna DMA-capaz; lo que solo toca
+  la CPU, en PSRAM. Los bloques origen de `nvs_set_blob` no se mueven (la
+  escritura de flash puede leerlos con la caché apagada).
+- Nada de estáticos en PSRAM usados desde interrupciones o `esp_timer`.
+- `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512` (no 16 KB), y los knobs de la radio
+  (`EH_HOST_PORT_DMA_PREFER_SPIRAM` + parche de buffers de paquete en PSRAM)
+  siguen en `sdkconfig`/`sdkconfig.defaults`.
 
 ## Cómo se mide
 
-- **En la pantalla**: *Ajustes → Acerca de*, el `min` de la RAM interna.
-- **En el log**: la línea periódica del `heap_log_cb`, que ya lleva interno libre y
-  mínimo, y se puede leer desde el portal o desde el fichero de la SD.
-- **Cuándo**: con la **cámara abierta y la galería cargando**, que es el momento de
-  más consumo. Un dato tomado con todo cerrado no vale.
+- **En la pantalla**: *Ajustes → Acerca de*, `int X KB (min Y KB)`; en el log,
+  la línea periódica de `heap_log_cb` (interno/DMA/PSRAM).
+- **Por red**: `GET /api/perf` (admin) da heap interno libre/mayor/mínimo, SD y
+  LVGL; con `/data/logs.tar` se baja el log de arranque.
+- **Cuándo**: con la **cámara abierta y la galería cargando** es el momento de
+  más consumo; el dato de arranque no basta.

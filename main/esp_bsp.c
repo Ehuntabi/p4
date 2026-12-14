@@ -22,6 +22,7 @@
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"  /* donde cae el buffer de dibujo */
 #include "esp_ldo_regulator.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_mipi_dsi.h"
@@ -469,7 +470,31 @@ static lv_disp_t    *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
         .flags.avoid_tearing = (BSP_LCD_DPI_BUFFER_NUMS > 1),
     };
 
-    return lvgl_port_add_disp_dsi(&disp_cfg, &dsi_cfg);
+#if LVGL_VERSION_MAJOR >= 9
+    lv_display_t *disp = lvgl_port_add_disp_dsi(&disp_cfg, &dsi_cfg);
+#else
+    lv_disp_t *disp = lvgl_port_add_disp_dsi(&disp_cfg, &dsi_cfg);
+    /* El asignador decide con MALLOC_CAP_DEFAULT si el buffer cae en interna o
+     * en PSRAM (no se le fija .buff_dma/.buff_spiram a proposito hasta medir).
+     * La auditoria de LVGL del 12-dic-2026 pedia saber DONDE cae: se canta una
+     * vez aqui, con tamano y si es DMA-capaz. Ver tambien display.h. */
+    if (disp && disp->driver && disp->driver->draw_buf && disp->driver->draw_buf->buf1) {
+        const void *p = disp->driver->draw_buf->buf1;
+        const char *donde = esp_ptr_internal(p) ? "RAM interna"
+                          : esp_ptr_external_ram(p) ? "PSRAM" : "desconocida";
+        /* En P4 el DMA2D del panel puede leer PSRAM (SOC_PSRAM_DMA_CAPABLE y
+         * esp_lvgl_port lo permiten), asi que "sin MALLOC_CAP_DMA" no es un
+         * problema: lo medido el 14-dic es que cae en PSRAM y los flush van a
+         * ~484 us de media. */
+        ESP_LOGI(TAG, "buffer de dibujo LVGL: %u px = %u B en %s%s",
+                 (unsigned)disp->driver->draw_buf->size,
+                 (unsigned)(disp->driver->draw_buf->size * sizeof(lv_color_t)),
+                 donde,
+                 esp_ptr_dma_capable(p) ? " (con MALLOC_CAP_DMA)"
+                                        : " (sin MALLOC_CAP_DMA; el DMA2D del P4 lee PSRAM)");
+    }
+#endif
+    return disp;
 }
 
 #if LVGL_VERSION_MAJOR >= 9

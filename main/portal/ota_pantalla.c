@@ -634,13 +634,17 @@ static bool pantalla_leer_info(const pantalla_modelo_t *m, pantalla_fw_info_t *o
                  m->nombre, (long long)st.st_size);
         return false;
     }
-    if (existe) f = fopen(m->ruta, "rb");
+    /* El lector se registra DENTRO del cerrojo, antes del fopen (14-dic-2026,
+     * #12 de la auditoria SD): entre soltar el cerrojo y registrarse habia una
+     * ventana en la que "Soltar tarjeta" desmontaba con el fichero abierto y el
+     * sha256 salia de un fichero truncado. */
+    if (existe) {
+        sd_reader_abrir();
+        f = fopen(m->ruta, "rb");
+        if (!f) sd_reader_cerrar();
+    }
     camera_sd_bus_unlock();
     if (!f) return false;   /* no hay fichero: no es un error, sale null */
-
-    /* Avisa a "Soltar tarjeta" de que hay un FILE* abierto: desmontar por
-     * debajo daria una lectura corta y un sha256 de un fichero truncado. */
-    sd_reader_abrir();
 
     uint8_t cab[PANTALLA_CABECERA] = {0};
     size_t cab_n = 0;
@@ -1333,7 +1337,10 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
     if (!camera_sd_bus_lock(3000))
         return pantalla_error(req, "507 Insufficient Storage",
                               "tarjeta ocupada, reintenta", true);
+    /* Registrado DENTRO del cerrojo, antes del fopen (14-dic-2026, #12). */
+    sd_reader_abrir();
     FILE *f = fopen(ruta_tmp, "wb");
+    if (!f) sd_reader_cerrar();
     camera_sd_bus_unlock();
     if (!f) {
         ESP_LOGE(TAG, "no he podido crear %s", ruta_tmp);
@@ -1341,7 +1348,6 @@ esp_err_t ota_pantalla_subir(httpd_req_t *req)
                               "no he podido crear el fichero temporal en la tarjeta",
                               true);
     }
-    sd_reader_abrir();
 
     uint8_t *buf = malloc(PANTALLA_CHUNK);
     if (!buf) {

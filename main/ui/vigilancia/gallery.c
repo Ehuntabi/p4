@@ -4,6 +4,7 @@
 #include "fonts/fonts_es.h"     /* tipografia unica de la app (Inter con acentos) */
 
 #include <string.h>
+#include <errno.h>
 #include "esp_attr.h"   /* EXT_RAM_BSS_ATTR */
 #include <strings.h>
 #include <stdio.h>
@@ -130,6 +131,10 @@ static void gal_format_subdir_date(const char *name, char *out, size_t outsz)
  * pulsar "siguiente" mientras el barrido la reescribia).
  *
  * Devuelve cuantas entradas ha encontrado (0..max). */
+/* Devuelve -2 si el bus estaba ocupado, -1 si la carpeta no se pudo abrir por
+ * un error real, y 0..max si el barrido se hizo (aunque no hubiera ficheros).
+ * Antes los tres casos devolvian 0 y la pantalla decia "No hay fotos" con la
+ * tarjeta ocupada (auditoria SD del 12-dic-2026, #13). */
 static int gallery_scan_en(int folder, const char *subdir,
                            char (*out)[GAL_NAME_LEN], int max)
 {
@@ -142,10 +147,11 @@ static int gallery_scan_en(int folder, const char *subdir,
     /* No retener el bus de la SD durante TODO el escaneo (congelaba el hilo
      * LVGL hasta 3 s): se toma solo alrededor de cada operacion y se suelta
      * entre entradas, igual que gallery_read_file entre trozos. */
-    if (!camera_sd_bus_lock(2000)) return 0;
+    if (!camera_sd_bus_lock(2000)) return -2;
     DIR *d = opendir(dir);
+    const int e_open = errno;
     camera_sd_bus_unlock();
-    if (!d) return 0;
+    if (!d) return (e_open == ENOENT) ? 0 : -1;
 
     while (n < max) {
         if (!camera_sd_bus_lock(1000)) break;
@@ -191,6 +197,8 @@ static void gallery_after_scan(void);  /* fwd: la llama la tarea del barrido */
  * (asi un cambio de carpeta a mitad no se pierde ni se pisa). */
 static volatile bool s_scanning      = false;
 static volatile bool s_scan_pendiente = false;
+static bool s_scan_busy  = false;   /* el ultimo barrido no pudo coger el bus */
+static bool s_scan_error = false;   /* el ultimo barrido no pudo abrir la carpeta */
 
 static void gallery_scan_task(void *arg)
 {
@@ -208,8 +216,21 @@ static void gallery_scan_task(void *arg)
     char (*lista)[GAL_NAME_LEN] =
         heap_caps_malloc(sizeof(*lista) * GAL_MAX_FILES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int n = 0;
-    if (lista) n = gallery_scan_en(folder, subdir, lista, GAL_MAX_FILES);
-    else       ESP_LOGW(TAG, "sin PSRAM para la lista de la galeria");
+    if (lista) {
+        n = gallery_scan_en(folder, subdir, lista, GAL_MAX_FILES);
+        if (n < 0) {
+            s_scan_busy  = (n == -2);
+            s_scan_error = (n == -1);
+            n = 0;
+        } else {
+            s_scan_busy = false;
+            s_scan_error = false;
+        }
+    } else {
+        ESP_LOGW(TAG, "sin PSRAM para la lista de la galeria");
+        s_scan_busy = false;
+        s_scan_error = true;
+    }
 
     if (lvgl_port_lock(2000)) {
         /* Vale si sigue abierta, no se ha cerrado/reabierto y la carpeta es la
@@ -261,13 +282,15 @@ static uint8_t *gallery_read_file(const char *path, size_t *out_len)
     if (!buf) return NULL;
 
     if (!camera_sd_bus_lock(2000)) { heap_caps_free(buf); return NULL; }
+    /* Fichero abierto mientras se suelta el cerrojo entre trozos: el lector se
+     * registra DENTRO del cerrojo y antes de abrir (14-dic-2026, #12 de la
+     * auditoria SD): soltar el cerrojo antes de registrarse dejaba una ventana
+     * en la que "Soltar tarjeta" desmontaba por debajo. */
+    sd_reader_abrir();
     int fd = open(path, O_RDONLY);
+    if (fd < 0) sd_reader_cerrar();
     camera_sd_bus_unlock();
     if (fd < 0) { heap_caps_free(buf); return NULL; }
-    /* Fichero abierto mientras se suelta el cerrojo entre trozos: se avisa para
-     * que "Soltar tarjeta" no desmonte por debajo y la foto salga a medias (ver
-     * sd_reader_abrir en camera.h). */
-    sd_reader_abrir();
 
     size_t off = 0;
     bool ok = true;
@@ -464,7 +487,10 @@ static void gallery_after_scan(void)
         lv_img_set_src(s_img, NULL);
         if (s_img_buf) { heap_caps_free(s_img_buf); s_img_buf = NULL; }
         lv_label_set_text(s_lbl, "");
-        lv_label_set_text(s_lbl_hint, FOLDERS[s_folder].empty);
+        const char *msg = s_scan_busy  ? "Tarjeta ocupada. Prueba otra vez."
+                        : s_scan_error ? "No puedo leer la tarjeta."
+                                       : FOLDERS[s_folder].empty;
+        lv_label_set_text(s_lbl_hint, msg);
         lv_obj_clear_flag(s_lbl_hint, LV_OBJ_FLAG_HIDDEN);
         if (s_btn_open)   lv_obj_add_flag(s_btn_open, LV_OBJ_FLAG_HIDDEN);
         if (s_btn_delete) lv_obj_add_flag(s_btn_delete, LV_OBJ_FLAG_HIDDEN);

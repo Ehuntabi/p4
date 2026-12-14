@@ -46,9 +46,9 @@ void ble_ingest_feed_history(const victron_data_t *d)
                     /* Cruce a la baja del umbral critico */
                     if (s_last_soc >= crit_th && soc_pct < crit_th && !s_crit_active) {
                         s_crit_active = true;
-                        /* Encolar (no sonar aqui): esto corre en la task NimBLE
-                         * con el lock LVGL cogido; sonar sincrono lo congelaria
-                         * ~0.3-1s. La task de audio lo toca fuera del lock. */
+                        /* Encolar (no sonar aqui): esto corre en la task NimBLE;
+                         * sonar sincrono la congelaria ~0.3-1s. La task de audio
+                         * lo toca fuera. */
                         ui_enqueue_jingle(AUDIO_JINGLE_CRITICAL, true);
                     }
                     /* Recuperacion */

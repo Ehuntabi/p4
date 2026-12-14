@@ -118,7 +118,10 @@
 #define BSP_LCD_TOUCH_RST   (GPIO_NUM_48)
 
 /* ── Buffer de renderizado LVGL ──────────────────────────────────────────── */
-/* 50 líneas × 1024 px = 51 200 píxeles; reside en PSRAM del ESP32-P4      */
+/* 50 líneas × 1024 px = 51 200 píxeles. NO se le fija dónde vive: lo asigna
+ * MALLOC_CAP_DEFAULT (ver esp_bsp.c) y el log del arranque dice si cae en RAM
+ * interna o PSRAM y si es DMA-capaz. Antes este comentario decia "PSRAM" sin
+ * que nadie lo hubiera comprobado (auditoría LVGL del 12-dic-2026). */
 #define BSP_LCD_DRAW_BUFF_SIZE    (BSP_LCD_H_RES * 50)
 #define BSP_LCD_DRAW_BUFF_DOUBLE  (0)
 

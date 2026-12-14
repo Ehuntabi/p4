@@ -465,6 +465,10 @@ static bool firma_miniatura(const uint8_t *t, uint8_t out[3])
  * esp-idf/examples/peripherals/jpeg/jpeg_encode. */
 #define JPEG_W        960   /* el thumbnail ya es 960 (multiplo de 16) */
 #define JPEG_H        528   /* recorte del thumbnail 540 -> 528 (multiplo de 16) */
+/* Tope de pixeles de un JPEG leido de la SD (14-dic-2026): el header lo elige
+ * el fichero y antes se aceptaban 4096x4096 (50 MB de RGB888 de golpe). Las
+ * fotos que hace la P4 son 960x528; 2048x2048 deja margen de sobra. */
+#define CAM_MAX_PIXELES  (2048u * 2048u)
 /* 78, no 85: se bajo al medir el tamano real. 92+YUV444 daba ~500KB/foto y el
  * trafico del encoder (2D-DMA) mas servir esas imagenes por WiFi saturaba el bus
  * -> INT WDT. El 85 del comentario era el valor de una prueba anterior. */
@@ -489,11 +493,12 @@ static bool camera_jpeg_init(void)
     jpeg_encode_memory_alloc_cfg_t in_cfg  = { .buffer_direction = JPEG_ENC_ALLOC_INPUT_BUFFER };
     jpeg_encode_memory_alloc_cfg_t out_cfg = { .buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER };
     s_jpeg_in  = jpeg_alloc_encoder_mem((size_t)JPEG_W * JPEG_H * 3, &in_cfg,  &s_jpeg_in_sz);
-    /* Salida = 1/2 del RGB. A la calidad que se usa (78, ver JPEG_QUALITY) con
-     * frames nocturnos ruidosos (ganancia alta) el
-     * JPEG comprime poco; 1/3 (~522KB) se quedaba corto y la captura se perdia en
-     * silencio. 1/2 (~783KB) da margen amplio. */
-    s_jpeg_out = jpeg_alloc_encoder_mem((size_t)JPEG_W * JPEG_H * 3 / 2, &out_cfg, &s_jpeg_out_sz);
+    /* Salida = 2x el RGB (14-dic-2026), antes 1/2. A la calidad que se usa (78,
+     * ver JPEG_QUALITY) con frames nocturnos ruidosos (ganancia alta) el JPEG
+     * comprime poco; 1/3 se quedaba corto y 1/2 (760.320 B) es exactamente el
+     * tamano 4:2:0 sin comprimir, o sea margen cero. 2x da ~1 MB de PSRAM (hay
+     * 16 MB) y un 33 % de margen para el peor ruido. */
+    s_jpeg_out = jpeg_alloc_encoder_mem((size_t)JPEG_W * JPEG_H * 2, &out_cfg, &s_jpeg_out_sz);
     if (!s_jpeg_in || !s_jpeg_out) {
         ESP_LOGE(TAG, "jpeg: sin memoria para buffers");
         /* Dejar estado CONSISTENTE: si no, la guarda 's_jpeg_enc!=NULL' daria por
@@ -530,7 +535,8 @@ bool camera_decode_jpeg_rgb565(const uint8_t *jpg, size_t len,
     const int h  = (int)info.height;
     const int aw = (w + 15) & ~15;   /* el decoder trabaja en bloques de 16 */
     const int ah = (h + 15) & ~15;
-    if (w <= 0 || h <= 0 || aw > 4096 || ah > 4096) return false;
+    if (w <= 0 || h <= 0 || aw > 4096 || ah > 4096 ||
+        (uint64_t)aw * (uint64_t)ah > CAM_MAX_PIXELES) return false;
 
     jpeg_decode_memory_alloc_cfg_t in_mc  = { .buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER };
     jpeg_decode_memory_alloc_cfg_t out_mc = { .buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER };
@@ -1703,11 +1709,9 @@ static void vig_sd_drain_task(void *arg)
  * CAM_GRANO_UMBRAL). Lo usa el portal para decirlo claro y los consumidores para
  * no servir ni guardar basura. */
 bool camera_corrupta(void) { return s_cam_corrupta; }
-int  camera_grano(void)    { return s_cam_grano; }
 /* Imagen ROJA por el AWB del ISP desbocado (ver CAM_ROJO_RG_UMBRAL). El portal lo
  * usa para decirlo y el propio detector para reiniciar la placa. */
 bool camera_roja(void)     { return s_cam_roja; }
-int  camera_rg(void)       { return s_cam_rg; }
 
 void camera_set_luma_wanted(bool on)
 {

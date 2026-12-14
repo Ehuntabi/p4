@@ -729,6 +729,13 @@ void ui_on_panel_data(const victron_data_t *d) {
 
     ui_state_t *ui = &g_ui;
 
+    /* ANTES del cerrojo de LVGL (arbitraje SD del 12-dic-2026, #9): esto puede
+     * coger el cerrojo de la SD (battery_history/solar_daily) y antes se hacia
+     * con el de LVGL cogido, invertida frente a la tarea de LVGL -> posible
+     * bloqueo cruzado. No toca ningun objeto lv_*; ui_enqueue_jingle solo deja
+     * el tono en una cola. */
+    ble_ingest_feed_history(d);
+
     /* BLE rx corre en la task NimBLE; con lvgl_port_lock(0) (= portMAX_DELAY)
      * un cuelgue de LVGL bloquearia para siempre el rx BLE. Acotamos a 100 ms;
      * si no se obtiene, abandonamos este frame y dejamos que el siguiente
@@ -763,9 +770,6 @@ void ui_on_panel_data(const victron_data_t *d) {
             break;
         default: break;
     }
-
-    /* Battery history + deteccion de cruce de alarma SoC: ver ui/ble_ingest.c. */
-    ble_ingest_feed_history(d);
 
     /* El aviso "No live data received yet" se quito el 27-oct-2026 (X9): se
      * creaba oculto y no habia nada que lo enseñara nunca, asi que solo quedaba

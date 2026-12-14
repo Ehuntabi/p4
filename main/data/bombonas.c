@@ -59,9 +59,9 @@ static bool s_compras_importadas;
 static bool hora_buena(time_t t) { return t >= 1000000000L; }
 
 /* Guarda 'b' en la NVS. DEVUELVE el resultado (A2-05, auditoria del
- * 07-dic-2026): antes era void y solo dejaba un LOGW; bombonas_cambio() y
- * bombonas_deshacer() devolvian true igualmente y la pantalla daba por guardado
- * lo que la NVS habia rechazado. Se mira el nvs_set_blob, no solo el commit:
+ * 07-dic-2026): antes era void y solo dejaba un LOGW; bombonas_cambio()
+ * devolvia true igualmente y la pantalla daba por guardado lo que la NVS
+ * habia rechazado. Se mira el nvs_set_blob, no solo el commit:
  * en IDF 5.5.6 nvs_commit() es un no-op (la entrada se escribe ya en el set,
  * mismo aviso que en trip_computer.c). */
 static esp_err_t guardar_nvs_locked(const bombonas_t *b)
@@ -266,40 +266,6 @@ bool bombonas_cambio_poner(uint32_t epoch)
     return puesto;
 }
 
-bool bombonas_deshacer(void)
-{
-    uint32_t quitado = 0;
-    if (!s_mtx) bombonas_init();
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    bool ok = (s.n > 0);
-    if (ok) {
-        /* El epoch se toma ANTES de tocar nada: es la clave de la lapida, y en
-         * s_nuevo ese cambio ya no va a estar. */
-        quitado = s.cambios[s.n - 1];
-        /* Igual que en bombonas_cambio(): se adopta el cambio solo si la NVS lo
-         * acepta (A2-05). Si no, el cambio sigue apuntado y se devuelve false. */
-        bombonas_t s_nuevo = s;
-        s_nuevo.n--;
-        s_nuevo.cambios[s_nuevo.n] = 0;
-        ok = (guardar_nvs_locked(&s_nuevo) == ESP_OK);
-        if (ok) s = s_nuevo;
-    }
-    xSemaphoreGive(s_mtx);
-    /* A proposito NO se toca el csv de la tarjeta: es un diario de lo que se
-     * pulso, y reescribirlo para borrar una linea es mas peligroso que dejar
-     * una linea de mas. La estadistica sale de la NVS. */
-    if (ok) {
-        ESP_LOGI(TAG, "deshecho el ultimo cambio (quedan %u)", s.n);
-        /* Deshacer es un borrado: si el JSON se queda con el cambio, volveria
-         * al llevarse la tarjeta a otra placa. Por eso deja lapida, igual que
-         * bombonas_cambio_borrar(); solo si la NVS acepto el guardado, porque
-         * si no el cambio sigue apuntado y no hay nada que impedir que vuelva. */
-        historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_CAMBIO, quitado);
-        historicos_sd_pedir_exportar();
-    }
-    return ok;
-}
-
 /* Declaradas aqui porque se usan antes de definirse (estan junto a las lecturas
  * de CSV, mas abajo). */
 static void cambio_csv_quitar_fila(uint32_t epoch);
@@ -310,21 +276,20 @@ bool bombonas_cambio_borrar(uint32_t epoch)
     if (!s_mtx) bombonas_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool quitado = false;
-    for (int i = 0; i < s.n; i++) {
-        if (s.cambios[i] != epoch) continue;
-        for (int k = i; k + 1 < s.n; k++) s.cambios[k] = s.cambios[k + 1];
-        s.n--;
-        s.cambios[s.n] = 0;
-        quitado = true;
-        break;
-    }
-    if (quitado) {
-        /* Solo se adopta si la NVS lo acepta (mismo criterio que deshacer). */
-        bombonas_t s_nuevo = s;
-        if (guardar_nvs_locked(&s_nuevo) != ESP_OK) {
-            quitado = false;
-            s = s_nuevo;   /* el array ya esta sin el; la NVS manda */
+    /* Se muta la COPIA y solo se adopta si la NVS la acepta (14-dic-2026;
+    * antes se mutaba s y, si la NVS fallaba, la RAM quedaba sin el cambio
+    * mientras la NVS lo conservaba: se veia borrado hasta reiniciar). */
+    bombonas_t s_nuevo = s;
+    for (int i = 0; i < s_nuevo.n; i++) {
+        if (s_nuevo.cambios[i] != epoch) continue;
+        for (int k = i; k + 1 < s_nuevo.n; k++) s_nuevo.cambios[k] = s_nuevo.cambios[k + 1];
+        s_nuevo.n--;
+        s_nuevo.cambios[s_nuevo.n] = 0;
+        if (guardar_nvs_locked(&s_nuevo) == ESP_OK) {
+            s = s_nuevo;
+            quitado = true;
         }
+        break;
     }
     xSemaphoreGive(s_mtx);
     if (quitado) {
@@ -441,7 +406,10 @@ static bool compras_de_csv(const char *ruta, bombonas_compras_t *o)
         return false;
     }
 
-    char linea[256];
+    /* 512 y no 256 (auditoria de memoria del 10-dic-2026): una linea larga se
+     * partia en dos y la compra se perdia sin log, como ya pasaba en
+     * repostajes. */
+    char linea[512];
     bombona_csv_cabecera_t cab;
     bool hay_cab = false;
     int nlineas = 0;
@@ -565,14 +533,16 @@ static void cambio_csv_quitar_fila(uint32_t epoch)
     csv_quitar_fila_de(CSV_CAMBIOS, epoch);
 }
 
-static void guardar_compras_locked(void)
+static esp_err_t guardar_compras_locked(const compras_nvs_t *c)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    esp_err_t err = nvs_set_blob(h, NVS_KEY_COMPRAS, &s_compras, sizeof(s_compras));
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_blob(h, NVS_KEY_COMPRAS, c, sizeof(*c));
     if (err == ESP_OK) err = nvs_commit(h);
     if (err != ESP_OK) ESP_LOGW(TAG, "compras no guardadas en NVS: %s", esp_err_to_name(err));
     nvs_close(h);
+    return err;
 }
 
 void bombonas_compras_copia(bombonas_compras_t *out)
@@ -634,7 +604,7 @@ void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool nueva = compra_nvs_poner(&c);
     int en_nvs = s_compras.n;
-    if (nueva) guardar_compras_locked();
+    if (nueva) (void)guardar_compras_locked(&s_compras);
     xSemaphoreGive(s_mtx);
 
     if (nueva) {
@@ -744,7 +714,7 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
             if (compra_nvs_poner(&tmp.v[i])) nuevas = true;
         }
         int en_nvs = s_compras.n;
-        if (nuevas) guardar_compras_locked();
+        if (nuevas) (void)guardar_compras_locked(&s_compras);
         if (sd_ok) {
             nvs_handle_t h;
             if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
@@ -783,15 +753,22 @@ bool bombonas_compra_borrar(uint32_t epoch)
     if (!s_mtx) bombonas_init();
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool quitado = false;
-    for (int i = 0; i < s_compras.n; i++) {
-        if (s_compras.v[i].epoch != epoch) continue;
-        for (int k = i; k + 1 < s_compras.n; k++) s_compras.v[k] = s_compras.v[k + 1];
-        s_compras.n--;
-        memset(&s_compras.v[s_compras.n], 0, sizeof s_compras.v[0]);
-        quitado = true;
+    /* Igual que el borrado de cambios (14-dic-2026): copia, guarda en NVS y
+     * solo entonces se adopta; antes se mutaba s_compras y se ignoraba el
+     * resultado del guardado, asi que un fallo de NVS dejaba RAM y NVS
+     * distintas hasta reiniciar. */
+    compras_nvs_t nuevo = s_compras;
+    for (int i = 0; i < nuevo.n; i++) {
+        if (nuevo.v[i].epoch != epoch) continue;
+        for (int k = i; k + 1 < nuevo.n; k++) nuevo.v[k] = nuevo.v[k + 1];
+        nuevo.n--;
+        memset(&nuevo.v[nuevo.n], 0, sizeof nuevo.v[0]);
+        if (guardar_compras_locked(&nuevo) == ESP_OK) {
+            s_compras = nuevo;
+            quitado = true;
+        }
         break;
     }
-    if (quitado) guardar_compras_locked();
     xSemaphoreGive(s_mtx);
     if (quitado) {
         /* La LAPIDA va la primera: si la compra sigue en el bombonas.csv de un
@@ -826,7 +803,7 @@ bool bombonas_compras_reimportar(int *nuevas)
     for (int i = 0; i < tmp.n; i++) {
         if (compra_nvs_poner(&tmp.v[i])) anadidas++;
     }
-    if (anadidas) guardar_compras_locked();
+    if (anadidas) (void)guardar_compras_locked(&s_compras);
     xSemaphoreGive(s_mtx);
 
     if (nuevas) *nuevas = anadidas;
