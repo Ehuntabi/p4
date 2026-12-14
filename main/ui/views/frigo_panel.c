@@ -587,6 +587,12 @@ static lv_obj_t *make_sensor_row(lv_obj_t *parent, ui_state_t *ui,
     lv_obj_t *dd = ui_dd_create(row);
     lv_obj_set_flex_grow(dd, 1);
     lv_obj_set_height(dd, 44);
+    /* 44 de alto con la fuente de 20 (24 px de linea): el tema trae ~11 de
+     * relleno vertical * 2 + borde, o sea 50 px "naturales", y la linea se
+     * salia 6 px del area de contenido (SOBRA=6 en Opciones Frigo, medido el
+     * 14-dic-2026) y el texto quedaba 4 px alto. Con 8 de relleno vertical
+     * cabe justo (44 - 16 - 4 = 24) y el texto centrado. */
+    lv_obj_set_style_pad_ver(dd, UI_PAD_8, 0);
     lv_obj_set_style_text_font(dd, &lv_font_montserrat_20_es, 0);
     /* La flecha (LV_PART_INDICATOR) es LV_SYMBOL_DOWN. OJO: el nombre
      * UI_FONT_TEXT ya NO es la Montserrat de LVGL -- fonts_es.h lo
@@ -727,6 +733,10 @@ void ui_frigo_panel_init(ui_state_t *ui)
     for (int i = 0; i < 4; ++i) {
         lv_obj_t *btn = lv_btn_create(row_mode);
         lv_obj_set_size(btn, 78, 44);
+        /* Etiqueta de 20 (linea 24) en boton de 44: con el relleno vertical del
+         * tema (~11*2) el texto se salia 1 px del area de contenido (SOBRA=1).
+         * Con 8: 44-16=28 >= 24 y el texto sigue centrado. */
+        lv_obj_set_style_pad_ver(btn, UI_PAD_8, 0);
         lv_obj_set_style_radius(btn, 8, 0);
         lv_obj_set_style_bg_color(btn, UI_COLOR_CARD_BORDER, 0);
         lv_obj_t *lbl = lv_label_create(btn);
@@ -783,6 +793,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     s_btn_tmin_m = lv_btn_create(sel_min);
     lv_obj_set_size(s_btn_tmin_m, 44, 44);
+    lv_obj_set_style_pad_ver(s_btn_tmin_m, UI_PAD_4, 0);   /* glifo de 24 (linea 29) en 44: ver SOBRA de abajo */
     lv_obj_set_style_radius(s_btn_tmin_m, 8, 0);
     lv_obj_set_style_bg_color(s_btn_tmin_m, UI_COLOR_CARD_BORDER, 0);
     lv_obj_t *lbl_mm = lv_label_create(s_btn_tmin_m);
@@ -800,6 +811,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     s_btn_tmin_p = lv_btn_create(sel_min);
     lv_obj_set_size(s_btn_tmin_p, 44, 44);
+    lv_obj_set_style_pad_ver(s_btn_tmin_p, UI_PAD_4, 0);
     lv_obj_set_style_radius(s_btn_tmin_p, 8, 0);
     lv_obj_set_style_bg_color(s_btn_tmin_p, UI_COLOR_CYAN, 0);
     lv_obj_t *lbl_mp = lv_label_create(s_btn_tmin_p);
@@ -833,6 +845,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     s_btn_tmax_m = lv_btn_create(sel_max);
     lv_obj_set_size(s_btn_tmax_m, 44, 44);
+    lv_obj_set_style_pad_ver(s_btn_tmax_m, UI_PAD_4, 0);
     lv_obj_set_style_radius(s_btn_tmax_m, 8, 0);
     lv_obj_set_style_bg_color(s_btn_tmax_m, UI_COLOR_CARD_BORDER, 0);
     lv_obj_t *lbl_xm = lv_label_create(s_btn_tmax_m);
@@ -850,6 +863,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     s_btn_tmax_p = lv_btn_create(sel_max);
     lv_obj_set_size(s_btn_tmax_p, 44, 44);
+    lv_obj_set_style_pad_ver(s_btn_tmax_p, UI_PAD_4, 0);
     lv_obj_set_style_radius(s_btn_tmax_p, 8, 0);
     lv_obj_set_style_bg_color(s_btn_tmax_p, UI_COLOR_ORANGE, 0);
     lv_obj_t *lbl_xp = lv_label_create(s_btn_tmax_p);
@@ -883,6 +897,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     s_btn_fanmin_m = lv_btn_create(col_fanmin);
     lv_obj_set_size(s_btn_fanmin_m, 44, 44);
+    lv_obj_set_style_pad_ver(s_btn_fanmin_m, UI_PAD_4, 0);
     lv_obj_set_style_radius(s_btn_fanmin_m, 8, 0);
     lv_obj_set_style_bg_color(s_btn_fanmin_m, UI_COLOR_CARD_BORDER, 0);
     lv_obj_t *lbl_fmm = lv_label_create(s_btn_fanmin_m);
@@ -900,6 +915,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     s_btn_fanmin_p = lv_btn_create(col_fanmin);
     lv_obj_set_size(s_btn_fanmin_p, 44, 44);
+    lv_obj_set_style_pad_ver(s_btn_fanmin_p, UI_PAD_4, 0);
     lv_obj_set_style_radius(s_btn_fanmin_p, 8, 0);
     lv_obj_set_style_bg_color(s_btn_fanmin_p, UI_COLOR_GREEN, 0);
     lv_obj_t *lbl_fmp = lv_label_create(s_btn_fanmin_p);
@@ -964,6 +980,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     lv_obj_t *btn_solon_m = lv_btn_create(col_solon);
     lv_obj_set_size(btn_solon_m, 44, 44);
+    lv_obj_set_style_pad_ver(btn_solon_m, UI_PAD_4, 0);
     lv_obj_set_style_radius(btn_solon_m, 8, 0);
     lv_obj_set_style_bg_color(btn_solon_m, UI_COLOR_CARD_BORDER, 0);
     lv_obj_t *lbl_som = lv_label_create(btn_solon_m);
@@ -981,6 +998,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     lv_obj_t *btn_solon_p = lv_btn_create(col_solon);
     lv_obj_set_size(btn_solon_p, 44, 44);
+    lv_obj_set_style_pad_ver(btn_solon_p, UI_PAD_4, 0);
     lv_obj_set_style_radius(btn_solon_p, 8, 0);
     lv_obj_set_style_bg_color(btn_solon_p, UI_COLOR_GREEN, 0);
     lv_obj_t *lbl_sop = lv_label_create(btn_solon_p);
@@ -1000,6 +1018,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     lv_obj_t *btn_soloff_m = lv_btn_create(col_soloff);
     lv_obj_set_size(btn_soloff_m, 44, 44);
+    lv_obj_set_style_pad_ver(btn_soloff_m, UI_PAD_4, 0);
     lv_obj_set_style_radius(btn_soloff_m, 8, 0);
     lv_obj_set_style_bg_color(btn_soloff_m, UI_COLOR_CARD_BORDER, 0);
     lv_obj_t *lbl_sfm = lv_label_create(btn_soloff_m);
@@ -1017,6 +1036,7 @@ void ui_frigo_panel_init(ui_state_t *ui)
 
     lv_obj_t *btn_soloff_p = lv_btn_create(col_soloff);
     lv_obj_set_size(btn_soloff_p, 44, 44);
+    lv_obj_set_style_pad_ver(btn_soloff_p, UI_PAD_4, 0);
     lv_obj_set_style_radius(btn_soloff_p, 8, 0);
     lv_obj_set_style_bg_color(btn_soloff_p, UI_COLOR_GREEN, 0);
     lv_obj_t *lbl_sfp = lv_label_create(btn_soloff_p);

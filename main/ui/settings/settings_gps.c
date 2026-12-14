@@ -218,6 +218,10 @@ void create_gps_settings_page(ui_state_t *ui, lv_obj_t *page)
     lv_obj_set_style_radius(s_punto, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(s_punto, 0, 0);
     lv_obj_clear_flag(s_punto, LV_OBJ_FLAG_SCROLLABLE);
+    /* Sin relleno: es solo el circulo de 18 px. Con el relleno de tarjeta que
+     * trae el tema el area de contenido quedaba en negativo y la medida de
+     * SOBRA lo daba por 22 px de desborde (medido el 14-dic-2026). */
+    lv_obj_set_style_pad_all(s_punto, 0, 0);
     lv_obj_align(s_punto, LV_ALIGN_TOP_LEFT, 0, 8);
 
     s_estado = lv_label_create(est);
@@ -229,7 +233,10 @@ void create_gps_settings_page(ui_state_t *ui, lv_obj_t *page)
     lv_obj_set_style_text_font(s_nota, UI_FONT_SMALL, 0);
     lv_obj_set_style_text_color(s_nota, UI_COLOR_TEXT_SOFT, 0);
     lv_label_set_text(s_nota, "");
-    lv_obj_align(s_nota, LV_ALIGN_TOP_LEFT, 30, 42);
+    /* 40 y no 42: con la nota de dos lineas (2 x 18 = 36 px) la ultima bajaba a
+     * 78 y el area de contenido de la tarjeta (96 - 16 de relleno - 4 de borde
+     * = 76) se quedaba corta en 2 px (SOBRA=2 en GPS, 14-dic-2026). */
+    lv_obj_align(s_nota, LV_ALIGN_TOP_LEFT, 30, 40);
 
     /* Los satelites, a la derecha y en grande: junto al color del estado, es lo
      * que resume la situacion sin leer nada. */
@@ -256,8 +263,11 @@ void create_gps_settings_page(ui_state_t *ui, lv_obj_t *page)
      * nada. */
     /* CINCO renglones de font 24 con 8 de interlineado: medido sobre la captura,
      * el bloque de datos va de +30 a +216 y con el relleno pide 226. La tarjeta no
-     * hace scroll, asi que si no cabe se corta por abajo sin avisar. */
-    lv_obj_set_size(fila, lv_pct(100), 226);
+     * hace scroll, asi que si no cabe se corta por abajo sin avisar.
+     * 230 y no 226 (14-dic-2026): el area de contenido con 226 era 206 y la
+     * etiqueta de POSICIÓN (5 x 29 + 4 x 8 = 177 px desde y=30) llegaba a 207:
+     * 1 px de SOBRA que la medida marcaba. */
+    lv_obj_set_size(fila, lv_pct(100), 230);
     lv_obj_set_flex_flow(fila, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(fila, 8, 0);
     lv_obj_clear_flag(fila, LV_OBJ_FLAG_SCROLLABLE);

@@ -181,6 +181,10 @@ void create_victron_keys_settings_page(ui_state_t *ui, lv_obj_t *page_victron)
 
     ui->victron_config.add_btn = lv_btn_create(controls_row);
     lv_obj_set_size(ui->victron_config.add_btn, 44, 44);
+    /* Glifo de 24 (linea 29) en 44: con el relleno vertical del tema (~11*2) se
+     * salia 4 px del area de contenido (SOBRA=4 en Victor Keys, 14-dic-2026).
+     * Con 4: 44-8=36 >= 29 y el glifo sigue centrado. */
+    lv_obj_set_style_pad_ver(ui->victron_config.add_btn, UI_PAD_4, 0);
     lv_obj_set_style_bg_color(ui->victron_config.add_btn, UI_COLOR_GREEN, 0);
     lv_obj_set_style_radius(ui->victron_config.add_btn, 8, 0);
     lv_obj_t *lbl_add = lv_label_create(ui->victron_config.add_btn);
@@ -192,6 +196,7 @@ void create_victron_keys_settings_page(ui_state_t *ui, lv_obj_t *page_victron)
 
     ui->victron_config.remove_btn = lv_btn_create(controls_row);
     lv_obj_set_size(ui->victron_config.remove_btn, 44, 44);
+    lv_obj_set_style_pad_ver(ui->victron_config.remove_btn, UI_PAD_4, 0);   /* SOBRA=4, igual que add_btn */
     lv_obj_set_style_bg_color(ui->victron_config.remove_btn, UI_COLOR_RED_DARK, 0);
     lv_obj_set_style_radius(ui->victron_config.remove_btn, 8, 0);
     lv_obj_t *lbl_remove = lv_label_create(ui->victron_config.remove_btn);
@@ -226,6 +231,7 @@ void create_victron_keys_settings_page(ui_state_t *ui, lv_obj_t *page_victron)
 
     lv_obj_t *btn_prev = lv_btn_create(pager);
     lv_obj_set_size(btn_prev, UI_ROW_H, UI_ROW_H);
+    lv_obj_set_style_pad_ver(btn_prev, UI_PAD_4, 0);   /* SOBRA=4, igual que add_btn */
     lv_obj_set_style_bg_color(btn_prev, UI_COLOR_CARD, 0);
     lv_obj_set_style_radius(btn_prev, UI_RADIUS_CTRL, 0);
     lv_obj_t *lbl_prev = lv_label_create(btn_prev);
@@ -241,6 +247,7 @@ void create_victron_keys_settings_page(ui_state_t *ui, lv_obj_t *page_victron)
 
     lv_obj_t *btn_next = lv_btn_create(pager);
     lv_obj_set_size(btn_next, UI_ROW_H, UI_ROW_H);
+    lv_obj_set_style_pad_ver(btn_next, UI_PAD_4, 0);   /* SOBRA=4, igual que add_btn */
     lv_obj_set_style_bg_color(btn_next, UI_COLOR_ORANGE, 0);
     lv_obj_set_style_radius(btn_next, UI_RADIUS_CTRL, 0);
     lv_obj_t *lbl_next = lv_label_create(btn_next);

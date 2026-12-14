@@ -148,7 +148,15 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_set_style_pad_column(btns, 8, 0);
 
     lv_obj_t *b1 = lv_btn_create(btns);
-    lv_obj_set_size(b1, 175, 44);
+    /* 210 y no 175: cuando se quito "Deshacer" (11-dic-2026) se encogio el boton
+     * y "Cambio de bombona" (fuente 20 + 18 de relleno a cada lado del tema)
+     * quedo CORTADO por los dos lados ("ambio de bombon"); se vio en la captura
+     * del 14-dic-2026. La fila mide 444 y con 210 + 8 + 130 = 348 entra de sobra. */
+    lv_obj_set_size(b1, 210, 44);
+    /* Etiqueta de 20 (linea 24) en 44: con el relleno vertical del tema se
+     * salia 1 px del area de contenido (SOBRA=1 en Autocaravana, 14-dic-2026).
+     * Con 8 cabe (44-16=28) y el texto sigue centrado. */
+    lv_obj_set_style_pad_ver(b1, UI_PAD_8, 0);
     lv_obj_set_style_bg_color(b1, UI_COLOR_ORANGE, 0);
     lv_obj_set_style_radius(b1, 8, 0);
     lv_obj_t *l1 = lv_label_create(b1);
@@ -161,6 +169,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
      * (las que apunta el cuaderno de la cabina y llegan a la SD). */
     lv_obj_t *b3 = lv_btn_create(btns);
     lv_obj_set_size(b3, 130, 44);
+    lv_obj_set_style_pad_ver(b3, UI_PAD_8, 0);   /* SOBRA=1, igual que b1 */
     lv_obj_set_style_bg_color(b3, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(b3, 8, 0);
     lv_obj_t *l3 = lv_label_create(b3);

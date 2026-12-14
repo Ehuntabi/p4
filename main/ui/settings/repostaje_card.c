@@ -122,6 +122,9 @@ lv_obj_t *create_repostaje_card(lv_obj_t *cont)
 
     lv_obj_t *btn = lv_btn_create(card);
     lv_obj_set_size(btn, 130, 44);
+    /* SOBRA=1 en Autocaravana (14-dic-2026): etiqueta de 20 (linea 24) en 44
+     * con el relleno vertical del tema; con 8 cabe (44-16=28) y no se mueve. */
+    lv_obj_set_style_pad_ver(btn, UI_PAD_8, 0);
     lv_obj_set_style_bg_color(btn, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(btn, UI_RADIUS_CTRL, 0);
     lv_obj_t *lbl = lv_label_create(btn);

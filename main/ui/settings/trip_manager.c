@@ -155,6 +155,10 @@ lv_obj_t *trip_reset_button_create(lv_obj_t *parent)
 {
     lv_obj_t *btn = lv_btn_create(parent);
     lv_obj_set_size(btn, 190, 44);
+    /* Etiqueta de 20 (linea 24) en 44: el relleno vertical del tema la sacaba
+     * 1 px del area de contenido (SOBRA=1 en Tarjeta SD con el boton hermano,
+     * 14-dic-2026). Con 8 cabe (44-16=28) y el texto centrado no se mueve. */
+    lv_obj_set_style_pad_ver(btn, UI_PAD_8, 0);
     lv_obj_set_style_bg_color(btn, UI_COLOR_CYAN, 0);
     lv_obj_set_style_radius(btn, 8, 0);
     lv_obj_t *lbl = lv_label_create(btn);
@@ -169,6 +173,7 @@ lv_obj_t *trip_eject_button_create(lv_obj_t *parent)
 {
     lv_obj_t *btn = lv_btn_create(parent);
     lv_obj_set_size(btn, 190, 44);
+    lv_obj_set_style_pad_ver(btn, UI_PAD_8, 0);   /* SOBRA=1, igual que trip_reset */
     lv_obj_set_style_bg_color(btn, UI_COLOR_CYAN, 0);   /* azul de la pagina de la SD */
     lv_obj_set_style_radius(btn, 8, 0);
     lv_obj_t *lbl = lv_label_create(btn);

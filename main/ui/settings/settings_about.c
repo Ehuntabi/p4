@@ -302,6 +302,10 @@ void create_about_settings_page(ui_state_t *ui, lv_obj_t *page)
 
     lv_obj_t *btn_zero = lv_btn_create(fila_acciones);
     lv_obj_set_size(btn_zero, 230, 44);
+    /* Etiqueta de 20 (linea 24) en 44 de alto: con el relleno vertical del tema
+     * (~11*2) el texto se salia 1 px del area de contenido (SOBRA=1 en Acerca
+     * de, medido el 14-dic-2026). Con 8: 44-16=28 >= 24 y el texto centrado. */
+    lv_obj_set_style_pad_ver(btn_zero, UI_PAD_8, 0);
     lv_obj_set_style_bg_color(btn_zero, UI_COLOR_CARD_BORDER, 0);
     lv_obj_set_style_radius(btn_zero, 8, 0);
     lv_obj_t *lbl_zero = lv_label_create(btn_zero);
@@ -314,6 +318,7 @@ void create_about_settings_page(ui_state_t *ui, lv_obj_t *page)
      * tarjeta de creditos: fila propia para que no se pelee con el titulo). */
     lv_obj_t *btn_reboot = lv_btn_create(fila_acciones);
     lv_obj_set_size(btn_reboot, 160, 44);
+    lv_obj_set_style_pad_ver(btn_reboot, UI_PAD_8, 0);   /* igual que btn_zero: SOBRA=1 */
     lv_obj_set_style_bg_color(btn_reboot, UI_COLOR_RED_DARK, 0);
     lv_obj_set_style_radius(btn_reboot, 8, 0);
     lv_obj_t *lbl_reboot = lv_label_create(btn_reboot);

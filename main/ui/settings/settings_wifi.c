@@ -378,6 +378,10 @@ void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
     lv_obj_t *btn_save = lv_btn_create(s_fila_botones);
     lv_obj_set_width(btn_save, lv_pct(62));
     lv_obj_set_height(btn_save, 40);
+    /* Etiqueta de 24 (linea 29) en 40 de alto: con el relleno vertical del tema
+     * (~11*2) el texto se salia 6 px del area de contenido (SOBRA=6 en Wi-Fi,
+     * medido el 14-dic-2026). Con 4: 40-8=32 >= 29 y el texto sigue centrado. */
+    lv_obj_set_style_pad_ver(btn_save, UI_PAD_4, 0);
     lv_obj_set_style_bg_color(btn_save, UI_COLOR_GREEN, 0);
     lv_obj_add_event_cb(btn_save, wifi_save_cb, LV_EVENT_CLICKED, ui);
     lv_obj_t *lbl_save = lv_label_create(btn_save);
@@ -388,6 +392,7 @@ void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
     lv_obj_t *btn_cancel = lv_btn_create(s_fila_botones);
     lv_obj_set_width(btn_cancel, lv_pct(34));
     lv_obj_set_height(btn_cancel, 40);
+    lv_obj_set_style_pad_ver(btn_cancel, UI_PAD_4, 0);   /* SOBRA=6, igual que btn_save */
     lv_obj_set_style_bg_color(btn_cancel, UI_COLOR_CARD_BORDER, 0);
     lv_obj_add_event_cb(btn_cancel, wifi_cancel_cb, LV_EVENT_CLICKED, ui);
     lv_obj_t *lbl_cancel = lv_label_create(btn_cancel);
@@ -514,6 +519,7 @@ void create_wifi_settings_page(ui_state_t *ui, lv_obj_t *page_wifi,
     lv_obj_set_height(btn_react, 40);
     lv_obj_set_width(btn_react, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(btn_react, 12, 0);   /* boton mas recogido (lo pidio el usuario) */
+    lv_obj_set_style_pad_ver(btn_react, UI_PAD_4, 0);   /* SOBRA=3 en Wi-Fi: 40-8=32 >= 29 */
     lv_obj_set_style_radius(btn_react, 8, 0);
     lv_obj_set_style_bg_color(btn_react, UI_COLOR_CYAN, 0);
     lv_obj_t *btn_lbl = lv_label_create(btn_react);

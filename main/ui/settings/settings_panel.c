@@ -473,6 +473,10 @@ void create_sd_settings_page(ui_state_t *ui, lv_obj_t *page_sd)
     lv_obj_set_width(btn_gal, LV_SIZE_CONTENT);   /* acorde al texto + icono */
     lv_obj_set_height(btn_gal, UI_ROW_H);
     lv_obj_set_style_pad_hor(btn_gal, 24, 0);
+    /* Etiqueta de 20 (linea 24) en 44 de alto: con el relleno vertical del tema
+     * el texto se salia 1 px del area de contenido (SOBRA=1 en Tarjeta SD,
+     * 14-dic-2026). Con 8 cabe (44-16=28) y sigue centrado. */
+    lv_obj_set_style_pad_ver(btn_gal, UI_PAD_8, 0);
     lv_obj_set_style_bg_color(btn_gal, UI_COLOR_CYAN, 0);
     lv_obj_set_style_radius(btn_gal, 8, 0);
     lv_obj_t *lbl_gal = lv_label_create(btn_gal);
@@ -1574,6 +1578,44 @@ void ui_settings_panel_show_gps(void)
     ui_settings_panel_show_page(s_page_gps_idx);
 }
 
+/* Recorre el arbol de la pagina y devuelve el mayor scroll_bottom: el de la
+ * pagina o el de cualquiera de sus descendientes.
+ *
+ * Antes solo se miraban 3 niveles y los primeros 24 objetos, y el que se pasaba
+ * podia quedar fuera: el 14-dic-2026, recorriendo el arbol entero, aparecieron
+ * en Frigo los botones de modo y los +/- que el tope de 24 no llegaba a mirar.
+ * Se recorre hasta 8 niveles / 400 objetos (de sobra para una pagina) y cada
+ * nodo con SOBRA>0 se apunta con su caja y su clase para saber cual tocar sin
+ * adivinar. */
+static lv_coord_t settings_sobra_arbol(lv_obj_t *o, int depth, int *count)
+{
+    if (!o || depth > 8 || *count > 400) return 0;
+    (*count)++;
+    lv_coord_t peor = lv_obj_get_scroll_bottom(o);
+    if (peor > 0) {
+        char extra[44] = "";
+        if (lv_obj_check_type(o, &lv_label_class)) {
+            const char *t = lv_label_get_text(o);
+            if (t) snprintf(extra, sizeof extra, " txt='%.26s'", t);
+        }
+        ESP_LOGW("UI_SETTINGS", "  SOBRA d=%d sc=%d x=%d y=%d w=%d h=%d hc=%u %s%s",
+                 depth, (int)peor, (int)lv_obj_get_x(o), (int)lv_obj_get_y(o),
+                 (int)lv_obj_get_width(o), (int)lv_obj_get_height(o),
+                 (unsigned)lv_obj_get_child_cnt(o),
+                 lv_obj_check_type(o, &lv_label_class) ? "label" :
+                 lv_obj_check_type(o, &lv_btn_class) ? "btn" :
+                 lv_obj_check_type(o, &lv_obj_class) ? "obj" :
+                 lv_obj_check_type(o, &lv_dropdown_class) ? "dd" :
+                 lv_obj_check_type(o, &lv_switch_class) ? "sw" : "otro", extra);
+    }
+    const uint32_t n = lv_obj_get_child_cnt(o);
+    for (uint32_t i = 0; i < n; ++i) {
+        lv_coord_t sc = settings_sobra_arbol(lv_obj_get_child(o, i), depth + 1, count);
+        if (sc > peor) peor = sc;
+    }
+    return peor;
+}
+
 /* ── «¿Cabe la pagina?»: el diagnostico permanente ─────────────────────────
  *
  * POR QUE EXISTE: el 4-oct-2026 el usuario pidio que NINGUNA pagina de Ajustes
@@ -1602,31 +1644,8 @@ static void settings_medir_sobra(const settings_page_ctx_t *ctx)
         return;
 
     lv_obj_update_layout(ctx->page);
-    /* El que desplaza NO siempre es la pagina: casi siempre es un contenedor de
-     * dentro (el que lleva las tarjetas). Mirar solo la pagina daba -11 mientras
-     * la ultima tarjeta se veia CORTADA por abajo (visto por el usuario el
-     * 5-oct-2026). Se toma el PEOR de la pagina y de sus hijos. */
-    lv_coord_t peor = lv_obj_get_scroll_bottom(ctx->page);
-    /* RECURSIVO (3 niveles, hasta 24 objetos): el contenedor que desplaza puede
-     * ser nieto o bisnieto de la pagina, y mirando solo los hijos directos
-     * salia 0 mientras la ultima tarjeta se veia cortada (5-oct-2026,
-     * pantalla "Pantalla"). */
-    lv_obj_t *pila[24];
-    int np = 0;
-    const uint32_t n_hijos = lv_obj_get_child_cnt(ctx->page);
-    for (uint32_t i = 0; i < n_hijos && np < 24; ++i) {
-        lv_obj_t *h = lv_obj_get_child(ctx->page, i);
-        if (h) pila[np++] = h;
-    }
-    for (int k = 0; k < np; ++k) {
-        const lv_coord_t sc = lv_obj_get_scroll_bottom(pila[k]);
-        if (sc > peor) peor = sc;
-        const uint32_t nh = lv_obj_get_child_cnt(pila[k]);
-        for (uint32_t i = 0; i < nh && np < 24; ++i) {
-            lv_obj_t *g = lv_obj_get_child(pila[k], i);
-            if (g) pila[np++] = g;
-        }
-    }
+    int count = 0;
+    lv_coord_t peor = settings_sobra_arbol(ctx->page, 0, &count);
     ESP_LOGI("UI_SETTINGS", "pagina '%.14s': alto=%d contenido=%d SOBRA=%d "
              "(SOBRA>0 = NO cabe: hay que reorganizar)",
              SETTINGS_PAGE_NAMES[idx], (int)lv_obj_get_height(ctx->page),
