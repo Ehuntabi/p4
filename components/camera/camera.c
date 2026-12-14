@@ -471,7 +471,7 @@ static bool firma_miniatura(const uint8_t *t, uint8_t out[3])
  * Ademas se comprueba que quepa en la PSRAM libre con el suelo de vigilancia
  * (arbitraje del 14-dic: un JPEG de 5 KB con header 2000x2000 pasaba el tope
  * anterior de 2048x2048 y pedia ~21 MB). */
-#define CAM_MAX_PIXELES  (1920u * 1080u)
+#define CAM_MAX_PIXELES  (1920u * 1088u)   /* 1080 alineado a 16 */
 /* 78, no 85: se bajo al medir el tamano real. 92+YUV444 daba ~500KB/foto y el
  * trafico del encoder (2D-DMA) mas servir esas imagenes por WiFi saturaba el bus
  * -> INT WDT. El 85 del comentario era el valor de una prueba anterior. */
@@ -543,7 +543,7 @@ bool camera_decode_jpeg_rgb565(const uint8_t *jpg, size_t len,
     {
         /* Lo que se reserva a la vez: entrada + RGB888 + RGB565, y encima el
          * suelo de PSRAM que la vigilancia necesita para el SDIO. */
-        const size_t need = len + (size_t)aw * ah * 3 + (size_t)aw * h * 2
+        const size_t need = 2 * len + (size_t)aw * ah * 3 + (size_t)aw * h * 2
                           + VIG_PSRAM_FLOOR;
         if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < need) return false;
     }

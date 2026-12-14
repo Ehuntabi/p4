@@ -1986,6 +1986,10 @@ grep -q 'compras_nvs_t nuevo = s_compras;' main/data/bombonas.c \
     && grep -q 'if (guardar_compras_locked(&nuevo) == ESP_OK)' main/data/bombonas.c \
     && ok "borrar bombonas guarda en copia y solo adopta si la NVS acepta" \
     || mal "borrar bombonas vuelve a mutar la RAM antes de saber si la NVS acepto"
+grep -q 'repostajes_t nuevo = s;' main/data/repostajes.c \
+    && grep -q 'if (guardar_locked(&nuevo) == ESP_OK)' main/data/repostajes.c \
+    && ok "borrar repostajes guarda en copia y solo adopta si la NVS acepta" \
+    || mal "borrar repostajes vuelve a mutar la RAM antes de saber si la NVS acepto"
 grep -q '"buffer de dibujo LVGL' main/esp_bsp.c \
     && ok "el arranque canta donde cae el buffer de dibujo de LVGL" \
     || mal "el buffer de dibujo de LVGL ha vuelto a no decir donde vive"

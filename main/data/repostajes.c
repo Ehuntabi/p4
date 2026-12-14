@@ -53,20 +53,22 @@ static bool s_importadas;
  * poner en hora, y no sirve para ordenar nada. */
 static bool hora_buena(uint32_t epoch) { return epoch >= 1000000000u; }
 
-static void guardar_locked(void)
+static esp_err_t guardar_locked(const repostajes_t *r)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
     /* Blob y no una clave por repostaje: el guardado es atomico y no se queda
      * a medias con la mitad de las filas nuevas y la mitad viejas. Se guardan
      * SOLO las filas usadas (n primero, luego v[]): el blob crece con el
      * historico y un REPOSTAJES_MAX distinto en el futuro no invalida lo ya
      * guardado. */
-    const size_t len = sizeof(s.n) + (size_t)s.n * sizeof(repostaje_t);
-    esp_err_t err = nvs_set_blob(h, NVS_KEY, &s, len);
+    const size_t len = sizeof(r->n) + (size_t)r->n * sizeof(repostaje_t);
+    err = nvs_set_blob(h, NVS_KEY, r, len);
     if (err == ESP_OK) err = nvs_commit(h);
     if (err != ESP_OK) ESP_LOGW(TAG, "no se ha guardado: %s", esp_err_to_name(err));
     nvs_close(h);
+    return err;
 }
 
 /* ¿Es el mismo repostaje? La fecha sola no basta: dos repostajes pueden caer
@@ -280,7 +282,7 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool nuevo = poner_en(&s, r);
     int en_nvs = s.n;
-    if (nuevo) guardar_locked();
+    if (nuevo) (void)guardar_locked(&s);
     xSemaphoreGive(s_mtx);
 
     if (nuevo) {
@@ -342,14 +344,20 @@ bool repostajes_borrar(uint32_t epoch)
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     bool quitado = false;
+    /* Copia y solo se adopta si la NVS la acepta (arbitraje del 14-dic-2026,
+     * mismo arreglo que bombonas): antes se mutaba s y se ignoraba el error de
+     * nvs_set_blob; se devolvia true aunque la NVS siguiera con la fila. */
+    repostajes_t nuevo = s;
     for (int i = 0; i < s.n; i++) {
-        if (s.v[i].epoch != epoch) continue;
-        for (int k = i; k + 1 < s.n; k++) s.v[k] = s.v[k + 1];
-        s.n--;
-        quitado = true;
+        if (nuevo.v[i].epoch != epoch) continue;
+        for (int k = i; k + 1 < nuevo.n; k++) nuevo.v[k] = nuevo.v[k + 1];
+        nuevo.n--;
+        if (guardar_locked(&nuevo) == ESP_OK) {
+            s = nuevo;
+            quitado = true;
+        }
         break;
     }
-    if (quitado) guardar_locked();
     const int quedan = s.n;
     xSemaphoreGive(s_mtx);
 
@@ -417,7 +425,7 @@ void repostajes_cargar(repostajes_t *out)
             if (poner_en(&s, tmp.v[i])) nuevas = true;
         }
         int en_nvs = s.n;
-        if (nuevas) guardar_locked();
+        if (nuevas) (void)guardar_locked(&s);
         if (sd_ok) {
             /* Se marca tambien si no habia nada: si no, cada apertura de la
              * pantalla volveria a recorrer los viajes de la tarjeta. */
