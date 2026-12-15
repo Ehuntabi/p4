@@ -1,4 +1,5 @@
 #include "trip_computer.h"
+#include "trip_odo.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -42,15 +43,12 @@ typedef struct {
 } trip_snap_t;
 
 /* ── Odometro por GPS ──────────────────────────────────────────────
- * Umbrales elegidos para el muestreo de 5 s de main.c. */
-#define GPS_MIN_SATS       5        /* con menos, la posicion da bandazos */
-#define GPS_SALTO_MIN_M    15.0     /* parado, el receptor deriva unos metros */
-#define GPS_SALTO_MAX_M    1000.0   /* en 5 s son 720 km/h: eso no es conducir */
-#define GPS_HUECO_MAX_S    30       /* mas silencio que esto = re-anclar, no unir */
+ * La lógica de los tramos (umbrales, ancla, estimación de huecos) vive en
+ * trip_odo.c, que es C puro y se prueba en el host (test_trip_odo.c). Aquí
+ * queda la integración con el viaje y el tiempo CONDUCIENDO. */
+#define GPS_HUECO_MAX_S    TRIP_ODO_GAP_MAX_S   /* tope del intervalo de 5 s */
 
-static double  s_gps_lat, s_gps_lon;
-static time_t  s_gps_t;
-static bool    s_gps_ancla;   /* hay un punto anterior con el que comparar */
+static trip_odo_t s_odo;
 
 /* ── Tiempo CONDUCIENDO (16-oct-2026) ──────────────────────────────
  * Por debajo de esta velocidad se considera PARADO. No se pone en 0 porque el
@@ -186,25 +184,15 @@ static bool trip_guardar_ya(void)
     return true;
 }
 
-/* Metros entre dos posiciones. Equirectangular en vez de haversine: en tramos
- * de segundos el error es despreciable y se ahorra la trigonometria pesada. */static double metros_entre(double lat1, double lon1, double lat2, double lon2)
-{
-    const double GRADO_M = 111320.0;
-    double dlat = (lat2 - lat1) * GRADO_M;
-    double dlon = (lon2 - lon1) * GRADO_M * cos(lat1 * M_PI / 180.0);
-    return sqrt(dlat * dlat + dlon * dlon);
-}
-
 /* ── DIAGNOSTICO DEL ODOMETRO (22-nov-2026) ───────────────────────────────
  *
  * El viaje del 20 al 22 de noviembre salio con 0.0 km de GPS y 416 km de
  * cuadro, y no habia UNA SOLA linea en el log que dijera por que: el descarte
- * por "casi no me he movido" (d < GPS_SALTO_MIN_M) es mudo a proposito, y desde
+ * por "casi no me he movido" (d < TRIP_ODO_MIN_M) es mudo a proposito, y desde
  * fuera no se distingue de "no llega el GPS" ni de "la posicion se ha quedado
  * congelada". Con estos contadores y las dos lineas de abajo, el proximo viaje
- * se puede mirar en el sitio en vez de adivinarlo. */
-static uint32_t s_n_muestras, s_n_parado, s_n_salto, s_n_hueco, s_n_sin_fix;
-static double   s_ult_d;
+ * se puede mirar en el sitio en vez de adivinarlo. Los contadores viven en
+ * s_odo (trip_odo.c). */
 static time_t   s_diag_t;      /* ultima linea de resumen (1/min) */
 static time_t   s_aviso_t;     /* ultimo aviso de "km parado" (1/5 min) */
 static double   s_km_aviso;
@@ -216,11 +204,12 @@ static void odometro_diag(time_t now)
     if (s_diag_t != 0 && (long)(now - s_diag_t) < 60) return;
     s_diag_t = now;
     ESP_LOGI(TAG, "odometro: km=%.3f ultima_d=%.1f m | muestras=%lu parado=%lu "
-                  "salto=%lu hueco=%lu sin_fix=%lu",
-             s.km, s_ult_d,
-             (unsigned long)s_n_muestras, (unsigned long)s_n_parado,
-             (unsigned long)s_n_salto, (unsigned long)s_n_hueco,
-             (unsigned long)s_n_sin_fix);
+                  "salto=%lu hueco=%lu sin_fix=%lu estimado=%lu (%.0f m)",
+             s.km, s_odo.ult_d,
+             (unsigned long)s_odo.n_muestras, (unsigned long)s_odo.n_parado,
+             (unsigned long)s_odo.n_salto, (unsigned long)s_odo.n_hueco,
+             (unsigned long)s_odo.n_sin_fix,
+             (unsigned long)s_odo.n_estimado, s_odo.m_estimado);
     /* Y si lleva 5 minutos sumando conduccion sin sumar un metro, se dice bien
      * claro: es el sintoma exacto que dejo el viaje sin traza. */
     if (s_aviso_t == 0 || (long)(now - s_aviso_t) >= 300) {
@@ -230,7 +219,7 @@ static void odometro_diag(time_t now)
                           "(km=%.3f, ultima d=%.1f m). O el GPS no da una "
                           "posicion que cambie, o la trama de posicion se ha "
                           "quedado congelada",
-                     (long long)(s.seconds_driving - s_drv_aviso), s.km, s_ult_d);
+                     (long long)(s.seconds_driving - s_drv_aviso), s.km, s_odo.ult_d);
         }
         s_aviso_t = now; s_km_aviso = s.km; s_drv_aviso = s.seconds_driving;
     }
@@ -250,7 +239,7 @@ void trip_computer_on_gps(bool fix, uint8_t satelites, double lat, double lon,
     time_t now = time(NULL);
 
     /* TODO LO QUE TOCA EL ESTADO, BAJO EL MUTEX (auditoria del 16-oct-2026).
-     * El corte por falta de fix escribia s_gps_ancla y s_ultima_vel_t ANTES de
+     * El corte por falta de fix escribia el ancla y s_ultima_vel_t ANTES de
      * tomarlo, mientras trip_computer_get() y trip_computer_flush() los leen con
      * el mutex tomado: una carrera de verdad sobre estado compartido, aunque en
      * un ESP32 las escrituras de 32 bits no se rompan. Ahora se toma primero y el
@@ -264,21 +253,21 @@ void trip_computer_on_gps(bool fix, uint8_t satelites, double lat, double lon,
      * miraban; el GPS se quedo sin la guarda. Se dejan las anclas limpias para
      * que el primer tramo del viaje siguiente no una los dos extremos. */
     if (!s.active) {
-        s_gps_ancla = false;
+        s_odo.ancla = false;
+        s_odo.hueco = false;
         s_ultima_vel_t = 0;
         xSemaphoreGive(s_mtx);
         return;
     }
 
-    /* Sin posicion de fiar no hay ancla: al recuperarla se empieza de nuevo en
-     * vez de unir por la recta los dos extremos del tunel. */
-    if (!fix || satelites < GPS_MIN_SATS) {
-        s_gps_ancla = false;
-        /* Y la marca de velocidad, a cero: si no, al volver el fix se contaria
-         * como tiempo conduciendo TODO el hueco sin posicion (un tunel largo, o
-         * el rato con la antena tapada), que es justo lo que no se sabe. */
+    /* Sin posicion de fiar NO se tira el ancla: el ultimo punto bueno es lo que
+     * permite estimar el tramo del tunel cuando vuelva el fix. La marca de
+     * velocidad SI se pone a cero: si no, al volver el fix se contaria como
+     * tiempo conduciendo TODO el hueco sin posicion (un tunel largo, o el rato
+     * con la antena tapada), que es justo lo que no se sabe. */
+    if (!fix || satelites < TRIP_ODO_MIN_SATS) {
+        (void)trip_odo_on_gps(&s_odo, false, satelites, lat, lon, now);
         s_ultima_vel_t = 0;
-        s_n_sin_fix++;
         xSemaphoreGive(s_mtx);
         return;
     }
@@ -289,40 +278,37 @@ void trip_computer_on_gps(bool fix, uint8_t satelites, double lat, double lon,
      * muestra y aun asi se conduce. */
     if (s_ultima_vel_t != 0) {
         long dt = (long)(now - s_ultima_vel_t);
-        /* El tope de hueco es el mismo que el del ancla: con muestras cada 5 s,
-         * un salto de mas de 30 s significa que esto estuvo parado o sin reloj,
-         * y ese rato no se le apunta a nadie. */
+        /* Con muestras cada 5 s, un silencio de mas de 30 s significa que esto
+         * estuvo parado o sin reloj, y ese rato no se le apunta a nadie. */
         if (dt > 0 && dt <= GPS_HUECO_MAX_S && vel_kmh >= VEL_CONDUCIENDO_KMH) {
             s.seconds_driving += (int64_t)dt;
         }
     }
     s_ultima_vel_t = now;
 
-    if (s_gps_ancla) {
-        if ((now - s_gps_t) <= GPS_HUECO_MAX_S) {
-            s_n_muestras++;
-            double d = metros_entre(s_gps_lat, s_gps_lon, lat, lon);
-            s_ult_d = d;
-            if (d >= GPS_SALTO_MIN_M && d <= GPS_SALTO_MAX_M) {
-                s.km += d / 1000.0;
-            } else if (d > GPS_SALTO_MAX_M) {
-                s_n_salto++;
-                ESP_LOGW(TAG, "salto de %.0f m descartado (no se cuenta la recta)", d);
-            }
-            /* Por debajo del umbral no se suma NI se mueve el ancla: si no, estando
-             * parado el ruido iria arrastrando el punto de referencia y el viaje
-             * crecería metro a metro sin que el vehiculo se moviera. */
-            if (d < GPS_SALTO_MIN_M) {
-                s_n_parado++;
-                odometro_diag(now);
-                xSemaphoreGive(s_mtx);
-                return;
-            }
-        } else {
-            s_n_hueco++;
-        }
+    trip_odo_resultado_t od = trip_odo_on_gps(&s_odo, true, satelites, lat, lon, now);
+    switch (od.evento) {
+    case TRIP_ODO_SUMA:
+        s.km += od.metros / 1000.0;
+        break;
+    case TRIP_ODO_ESTIMADO:
+        s.km += od.metros / 1000.0;
+        ESP_LOGI(TAG, "GPS: hueco de %ld s; estimo %.0f m en recta (%.1f km/h de media)",
+                 od.dt_s, od.metros, od.vel_media_kmh);
+        break;
+    case TRIP_ODO_SALTO:
+        ESP_LOGW(TAG, "salto de %.0f m descartado (no se cuenta la recta)", od.metros);
+        break;
+    case TRIP_ODO_PARADO:
+        /* Estacionado: no se suma ni se mueve el ancla. */
+        odometro_diag(now);
+        xSemaphoreGive(s_mtx);
+        return;
+    case TRIP_ODO_HUECO:
+    case TRIP_ODO_NADA:
+    default:
+        break;
     }
-    s_gps_lat = lat; s_gps_lon = lon; s_gps_t = now; s_gps_ancla = true;
     odometro_diag(now);
 
     /* GUARDADO POR TIEMPO TAMBIEN POR AQUI (auditoria del 25-nov-2026, H-12). El
@@ -505,11 +491,9 @@ __attribute__((unused)) void trip_computer_reset(void)
     s_ultima_vel_t = 0;   /* el primer intervalo del viaje nuevo no se cuenta */
     s_last_sample = 0;
     s_last_solar_sample = 0;
-    s_gps_ancla = false;   /* el primer punto del viaje nuevo no arrastra el anterior */
+    trip_odo_reset(&s_odo);   /* el primer punto del viaje nuevo no arrastra el anterior */
     /* Y el diagnostico del odometro, a cero: si no, el primer aviso de "km
      * parado" del viaje nuevo compararia contra los km del anterior (22-nov). */
-    s_n_muestras = s_n_parado = s_n_salto = s_n_hueco = s_n_sin_fix = 0;
-    s_ult_d = 0.0;
     s_diag_t = 0;
     s_aviso_t = 0;
     /* 'active' NO SE TOCA (16-oct-2026). Antes esto ponia active = true, y como
@@ -600,10 +584,8 @@ void trip_computer_end(void)
     s_ultima_vel_t = 0;
     s_last_sample = 0;
     s_last_solar_sample = 0;
-    s_gps_ancla = false;
+    trip_odo_reset(&s_odo);
     /* Diagnostico del odometro: mismo motivo que en reset() (22-nov). */
-    s_n_muestras = s_n_parado = s_n_salto = s_n_hueco = s_n_sin_fix = 0;
-    s_ult_d = 0.0;
     s_diag_t = 0;
     s_aviso_t = 0;
     trip_snap_t snap = trip_snapshot_locked();

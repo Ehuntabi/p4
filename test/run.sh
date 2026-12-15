@@ -8,6 +8,9 @@ gcc -std=gnu11 -Wall -Wextra -I. -o /tmp/test_mini_proto test/test_mini_proto.c
 echo "=== test del mensaje de navegacion P4 -> cabina (mini_nav) ==="
 gcc -std=gnu11 -Wall -Wextra -I. -o /tmp/test_nav test/test_nav.c
 /tmp/test_nav
+echo "=== test del odometro GPS (estimacion de tuneles por recta) ==="
+gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_trip_odo test/test_trip_odo.c main/data/trip_odo.c -lm
+/tmp/test_trip_odo
 echo "=== test de la propiedad del viaje (dueno de las operaciones) ==="
 bash test/test_viaje_dueno.sh
 echo "=== test del TOKEN de las pantallas (forzar: dev + token) ==="

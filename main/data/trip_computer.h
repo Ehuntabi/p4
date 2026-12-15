@@ -45,9 +45,13 @@ void trip_computer_on_solar(int32_t i_milli, uint16_t v_centi);
  *  - sin fix o con pocos satelites: la posicion baila decenas de metros;
  *  - saltos por debajo del ruido: un receptor PARADO deriva, y sin este filtro
  *    una noche de camping sumaria kilometros que nadie ha recorrido;
- *  - saltos imposibles y reenganches tras perder la senal: se re-ancla en el
- *    punto nuevo SIN contar la linea recta, que no es por donde se fue.
- * Por eso el total peca por defecto: prefiere quedarse corto a inventar.
+ *  - saltos imposibles: se descartan y se re-ancla en el punto nuevo;
+ *  - si se pierde el fix (tunel, parking cubierto), al recuperarlo se estima
+ *    el tramo como la recta entre el ultimo punto bueno y el primero nuevo,
+ *    con topes de 30 min y 150 km/h de media. Es una cota conservadora: en un
+ *    tunel recto recupera el tramo, en una curva se queda corta, y no inventa
+ *    una velocidad. Un hueco mas largo que 30 min no se estima.
+ * Por eso el total sigue pecando por defecto antes que inventar.
  *
  * 'vel_kmh' es la velocidad sobre el suelo que da el RMC del modulo (campo 7,
  * en nudos, ya convertida): es lo que permite contar el tiempo CONDUCIENDO, que
