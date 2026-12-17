@@ -2078,6 +2078,7 @@ echo "=== 40. Dos revisiones de hardware (17-dic-2026) ==="
 grep -q '^CONFIG_JOINT_PANEL_LCD_V2=y$' sdkconfig.rev3_v2     && ok "sdkconfig.rev3_v2 activa el panel V2"     || mal "sdkconfig.rev3_v2 no activa CONFIG_JOINT_PANEL_LCD_V2"
 grep -q '^# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set$' sdkconfig.rev3_v2     && grep -q '^CONFIG_ESP32P4_REV_MIN_301=y$' sdkconfig.rev3_v2     && ok "sdkconfig.rev3_v2 apunta a P4 rev>=3.0"     || mal "sdkconfig.rev3_v2 no apunta a P4 rev>=3.0 (REV_MIN_301)"
 grep -q '^CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=10000$' sdkconfig.rev3_v2     && ok "sdkconfig.rev3_v2 baja el SDIO de la C6 a 10 MHz (sin rayas en V2)"     || mal "sdkconfig.rev3_v2 no baja el SDIO de la C6 a 10 MHz"
+grep -q '^CONFIG_SPIRAM_SPEED_250M=y$' sdkconfig.rev3_v2     && grep -q '^CONFIG_SPIRAM_SPEED_200M=y$' sdkconfig     && ok "PSRAM a 250 MHz en rev3v2 y a 200 MHz en la antigua"     || mal "la config de PSRAM por revision de hardware ha cambiado (rev3v2=250, antigua=200)"
 for KC in sdkconfig sdkconfig.defaults sdkconfig.rev3_v2; do
     grep -q '^CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y$' "$KC"         && ok "$KC: la radio prefiere PSRAM para sus buffers DMA"         || mal "$KC: la radio vuelve a pedir sus buffers DMA a la RAM interna"
 done

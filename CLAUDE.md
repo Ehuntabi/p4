@@ -18,8 +18,9 @@ cambio (decisión del dueño, 17-dic-2026). No son intercambiables:**
   `sdkconfig` por defecto. Es la que compila el CI y `release.sh` por defecto.
 - **B — nueva (lote 2026):** ESP32-P4 **rev≥3.0** (v3.2, ECO7) + panel **V2**
   (la etiqueta trasera lleva «V2» tras el número de material). Usa
-  `sdkconfig.rev3_v2` (`CONFIG_JOINT_PANEL_LCD_V2`, `REV_MIN_301`, enlace SDIO
-  de la C6 a **10 MHz**). Aquí `main/esp_bsp.c` deja `phy_clk_src = 0` para que
+  `sdkconfig.rev3_v2` (`CONFIG_JOINT_PANEL_LCD_V2`, `REV_MIN_301`, PSRAM a
+  **250 MHz** y enlace SDIO de la C6 a **10 MHz**). Aquí `main/esp_bsp.c` deja
+  `phy_clk_src = 0` para que
   IDF elija XTAL en rev3; el macro legacy PLL_F20M abortaba.
 
 El binario de A no arranca en B ni el de B en A. El panel V2 no se autodetecta:

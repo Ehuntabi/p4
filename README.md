@@ -232,6 +232,7 @@ scripts/grabar.sh /dev/ttyACM0   # graba lo PUBLICADO (y comprueba que lo esta)
 - `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` desactivado y `REV_MIN_301=y`
 - `CONFIG_JOINT_PANEL_LCD_V2=y` (timings/init del panel V2)
 - `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=10000` (a 40 MHz se ven rayas verticales en la imagen)
+- PSRAM a **250 MHz** (`CONFIG_SPIRAM_SPEED_250M=y`); la placa antigua se queda a 200 MHz
 
 ```bash
 idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
@@ -431,7 +432,7 @@ idf.py build
 scripts/grabar.sh /dev/ttyACM0   # graba lo PUBLICADO (y comprueba que lo esta)
 ```
 
-**New boards (P4 rev3.2 + V2 panel).** Since 2026 Guition ships the JC1060P470 with P4 rev3.2 and a different 7" panel (rear label **V2**). The default binary is for P4 rev<3.0 and the original panel and will not boot. Use the tracked variant config, which enables `CONFIG_JOINT_PANEL_LCD_V2`, targets P4 rev3.0-3.99 and sets the C6 SDIO link to 10 MHz (at 40 MHz the picture shows vertical streaks):
+**New boards (P4 rev3.2 + V2 panel).** Since 2026 Guition ships the JC1060P470 with P4 rev3.2 and a different 7" panel (rear label **V2**). The default binary is for P4 rev<3.0 and the original panel and will not boot. Use the tracked variant config, which enables `CONFIG_JOINT_PANEL_LCD_V2`, targets P4 rev3.0-3.99, runs PSRAM at 250 MHz and sets the C6 SDIO link to 10 MHz (at 40 MHz the picture shows vertical streaks):
 
 ```bash
 idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
