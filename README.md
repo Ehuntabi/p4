@@ -227,6 +227,18 @@ idf.py build
 scripts/grabar.sh /dev/ttyACM0   # graba lo PUBLICADO (y comprueba que lo esta)
 ```
 
+**Placas nuevas (P4 rev3.2 + panel V2).** Desde 2026 Guition vende el JC1060P470 con P4 rev3.2 y otro panel de 7" (etiqueta trasera con **V2**). El binario por defecto **no vale**: es para P4 rev<3.0 y panel original. Esa combinación necesita otro `sdkconfig` (`sdkconfig.rev3_v2`), que ya lleva:
+
+- `CONFIG_ESP32P4_SELECTS_REV_LESS_V3` desactivado y `REV_MIN_301=y`
+- `CONFIG_JOINT_PANEL_LCD_V2=y` (timings/init del panel V2)
+- `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=10000` (a 40 MHz se ven rayas verticales en la imagen)
+
+```bash
+idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
+```
+
+Las dos variantes no son intercambiables: el firmware de rev<3.0 no arranca en rev3.2, y el de rev3.2 no arranca en las P4 antiguas. El panel V2 se reconoce por la etiqueta, no por software.
+
 ### Configuración inicial
 
 1. Encender la pantalla — el AP Wi-Fi `P4Config` arranca automáticamente.
@@ -417,6 +429,14 @@ idf.py set-target esp32p4
 idf.py build
 scripts/grabar.sh /dev/ttyACM0   # graba lo PUBLICADO (y comprueba que lo esta)
 ```
+
+**New boards (P4 rev3.2 + V2 panel).** Since 2026 Guition ships the JC1060P470 with P4 rev3.2 and a different 7" panel (rear label **V2**). The default binary is for P4 rev<3.0 and the original panel and will not boot. Use the tracked variant config, which enables `CONFIG_JOINT_PANEL_LCD_V2`, targets P4 rev3.0-3.99 and sets the C6 SDIO link to 10 MHz (at 40 MHz the picture shows vertical streaks):
+
+```bash
+idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
+```
+
+The two variants are not interchangeable. The V2 panel is identified by the rear label, not by software.
 
 ### First-time setup
 

@@ -1,4 +1,5 @@
 build/
+build_rev3_v2/
 sdkconfig.old
 managed_components/
 .vscode/

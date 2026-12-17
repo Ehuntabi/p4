@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include "sdkconfig.h"
 #include "esp_lcd_types.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "driver/gpio.h"
@@ -62,6 +63,18 @@
  * descubrir que 52 cuelga el init del JD9165 en mipi_dsi_hal_host_gen_read_
  * short_packet (5 s WDT). El repo cheops/JC1060P470C_I_W usa 51.2 MHz y
  * funciona, y el header del componente recomienda 50 como default. */
+#if CONFIG_JOINT_PANEL_LCD_V2
+/* Panel V2 (lote JC1060P470 de 2026): timings del driver de Guition
+ * JC1060P470C_I_W_Y_New_Panel (2026-07-13), usados por ESPHome en
+ * JC1060P470-V2. Con los timings/init del panel viejo da bandas verticales. */
+#define BSP_LCD_MIPI_DPI_CLK_MHZ            (52)
+#define BSP_LCD_MIPI_HSYNC_PULSE_WIDTH      (24)
+#define BSP_LCD_MIPI_HSYNC_BACK_PORCH       (136)
+#define BSP_LCD_MIPI_HSYNC_FRONT_PORCH      (160)
+#define BSP_LCD_MIPI_VSYNC_PULSE_WIDTH      (2)
+#define BSP_LCD_MIPI_VSYNC_BACK_PORCH       (21)
+#define BSP_LCD_MIPI_VSYNC_FRONT_PORCH      (12)
+#else
 #define BSP_LCD_MIPI_DPI_CLK_MHZ            (51)
 
 /* Horizontal. El dtsi oficial dice HS=24, HBP=136, HFP=160 (ver la tabla de
@@ -81,6 +94,7 @@
 #define BSP_LCD_MIPI_VSYNC_PULSE_WIDTH      (10)
 #define BSP_LCD_MIPI_VSYNC_BACK_PORCH       (21)
 #define BSP_LCD_MIPI_VSYNC_FRONT_PORCH      (12)
+#endif
 
 /* ── LDO interno ESP32-P4 para alimentar el PHY MIPI-DSI ─────────────────── */
 #define BSP_MIPI_DSI_PHY_PWR_LDO_CHAN         (3)      /* LDO_VO3 → VDD_MIPI_DPHY */

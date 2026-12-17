@@ -14,6 +14,7 @@
 
 #include <string.h>
 #include <math.h>
+#include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
@@ -64,8 +65,9 @@ _Static_assert(offsetof(bsp_priv_dsi_bus_t, hal) == sizeof(int),
 #include "display.h"
 
 
-/* Init sequence exacta del Demo Guition JC1060P470C_I */
-static const jd9165_lcd_init_cmd_t s_lcd_init_cmds[] = {
+/* Init sequence exacta del Demo Guition JC1060P470C_I (panel original). */
+#if !CONFIG_JOINT_PANEL_LCD_V2
+static const jd9165_lcd_init_cmd_t s_lcd_init_cmds_v1[] = {
     {0x30, (uint8_t[]){0x00}, 1, 0},
     {0xF7, (uint8_t[]){0x49,0x61,0x02,0x00}, 4, 0},
     {0x30, (uint8_t[]){0x01}, 1, 0},
@@ -117,6 +119,82 @@ static const jd9165_lcd_init_cmd_t s_lcd_init_cmds[] = {
     {0x11, (uint8_t[]){0x00}, 1, 120},
     {0x29, (uint8_t[]){0x00}, 1, 20},
 };
+#endif
+
+#if CONFIG_JOINT_PANEL_LCD_V2
+/* Panel V2 (lote JC1060P470 de 2026): misma controladora JD9165BA, otro
+ * panel de 7". Secuencia y timings tomados de Guition
+ * JC1060P470C_I_W_Y_New_Panel (2026-07-13), via esp_lcd_jd9165 del PR 18695
+ * de ESPHome. Con la secuencia del panel original las columnas salen como
+ * bandas verticales. El NOP con delay replica el delay(120) previo de la
+ * secuencia de referencia; el reset por software de panel_jd9165_reset ya
+ * espera otros 120 ms. */
+static const jd9165_lcd_init_cmd_t s_lcd_init_cmds_v2[] = {
+    {0x00, NULL, 0, 120},
+    {0x30, (uint8_t[]){0x00}, 1, 0},
+    {0xF7, (uint8_t[]){0x49,0x61,0x02,0x00}, 4, 0},
+    {0x30, (uint8_t[]){0x01}, 1, 0},
+    {0x04, (uint8_t[]){0x0C}, 1, 0},
+    {0x05, (uint8_t[]){0x08}, 1, 0},
+    {0x0B, (uint8_t[]){0x11}, 1, 0},
+    {0x20, (uint8_t[]){0x04}, 1, 0},
+    {0x1F, (uint8_t[]){0x05}, 1, 0},
+    {0x23, (uint8_t[]){0x38}, 1, 0},
+    {0x28, (uint8_t[]){0x18}, 1, 0},
+    {0x29, (uint8_t[]){0x29}, 1, 0},
+    {0x2A, (uint8_t[]){0x01}, 1, 0},
+    {0x2B, (uint8_t[]){0x29}, 1, 0},
+    {0x2C, (uint8_t[]){0x01}, 1, 0},
+    {0x30, (uint8_t[]){0x02}, 1, 0},
+    {0x00, (uint8_t[]){0x05}, 1, 0},
+    {0x01, (uint8_t[]){0x22}, 1, 0},
+    {0x02, (uint8_t[]){0x08}, 1, 0},
+    {0x03, (uint8_t[]){0x12}, 1, 0},
+    {0x04, (uint8_t[]){0x16}, 1, 0},
+    {0x05, (uint8_t[]){0x64}, 1, 0},
+    {0x06, (uint8_t[]){0x00}, 1, 0},
+    {0x07, (uint8_t[]){0x00}, 1, 0},
+    {0x08, (uint8_t[]){0x78}, 1, 0},
+    {0x09, (uint8_t[]){0x00}, 1, 0},
+    {0x0A, (uint8_t[]){0x04}, 1, 0},
+    {0x0B, (uint8_t[]){0x16,0x17,0x0B,0x0D,0x0D,0x0D,0x11,0x10,0x07,0x07,0x09}, 11, 0},
+    {0x0C, (uint8_t[]){0x09,0x1E,0x1E,0x1C,0x1C,0x0D,0x0D,0x0D,0x0D,0x0D,0x0D}, 11, 0},
+    {0x0D, (uint8_t[]){0x0A,0x05,0x0B,0x0D,0x0D,0x0D,0x11,0x10,0x06,0x06,0x08}, 11, 0},
+    {0x0E, (uint8_t[]){0x08,0x1F,0x1F,0x1D,0x1D,0x0D,0x0D,0x0D,0x0D,0x0D,0x0D}, 11, 0},
+    {0x0F, (uint8_t[]){0x0A,0x05,0x0D,0x0B,0x0D,0x0D,0x11,0x10,0x1D,0x1D,0x1F}, 11, 0},
+    {0x10, (uint8_t[]){0x1F,0x08,0x08,0x06,0x06,0x0D,0x0D,0x0D,0x0D,0x0D,0x0D}, 11, 0},
+    {0x11, (uint8_t[]){0x16,0x17,0x0D,0x0B,0x0D,0x0D,0x11,0x10,0x1C,0x1C,0x1E}, 11, 0},
+    {0x12, (uint8_t[]){0x1E,0x09,0x09,0x07,0x07,0x0D,0x0D,0x0D,0x0D,0x0D,0x0D}, 11, 0},
+    {0x13, (uint8_t[]){0x00,0x00,0x00,0x00}, 4, 0},
+    {0x14, (uint8_t[]){0x00,0x00,0x41,0x41}, 4, 0},
+    {0x15, (uint8_t[]){0x00,0x00,0x00,0x00}, 4, 0},
+    {0x17, (uint8_t[]){0x00}, 1, 0},
+    {0x18, (uint8_t[]){0x85}, 1, 0},
+    {0x19, (uint8_t[]){0x06,0x09}, 2, 0},
+    {0x1A, (uint8_t[]){0x05,0x08}, 2, 0},
+    {0x1B, (uint8_t[]){0x0A,0x04}, 2, 0},
+    {0x26, (uint8_t[]){0x00}, 1, 0},
+    {0x27, (uint8_t[]){0x00}, 1, 0},
+    {0x30, (uint8_t[]){0x06}, 1, 0},
+    {0x12, (uint8_t[]){0x3F,0x25,0x27,0x35,0x1D,0x1B,0x1B,0x1A,0x18,0x0A,0x2A,0x21,0x19,0x30}, 14, 0},
+    {0x13, (uint8_t[]){0x3F,0x26,0x27,0x35,0x1E,0x1C,0x1C,0x1A,0x18,0x0B,0x2A,0x21,0x19,0x30}, 14, 0},
+    {0x30, (uint8_t[]){0x0A}, 1, 0},
+    {0x02, (uint8_t[]){0x4F}, 1, 0},
+    {0x0B, (uint8_t[]){0x40}, 1, 0},
+    {0x30, (uint8_t[]){0x0D}, 1, 0},
+    {0x0D, (uint8_t[]){0x04}, 1, 0},
+    {0x10, (uint8_t[]){0x05}, 1, 0},
+    {0x11, (uint8_t[]){0x0C}, 1, 0},
+    {0x12, (uint8_t[]){0x05}, 1, 0},
+    {0x13, (uint8_t[]){0x0C}, 1, 0},
+    {0x30, (uint8_t[]){0x00}, 1, 0},
+    {0x11, NULL, 0, 120},
+    {0x29, NULL, 0, 20},
+};
+#define BSP_LCD_INIT_CMDS s_lcd_init_cmds_v2
+#else
+#define BSP_LCD_INIT_CMDS s_lcd_init_cmds_v1
+#endif
 
 
 static const char *TAG = "bsp_jc1060";
@@ -265,7 +343,11 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config,
     const esp_lcd_dsi_bus_config_t bus_cfg = {
         .bus_id             = 0,
         .num_data_lanes     = BSP_LCD_MIPI_DSI_LANE_NUM,
-        .phy_clk_src        = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+        /* 0 = que el driver elija el reloj según la revisión:
+         * rev<3.0 -> PLL_F20M; rev>=3.0 -> XTAL. Pasar el macro legacy
+         * MIPI_DSI_PHY_CLK_SRC_DEFAULT en una P4 rev3 provoca abort() en
+         * _mipi_dsi_ll_set_phy_pllref_clock_source (no admite PLL_F20M). */
+        .phy_clk_src        = 0,
         .lane_bit_rate_mbps = BSP_LCD_MIPI_DSI_LANE_BITRATE_MBPS,
     };
     esp_lcd_dsi_bus_handle_t mipi_dsi_bus;
@@ -303,15 +385,16 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config,
 
     /* ── 3. Configuración DPI (timing de vídeo) ──────────────────────────── */
     /*
-     * Timings QUE SE USAN (los de display.h, que es lo que se pasa abajo; el
-     * dtsi oficial del JD9165BA no es esto y NO hay que "alinearlo"):
-     *   h_size=1024  v_size=600
-     *   hsync_pulse=24  hbp=160  hfp=160        (display.h: BSP_LCD_MIPI_HSYNC_BACK_PORCH)
-     *   vsync_pulse=10  vbp=21   vfp=12         (display.h: BSP_LCD_MIPI_VSYNC_PULSE_WIDTH)
-     *   dotclk=51 MHz                           (display.h: BSP_LCD_MIPI_DPI_CLK_MHZ)
-     * OJO: con 52 MHz el panel se quedaba 5 s colgado en el init (display.h:61-64).
-     * Este comentario ponia los valores del dtsi (52 MHz, hbp 136, vsync 2) y mas
-     * de uno habria "arreglado" el codigo para igualarlo: auditoria del 13-nov.
+     * Timings en display.h (los que se pasan abajo). Panel original:
+     *   hsync_pulse=24  hbp=160  hfp=160
+     *   vsync_pulse=10  vbp=21   vfp=12
+     *   dotclk=51 MHz
+     * OJO con el panel original: con 52 MHz se quedaba 5 s colgado en el init.
+     * Panel V2 (CONFIG_JOINT_PANEL_LCD_V2), lote 2026:
+     *   hsync_pulse=24  hbp=136  hfp=160
+     *   vsync_pulse=2   vbp=21   vfp=12
+     *   dotclk=52 MHz
+     * Con los timings/init del panel original, el V2 muestra bandas verticales.
      */
     esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src        = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -333,12 +416,19 @@ esp_err_t bsp_display_new_with_handles(const bsp_display_config_t *config,
     };
 
     /* ── 4. Panel JD9165BA ───────────────────────────────────────────────── */
-    ESP_LOGI(TAG, "Install JD9165BA panel (%dx%d @ %d MHz)",
-             BSP_LCD_H_RES, BSP_LCD_V_RES, BSP_LCD_MIPI_DPI_CLK_MHZ);
+#if CONFIG_JOINT_PANEL_LCD_V2
+    ESP_LOGI(TAG, "Install JD9165BA panel V2 (%dx%d @ %d MHz, hbp=%d, vsync=%d)",
+             BSP_LCD_H_RES, BSP_LCD_V_RES, BSP_LCD_MIPI_DPI_CLK_MHZ,
+             BSP_LCD_MIPI_HSYNC_BACK_PORCH, BSP_LCD_MIPI_VSYNC_PULSE_WIDTH);
+#else
+    ESP_LOGI(TAG, "Install JD9165BA panel original (%dx%d @ %d MHz, hbp=%d, vsync=%d)",
+             BSP_LCD_H_RES, BSP_LCD_V_RES, BSP_LCD_MIPI_DPI_CLK_MHZ,
+             BSP_LCD_MIPI_HSYNC_BACK_PORCH, BSP_LCD_MIPI_VSYNC_PULSE_WIDTH);
+#endif
 
     jd9165_vendor_config_t vendor_cfg = {
-        .init_cmds      = s_lcd_init_cmds,
-        .init_cmds_size = sizeof(s_lcd_init_cmds) / sizeof(jd9165_lcd_init_cmd_t),
+        .init_cmds      = BSP_LCD_INIT_CMDS,
+        .init_cmds_size = sizeof(BSP_LCD_INIT_CMDS) / sizeof(jd9165_lcd_init_cmd_t),
         .mipi_config = {
             .dsi_bus    = mipi_dsi_bus,
             .dpi_config = &dpi_cfg,

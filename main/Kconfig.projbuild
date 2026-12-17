@@ -4,4 +4,20 @@ menu "Project Configuration"
         default y
         help
             Use ESP32-C6 as WiFi/BT co-processor via esp_hosted SDIO
+
+    config JOINT_PANEL_LCD_V2
+        bool "Panel LCD V2 (lote JC1060P470 de 2026)"
+        default n
+        help
+            Los JC1060P470 del lote de 2026 llevan la misma controladora
+            JD9165BA pero otro panel de 7": la etiqueta trasera dice "V2" tras
+            el numero de material. Necesita otros timings (PCLK 52 MHz, HBP 136,
+            VSYNC 2) y otra secuencia de inicializacion. No se puede
+            autodetectar: el ID del panel se dejo de leer porque colgaba el bus
+            DSI. Si se activa en una placa antigua, la pantalla se queda con
+            bandas verticales. Los firmware para P4 rev<3.0 y rev>=3.0 tambien
+            son mutuamente excluyentes (CONFIG_ESP32P4_SELECTS_REV_LESS_V3).
+            Con este panel hay que bajar el enlace SDIO de la C6 a 10 MHz
+            (CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=10000; ya puesto en
+            sdkconfig.rev3_v2): con 40 MHz se ven rayas verticales en la imagen.
 endmenu

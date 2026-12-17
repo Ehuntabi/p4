@@ -52,6 +52,7 @@ static const char *TAG = "slave_ota";
  * activaba, y esa cabecera no existe: por eso va condicional. */
 #if __has_include("esp_hosted_ota.h")
   #include "esp_hosted_ota.h"
+  #include "esp_hosted.h"
   #define SLAVE_OTA_HAY_ACTIVATE 1
 #else
   #define SLAVE_OTA_HAY_ACTIVATE 0
@@ -60,6 +61,28 @@ static const char *TAG = "slave_ota";
 extern int rpc_ota_begin(void);
 extern int rpc_ota_write(uint8_t *ota_data, uint32_t ota_data_len);
 extern int rpc_ota_end(void);
+
+/* Envoltorio para compilar con host 0.0.27, 2.x y 3.x. La API publica
+ * esp_hosted_slave_ota_* existe desde la 2.x; en la 3.x son macros sobre
+ * eh_host_cp_ota_*. La 3.x ya no exporta rpc_ota_* con esos nombres. */
+#if SLAVE_OTA_HAY_ACTIVATE
+static int ota_begin(void)
+{
+    return esp_hosted_slave_ota_begin() == ESP_OK ? 0 : -1;
+}
+static int ota_write(uint8_t *datos, uint32_t n)
+{
+    return esp_hosted_slave_ota_write(datos, (size_t)n) == ESP_OK ? 0 : -1;
+}
+static int ota_end(void)
+{
+    return esp_hosted_slave_ota_end() == ESP_OK ? 0 : -1;
+}
+#else
+static int ota_begin(void) { return rpc_ota_begin(); }
+static int ota_write(uint8_t *datos, uint32_t n) { return rpc_ota_write(datos, n); }
+static int ota_end(void) { return rpc_ota_end(); }
+#endif
 
 #define RUTA_IMAGEN   "/sdcard/network_adapter.bin"
 #define TAM_MINIMO    (900 * 1024)   /* por debajo de esto no es una imagen */
@@ -250,7 +273,7 @@ static void slave_ota_task(void *arg)
     ESP_LOGW(TAG, "==== Grabando el firmware del C6: %u bytes (desde %s) ====",
              (unsigned)total, origen);
 
-    if (rpc_ota_begin() != 0) {
+    if (ota_begin() != 0) {
         ESP_LOGE(TAG, "el C6 no acepta empezar la actualizacion. Se deja como estaba.");
         free(imagen);
         s_en_curso = false;
@@ -264,11 +287,11 @@ static void slave_ota_task(void *arg)
         size_t n = total - enviado;
         if (n > CHUNK) n = CHUNK;
 
-        if (rpc_ota_write(imagen + enviado, (uint32_t)n) != 0) {
+        if (ota_write(imagen + enviado, (uint32_t)n) != 0) {
             ESP_LOGE(TAG, "fallo escribiendo en el byte %u de %u. Se aborta; el C6 "
                           "sigue con su firmware de antes (se escribia en la otra "
                           "particion).", (unsigned)enviado, (unsigned)total);
-            rpc_ota_end();
+            ota_end();
             free(imagen);
             s_en_curso = false;
             vTaskDelete(NULL);
@@ -287,7 +310,7 @@ static void slave_ota_task(void *arg)
 
     free(imagen);
 
-    if (rpc_ota_end() != 0) {
+    if (ota_end() != 0) {
         ESP_LOGE(TAG, "el C6 rechaza la imagen al cerrarla (firma o tamano). "
                       "Sigue con la de antes.");
         s_en_curso = false;
@@ -296,15 +319,28 @@ static void slave_ota_task(void *arg)
     }
 
 #if SLAVE_OTA_HAY_ACTIVATE
-    /* Paso que en 2.x va aparte: sin esto la imagen queda escrita pero el C6
-     * sigue arrancando la anterior. */
-    if (esp_hosted_slave_ota_activate() != ESP_OK) {
-        ESP_LOGE(TAG, "el C6 no acepta la activacion: se queda con la de antes");
-        s_en_curso = false;
-        vTaskDelete(NULL);
-        return;
+    /* La activacion separada existe en el C6 >= 2.6.0. Una radio anterior
+     * (la 2.3.2 de fábrica de la placa nueva) activa al cerrar la OTA; llamar
+     * a activate contra ella no entiende el mensaje. */
+    {
+        bool activar = false;
+        esp_hosted_coprocessor_fwver_t v = {0};
+        if (esp_hosted_get_coprocessor_fwversion(&v) == ESP_OK) {
+            activar = (v.major1 > 2u) || (v.major1 == 2u && v.minor1 > 5u);
+            ESP_LOGW(TAG, "C6 actual %u.%u.%u: activate %s",
+                     (unsigned)v.major1, (unsigned)v.minor1, (unsigned)v.patch1,
+                     activar ? "si" : "no (lo hace el cierre)");
+        } else {
+            ESP_LOGW(TAG, "no puedo leer la version del C6; no llamo a activate");
+        }
+        if (activar && esp_hosted_slave_ota_activate() != ESP_OK) {
+            ESP_LOGE(TAG, "el C6 no acepta la activacion: se queda con la de antes");
+            s_en_curso = false;
+            vTaskDelete(NULL);
+            return;
+        }
+        if (activar) ESP_LOGW(TAG, "activacion del C6 pedida (>=2.6.0)");
     }
-    ESP_LOGW(TAG, "activacion del C6 pedida (2.x)");
 #endif
 
     ESP_LOGW(TAG, "==== C6 grabado. Reiniciando los dos en 5 s ====");
