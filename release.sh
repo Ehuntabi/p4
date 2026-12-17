@@ -217,7 +217,7 @@ idf.py build
 # El sdkconfig de cada variante es mutuamente excluyente; se compilan las dos
 # para que el release lleve firmware para las dos revisiones de hardware.
 echo "[..] compilando variante P4 rev3.x + panel V2 ($V2_BUILD)"
-idf.py -B "$V2_BUILD" -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
+idf.py -B "$V2_BUILD" -D SDKCONFIG="$V2_SDKCONFIG" build
 
 # ── 3b) la version de ESP-IDF que lleva DENTRO el binario == la que se usa ─────
 IDF_VER="$(idf.py --version 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
