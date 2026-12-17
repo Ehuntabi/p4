@@ -90,11 +90,13 @@ bool camera_get_luma(uint8_t *out_luma)
 #define SRC_W    1920
 #define SRC_H    1080
 /* Mitad exacta. La reduccion la hace el PPA (acelerador de imagen del P4), no la
- * CPU: lee el RGB565 del ISP y escribe RGB888 ya reducido. */
+ * CPU: lee el RGB565 del ISP y escribe RGB565 ya reducido. Se queda en el mismo
+ * formato de 2 bytes/px para no convertir a RGB888 en cada fotograma; el PPA y
+ * el JPEG por hardware aceptan RGB565 directamente. */
 #define THUMB_W  960
 #define THUMB_H  540
-#define THUMB_SZ (((uint32_t)THUMB_W * THUMB_H * 3 + 63) & ~63u)   /* alineado a cache */
-static uint8_t      *s_thumb[2]   = { NULL, NULL };   /* RGB888, 3 bytes/px */
+#define THUMB_SZ (((uint32_t)THUMB_W * THUMB_H * 2 + 63) & ~63u)   /* alineado a cache */
+static uint8_t      *s_thumb[2]   = { NULL, NULL };   /* RGB565, 2 bytes/px */
 static ppa_client_handle_t s_ppa  = NULL;
 static volatile int  s_thumb_act  = -1;               /* -1 = aun sin frame */
 /* Sube con cada miniatura publicada. Sirve para esperar a que haya una NUEVA:
@@ -256,6 +258,28 @@ static inline uint8_t luma_px(const uint8_t *p, uint32_t bytes, uint32_t stride,
     return (uint8_t)((r + 2 * g + b) / 4);
 }
 
+/* Pixel RGB565 (little endian) de las miniaturas ya reducidas. */
+static inline uint16_t thumb_px(const uint8_t *t, uint32_t idx)
+{
+    return (uint16_t)(t[idx * 2] | (t[idx * 2 + 1] << 8));
+}
+static inline uint8_t rgb565_r8(uint16_t v)
+{
+    return (uint8_t)((((v >> 11) & 0x1F) * 255 + 15) / 31);
+}
+static inline uint8_t rgb565_g8(uint16_t v)
+{
+    return (uint8_t)((((v >> 5) & 0x3F) * 255 + 31) / 63);
+}
+static inline uint8_t rgb565_b8(uint16_t v)
+{
+    return (uint8_t)(((v & 0x1F) * 255 + 15) / 31);
+}
+static inline uint8_t rgb565_luma8(uint16_t v)
+{
+    return (uint8_t)((rgb565_r8(v) + 2 * rgb565_g8(v) + rgb565_b8(v)) / 4);
+}
+
 /* Luma media (0-255) del centro del frame, para el auto-brillo de la pantalla. */
 static uint8_t frame_luma(const uint8_t *p, uint32_t bytes)
 {
@@ -271,8 +295,9 @@ static uint8_t frame_luma(const uint8_t *p, uint32_t bytes)
     return cnt ? (uint8_t)(sum / cnt) : 0;
 }
 
-/* RGB565 1920x1080 -> RGB888 960x540 usando el PPA (acelerador de imagen del P4).
+/* RGB565 1920x1080 -> RGB565 960x540 usando el PPA (acelerador de imagen del P4).
  * Antes esto lo hacia la CPU pixel a pixel; ahora solo prepara la orden y espera.
+ * El PPA acepta RGB565 de entrada y salida; no hace falta pasar por RGB888.
  * Devuelve false si el acelerador no esta disponible (se sigue sin miniatura). */
 static bool downscale_rgb(const uint8_t *p, uint32_t bytes, uint8_t *dst)
 {
@@ -319,7 +344,7 @@ static bool downscale_rgb(const uint8_t *p, uint32_t bytes, uint8_t *dst)
                 .pic_h          = THUMB_H,
                 .block_offset_x = 0,
                 .block_offset_y = (uint32_t)s * strip_h_out,
-                .srm_cm         = PPA_SRM_COLOR_MODE_RGB888,
+                .srm_cm         = PPA_SRM_COLOR_MODE_RGB565,
             },
             .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
             .scale_x        = 0.5f,
@@ -347,8 +372,7 @@ static bool downscale_rgb(const uint8_t *p, uint32_t bytes, uint8_t *dst)
     uint32_t hist[256] = {0};
     const uint32_t npx = (uint32_t)THUMB_W * THUMB_H;
     for (uint32_t i = 0; i < npx; i += 8) {
-        const uint8_t *q = &dst[i * 3];             /* RGB888 */
-        hist[(q[0] + 2 * q[1] + q[2]) / 4]++;
+        hist[rgb565_luma8(thumb_px(dst, i))]++;
     }
     const uint32_t muestras = (npx + 7) / 8;
     uint32_t acc = 0;
@@ -368,14 +392,20 @@ static bool downscale_rgb(const uint8_t *p, uint32_t bytes, uint8_t *dst)
             if (v > 255) v = 255;
             lut[i] = (uint8_t)(powf((float)v / 255.0f, realce) * 255.0f + 0.5f);
         }
-        for (uint32_t i = 0; i < npx * 3; i++) {
-            dst[i] = lut[dst[i]];
+        for (uint32_t i = 0; i < npx; i++) {
+            const uint16_t v = thumb_px(dst, i);
+            const uint8_t r5 = (uint8_t)(lut[rgb565_r8(v)] >> 3);
+            const uint8_t g6 = (uint8_t)(lut[rgb565_g8(v)] >> 2);
+            const uint8_t b5 = (uint8_t)(lut[rgb565_b8(v)] >> 3);
+            const uint16_t nv = (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+            dst[i * 2]     = (uint8_t)nv;
+            dst[i * 2 + 1] = (uint8_t)(nv >> 8);
         }
     }
     return true;
 }
 
-/* Firma de color de una miniatura RGB888: medias R,G,B de una rejilla muestreada
+/* Firma de color de una miniatura RGB565: medias R,G,B de una rejilla muestreada
  * (1 pixel de cada FIRMA_PASO en cada eje). Comparando la firma de dos miniaturas
  * seguidas se sabe si la imagen ya esta ASENTADA: el AE y el AWB del ISP
  * convergen durante la rafaga de despertar (y el estirado de niveles de arriba se
@@ -396,13 +426,13 @@ static int grano_miniatura(const uint8_t *t)
     if (!t) return 0;
     uint32_t suma = 0, n = 0;
     for (int y = 0; y < THUMB_H; y += 4) {
-        const uint8_t *fila = t + (uint32_t)y * THUMB_W * 3;
+        const uint8_t *fila = t + (uint32_t)y * THUMB_W * 2;
         for (int x = 0; x + 1 < THUMB_W; x += 4) {
-            const uint8_t *a = fila + (size_t)x * 3;
-            const uint8_t *b = a + 3;
-            suma += (uint32_t)(abs((int)a[0] - (int)b[0]) +
-                               abs((int)a[1] - (int)b[1]) +
-                               abs((int)a[2] - (int)b[2]));
+            const uint16_t a = thumb_px(fila, (uint32_t)x);
+            const uint16_t b = thumb_px(fila, (uint32_t)x + 1);
+            suma += (uint32_t)(abs((int)rgb565_r8(a) - (int)rgb565_r8(b)) +
+                               abs((int)rgb565_g8(a) - (int)rgb565_g8(b)) +
+                               abs((int)rgb565_b8(a) - (int)rgb565_b8(b)));
             n += 3;
         }
     }
@@ -420,12 +450,13 @@ static int rojo_miniatura(const uint8_t *t, int *r_medio, int *rosa_pct)
     if (!t) return 0;
     uint32_t sr = 0, sg = 0, n = 0, rosa = 0;
     for (int y = 0; y < THUMB_H; y += 4) {
-        const uint8_t *fila = t + (uint32_t)y * THUMB_W * 3;
+        const uint8_t *fila = t + (uint32_t)y * THUMB_W * 2;
         for (int x = 0; x + 1 < THUMB_W; x += 4) {
-            const uint8_t *p = fila + (size_t)x * 3;
-            sr += p[0];
-            sg += p[1];
-            if (p[0] >= 250 && p[1] <= 140) rosa++;
+            const uint16_t v = thumb_px(fila, (uint32_t)x);
+            const uint8_t r = rgb565_r8(v), g = rgb565_g8(v);
+            sr += r;
+            sg += g;
+            if (r >= 250 && g <= 140) rosa++;
             n++;
         }
     }
@@ -441,9 +472,10 @@ static bool firma_miniatura(const uint8_t *t, uint8_t out[3])
     if (!t) return false;
     uint32_t sr = 0, sg = 0, sb = 0, n = 0;
     for (int y = 0; y < THUMB_H; y += FIRMA_PASO) {
-        const uint8_t *fila = t + (uint32_t)y * THUMB_W * 3;
+        const uint8_t *fila = t + (uint32_t)y * THUMB_W * 2;
         for (int x = 0; x < THUMB_W; x += FIRMA_PASO) {
-            sr += fila[x * 3]; sg += fila[x * 3 + 1]; sb += fila[x * 3 + 2]; n++;
+            const uint16_t v = thumb_px(fila, (uint32_t)x);
+            sr += rgb565_r8(v); sg += rgb565_g8(v); sb += rgb565_b8(v); n++;
         }
     }
     if (!n) return false;
@@ -480,7 +512,7 @@ static bool firma_miniatura(const uint8_t *t, uint8_t out[3])
  * peor comprime) se promedia y casi desaparece. */
 #define JPEG_SUBSAMPLING  JPEG_DOWN_SAMPLING_YUV420
 static jpeg_encoder_handle_t s_jpeg_enc = NULL;
-static uint8_t  *s_jpeg_in  = NULL;     /* RGB888 (jpeg_alloc_encoder_mem) */
+static uint8_t  *s_jpeg_in  = NULL;     /* RGB565 (jpeg_alloc_encoder_mem) */
 static uint8_t  *s_jpeg_out = NULL;     /* bitstream JPEG (jpeg_alloc_encoder_mem) */
 static size_t    s_jpeg_in_sz = 0, s_jpeg_out_sz = 0;
 
@@ -495,7 +527,7 @@ static bool camera_jpeg_init(void)
     }
     jpeg_encode_memory_alloc_cfg_t in_cfg  = { .buffer_direction = JPEG_ENC_ALLOC_INPUT_BUFFER };
     jpeg_encode_memory_alloc_cfg_t out_cfg = { .buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER };
-    s_jpeg_in  = jpeg_alloc_encoder_mem((size_t)JPEG_W * JPEG_H * 3, &in_cfg,  &s_jpeg_in_sz);
+    s_jpeg_in  = jpeg_alloc_encoder_mem((size_t)JPEG_W * JPEG_H * 2, &in_cfg,  &s_jpeg_in_sz);
     /* Salida = 2x el RGB (14-dic-2026), antes 1/2. A la calidad que se usa (78,
      * ver JPEG_QUALITY) con frames nocturnos ruidosos (ganancia alta) el JPEG
      * comprime poco; 1/3 se quedaba corto y 1/2 (760.320 B) es exactamente el
@@ -668,14 +700,21 @@ static bool vig_make_thumbnail(const uint8_t *jpg, size_t len, uint8_t **out, si
             for (int ty = 0; ty < VIG_THUMB_H; ty++) {
                 const int sy = ty * JPEG_H / VIG_THUMB_H;
                 const uint8_t *srow = dec + (size_t)sy * aw * 3;
-                uint8_t *drow = s_jpeg_in + (size_t)ty * VIG_THUMB_W * 3;
+                uint8_t *drow = s_jpeg_in + (size_t)ty * VIG_THUMB_W * 2;
                 for (int tx = 0; tx < VIG_THUMB_W; tx++) {
                     const int sx = tx * JPEG_W / VIG_THUMB_W;
-                    memcpy(drow + (size_t)tx * 3, srow + (size_t)sx * 3, 3);
+                    /* El decoder entrega RGB888 en orden B,G,R (ver
+                     * camera_decode_jpeg_rgb565): empaquetamos a RGB565 normal. */
+                    const uint8_t *p = srow + (size_t)sx * 3;
+                    const uint16_t v = (uint16_t)(((p[2] >> 3) << 11) |
+                                                  ((p[1] >> 2) << 5) |
+                                                   (p[0] >> 3));
+                    drow[(size_t)tx * 2]     = (uint8_t)v;
+                    drow[(size_t)tx * 2 + 1] = (uint8_t)(v >> 8);
                 }
             }
             jpeg_encode_cfg_t cfg = {
-                .src_type      = JPEG_ENCODE_IN_FORMAT_RGB888,
+                .src_type      = JPEG_ENCODE_IN_FORMAT_RGB565,
                 .sub_sample    = JPEG_SUBSAMPLING,
                 .image_quality = VIG_THUMB_QUALITY,
                 .width         = VIG_THUMB_W,
@@ -699,7 +738,7 @@ static bool vig_make_thumbnail(const uint8_t *jpg, size_t len, uint8_t **out, si
     return ok;
 }
 
-/* Codifica el ultimo thumbnail (RGB888 960x540) a JPEG (recorte 960x528, RGB888).
+/* Codifica el ultimo thumbnail (RGB565 960x540) a JPEG (recorte 960x528, RGB565).
  * THREAD-SAFE: serializa el encoder con mutex y devuelve una COPIA nueva en PSRAM
  * (el que llama hace free(*out)). false si no hay frame o falla. */
 bool camera_snapshot_jpeg(uint8_t **out, size_t *out_len)
@@ -793,7 +832,7 @@ bool camera_snapshot_jpeg(uint8_t **out, size_t *out_len)
             uint32_t seq_antes = s_thumb_seq;
             int act = s_thumb_act;
             if (act < 0 || act >= 2 || s_thumb[act] == NULL) break;
-            const uint8_t *src = s_thumb[act];   /* RGB888, THUMB_W*3 por fila */
+            const uint8_t *src = s_thumb[act];   /* RGB565, THUMB_W*2 por fila */
             /* ── VOLTEO HORIZONTAL: la foto, SIN ESPEJO ────────────────────────
              *
              * La camara va montada mirando "de frente", como la camara frontal
@@ -816,23 +855,23 @@ bool camera_snapshot_jpeg(uint8_t **out, size_t *out_len)
              * que son simetricos).
              *
              * NO se toca la miniatura en si (downscale_rgb, PPA) por no
-             * enredar el acelerador con las franjas: voltear 3 bytes por pixel
+             * enredar el acelerador con las franjas: voltear 2 bytes por pixel
              * en la copia cuesta milisegundos y pasa una vez por foto.
              *
              * Y NO va en camera_encode_rgb565_jpeg(): ese es el bufer de la
              * PANTALLA (capturas de pantalla de la galeria), que no va espejado
              * y tiene que salir tal cual se ve. Ver el comentario de alli. */
             for (int y = 0; y < JPEG_H; y++) {
-                const uint8_t *fila = &src[(uint32_t)y * THUMB_W * 3];
-                uint8_t       *dst  = &s_jpeg_in[(uint32_t)y * JPEG_W * 3];
+                const uint8_t *fila = &src[(uint32_t)y * THUMB_W * 2];
+                uint8_t       *dst  = &s_jpeg_in[(uint32_t)y * JPEG_W * 2];
                 for (int x = 0; x < JPEG_W; x++) {
                     /* THUMB_W == JPEG_W (960): la miniatura cabe entera de
                      * ancho y lo unico que se recorta es el alto (540 -> 528).
                      * Se indexa con THUMB_W para que el espejo sea el de la
                      * imagen entera si algun dia el recorte fuese de ancho. */
-                    memcpy(dst + (size_t)x * 3,
-                           fila + (size_t)(THUMB_W - 1 - x) * 3,   /* <- columna espejo */
-                           3);
+                    const uint8_t *p = fila + (size_t)(THUMB_W - 1 - x) * 2;
+                    dst[(size_t)x * 2]     = p[0];   /* RGB565, 2 bytes/px */
+                    dst[(size_t)x * 2 + 1] = p[1];
                 }
             }
             if (s_thumb_seq != seq_antes) {
@@ -840,7 +879,7 @@ bool camera_snapshot_jpeg(uint8_t **out, size_t *out_len)
                 continue;
             }
             jpeg_encode_cfg_t cfg = {
-                .src_type      = JPEG_ENCODE_IN_FORMAT_RGB888,
+                .src_type      = JPEG_ENCODE_IN_FORMAT_RGB565,
                 .sub_sample    = JPEG_SUBSAMPLING,
                 .image_quality = JPEG_QUALITY,
                 .width         = JPEG_W,
@@ -1883,7 +1922,7 @@ static void camera_stream_task(void *arg)
     }
     ESP_LOGI(TAG, "stream: modo A DEMANDA (no continuo) para no bloquear la SD");
 
-    /* Thumbnails RGB888 para el snapshot HTTP (doble buffer en PSRAM). Si falla
+    /* Thumbnails RGB565 para el snapshot HTTP (doble buffer en PSRAM). Si falla
      * la reserva, seguimos solo con la luma. */
     s_thumb[0] = heap_caps_aligned_alloc(64, THUMB_SZ, MALLOC_CAP_SPIRAM);
     s_thumb[1] = heap_caps_aligned_alloc(64, THUMB_SZ, MALLOC_CAP_SPIRAM);

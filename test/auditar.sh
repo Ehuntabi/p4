@@ -1972,6 +1972,11 @@ grep -q 'CAM_MAX_PIXELES' components/camera/camera.c \
     && grep -q 'JPEG_W \* JPEG_H \* 2' components/camera/camera.c \
     && ok "la camara limita los pixeles del JPEG y da margen a la salida" \
     || mal "la camara vuelve a aceptar 4096x4096 o a quedarse sin margen de JPEG"
+grep -q 'PPA_SRM_COLOR_MODE_RGB565' components/camera/camera.c \
+    && grep -q 'JPEG_ENCODE_IN_FORMAT_RGB565' components/camera/camera.c \
+    && grep -q 'THUMB_SZ (((uint32_t)THUMB_W \* THUMB_H \* 2' components/camera/camera.c \
+    && ok "camara: PPA y JPEG en RGB565 (sin expansion a RGB888)" \
+    || mal "la camara ha vuelto a expandir las miniaturas a RGB888"
 grep -q 'ns.free_entries < 126' main/portal/config_server_viaje.c \
     && ok "la NVS avisa con 126 entradas libres (antes 40)" \
     || mal "la NVS ha vuelto a avisar a 40 entradas libres"
