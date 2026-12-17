@@ -46,7 +46,7 @@ jobs:
           target: esp32p4
           path: '.'
           command: |
-            bash scripts/aplicar_parche_idf.sh && bash scripts/aplicar_parche_esp_video.sh && bash scripts/aplicar_parche_esp_hosted.sh && idf.py build
+            bash scripts/aplicar_parche_idf.sh && bash scripts/aplicar_parche_esp_video.sh && bash scripts/aplicar_parche_esp_hosted.sh && idf.py build && idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
 
       # Tests que no necesitan hardware y verificador de reglas (auditoria 21-sep-2026).
       # El verificador va DESPUES del build a proposito: comprueba las opciones

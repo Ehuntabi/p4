@@ -235,9 +235,10 @@ scripts/grabar.sh /dev/ttyACM0   # graba lo PUBLICADO (y comprueba que lo esta)
 
 ```bash
 idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
+scripts/grabar.sh /dev/ttyACM0 --rev3v2
 ```
 
-Las dos variantes no son intercambiables: el firmware de rev<3.0 no arranca en rev3.2, y el de rev3.2 no arranca en las P4 antiguas. El panel V2 se reconoce por la etiqueta, no por software.
+Las dos variantes no son intercambiables: el firmware de rev<3.0 no arranca en rev3.2, y el de rev3.2 no arranca en las P4 antiguas. El panel V2 se reconoce por la etiqueta, no por software. `scripts/grabar.sh` comprueba la revisión del chip antes de grabar y rechaza la variante equivocada; sin `--rev3v2` usa la placa antigua.
 
 ### Configuración inicial
 
@@ -434,9 +435,10 @@ scripts/grabar.sh /dev/ttyACM0   # graba lo PUBLICADO (y comprueba que lo esta)
 
 ```bash
 idf.py -B build_rev3_v2 -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
+scripts/grabar.sh /dev/ttyACM0 --rev3v2
 ```
 
-The two variants are not interchangeable. The V2 panel is identified by the rear label, not by software.
+The two variants are not interchangeable. The V2 panel is identified by the rear label, not by software. `scripts/grabar.sh` checks the chip revision before flashing and refuses the wrong variant; without `--rev3v2` it targets the old board.
 
 ### First-time setup
 

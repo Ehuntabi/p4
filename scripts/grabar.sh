@@ -62,10 +62,13 @@
 # sabriamos ni que version es.
 #
 # Uso:  scripts/grabar.sh [puerto] [--rapido] [--sin-publicar] [--seco]
+#                        [--rev3v2 | --antigua]
 #         puerto         por defecto /dev/ttyACM0 (la P4; la 5" es ttyUSB0 y la
 #                        3,5" ttyACM1) -- comprobar con: ls -l /dev/serial/by-id/
 #         --rapido       sin compilar: graba el build/ que ya hay (y comprueba
 #                        que ese .bin sea mas nuevo que TODO el fuente)
+#         --rev3v2       placa nueva: P4 rev>=3.0 (v3.2) + panel V2
+#         --antigua      placa antigua: P4 rev<3.0 + panel original (por defecto)
 #         --sin-publicar igual que GRABAR_SIN_PUBLICAR=1
 #         --seco         comprueba todo y NO escribe en la placa (para probar el
 #                        propio script, o para ver que se grabaria)
@@ -83,6 +86,12 @@ REPO_GH="Ehuntabi/p4"
 # default viejo (~/.espressif/esp-idf-5.5) es un 5.5.5 real: sin IDF_EXPORT se
 # grababa firmware compilado con un IDF distinto del publicado.
 IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
+# Dos revisiones de hardware, dos binarios. Por defecto la antigua; --rev3v2
+# elige la P4 rev>=3.0 + panel V2. El chip del puerto se comprueba antes de
+# grabar y un cruce de variante se rechaza.
+VARIANTE="antigua"
+BUILD_DIR="build"
+SDKCONFIG_REL=""
 APP_BIN="build/joint_spl_145_control.bin"
 # El chip que tiene que haber en el puerto (paso 7) y los nombres EXACTOS de los
 # assets publicados de esta version (paso 5; se completan con el tag mas abajo).
@@ -112,9 +121,18 @@ for a in "$@"; do
         --sin-publicar) SIN_PUBLICAR=1
                         VIA_SIN="${VIA_SIN:+$VIA_SIN y }--sin-publicar" ;;
         --seco)         SECO=1 ;;
+        --rev3v2|--nueva) VARIANTE="rev3v2" ;;
+        --antigua|--vieja) VARIANTE="antigua" ;;
         *)              PUERTO="$a" ;;
     esac
 done
+if [ "$VARIANTE" = "rev3v2" ]; then
+    BUILD_DIR="build_rev3_v2"
+    SDKCONFIG_REL="sdkconfig.rev3_v2"
+    APP_BIN="$BUILD_DIR/joint_spl_145_control.bin"
+    ASSET_FMT="joint-spl-145-control-%s-rev3v2-app.bin"
+    ASSET_FULL_FMT="joint-spl-145-control-%s-rev3v2-esp32p4-full.bin"
+fi
 
 # Ficheros temporales (el asset publicado, la salida de esptool): se borran al
 # salir pase lo que pase. El trap EXIT/INT/TERM se registra en el paso 1, junto
@@ -206,20 +224,24 @@ cd "$REPO"
 # pase (trap), como hace verificar_todo.sh con el lock.
 LOCK_RESPALDO="$(mktemp)"
 SDK_RESPALDO="$(mktemp)"
+SDK2_RESPALDO="$(mktemp)"
 cp dependencies.lock "$LOCK_RESPALDO" 2>/dev/null || true
 cp sdkconfig "$SDK_RESPALDO" 2>/dev/null || true
+cp sdkconfig.rev3_v2 "$SDK2_RESPALDO" 2>/dev/null || true
 restaurar_lock_sdk() {
     cp "$LOCK_RESPALDO" dependencies.lock 2>/dev/null || true
     cp "$SDK_RESPALDO" sdkconfig 2>/dev/null || true
-    rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO"
+    cp "$SDK2_RESPALDO" sdkconfig.rev3_v2 2>/dev/null || true
+    rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO" "$SDK2_RESPALDO"
 }
 trap 'restaurar_lock_sdk; rm -rf "${TMP:-}" "${LOG_CHIP:-}"' EXIT INT TERM
-if ! git diff --quiet -- sdkconfig dependencies.lock 2>/dev/null; then
-    echo "WARN: sdkconfig/dependencies.lock tenian cambios SIN COMMITEAR: este"
-    echo "      grabado compila con lo COMMITEADO (tus cambios no entran) y se"
-    echo "      restauran al terminar para que no se pierdan."
+if ! git diff --quiet -- sdkconfig sdkconfig.rev3_v2 dependencies.lock 2>/dev/null; then
+    echo "WARN: sdkconfig/sdkconfig.rev3_v2/dependencies.lock tenian cambios SIN"
+    echo "      COMMITEAR: este grabado compila con lo COMMITEADO (tus cambios no"
+    echo "      entran) y se restauran al terminar para que no se pierdan."
 fi
 git checkout -- sdkconfig 2>/dev/null || true
+git checkout -- sdkconfig.rev3_v2 2>/dev/null || true
 git checkout -- dependencies.lock 2>/dev/null || true
 SUCIO="$(git status --porcelain | grep -v 'dependencies.lock' || true)"
 if [ -n "$SUCIO" ]; then
@@ -434,14 +456,32 @@ else
         exit 1
     fi
     echo "[ok] $(grep -m1 -i 'Chip is ' "$LOG_CHIP" | sed 's/^ *//') $(grep -m1 -o 'MAC: [0-9a-f:]*' "$LOG_CHIP" || true)"
+    CHIP_REV="$(grep -m1 -oE 'revision v[0-9]+\.[0-9]+' "$LOG_CHIP" | awk '{print $2}' | head -1 || true)"
+    if [ -n "$CHIP_REV" ]; then
+        REV_MAYOR="${CHIP_REV#v}"; REV_MAYOR="${REV_MAYOR%%.*}"
+        if [ "$REV_MAYOR" -ge 3 ] 2>/dev/null; then REV_VARIANTE="rev3v2"; else REV_VARIANTE="antigua"; fi
+        if [ "$VARIANTE" != "$REV_VARIANTE" ]; then
+            echo
+            echo "NO GRABO: el chip es ESP32-P4 $CHIP_REV y esta variante es '$VARIANTE'."
+            echo "          Esa placa necesita la variante '$REV_VARIANTE' (${REV_VARIANTE})."
+            echo "          Usa: scripts/grabar.sh $PUERTO --${REV_VARIANTE}"
+            echo "          (o --antigua para P4 rev<3.0). No grabo un binario que no arrancaria."
+            exit 1
+        fi
+        echo "[i] variante $VARIANTE coherente con el chip $CHIP_REV"
+    fi
 fi
 BYID="$(by_id_de "$PUERTO")"
 [ -n "$BYID" ] && echo "[i] $PUERTO es $BYID"
 
 # ── 8) compilar y grabar ───────────────────────────────────────────────────
 if [ "$RAPIDO" = "0" ]; then
-    echo "[..] compilando"
-    idf.py build
+    echo "[..] compilando variante $VARIANTE ($BUILD_DIR)"
+    if [ -n "$SDKCONFIG_REL" ]; then
+        idf.py -B "$BUILD_DIR" -D SDKCONFIG="$REPO/$SDKCONFIG_REL" build
+    else
+        idf.py build
+    fi
 fi
 if [ ! -f "$APP_BIN" ]; then
     echo "ERROR: no hay $APP_BIN (compila primero, sin --rapido)"; exit 1
@@ -468,10 +508,10 @@ if [ "$RAPIDO" = "1" ]; then
     # Y la web del portal: la particion spiffs se genera de files/, asi que un
     # spiffs.bin viejo se graba igual (va en flash_args) y la P4 seguiria
     # sirviendo la web de antes. Antes esto no se miraba.
-    if [ -f build/spiffs.bin ] && [ -d "$SPIFFS_DIR" ]; then
-        MAS_NUEVO_WEB="$(find "$SPIFFS_DIR" -type f -newer build/spiffs.bin -print -quit 2>/dev/null || true)"
+    if [ -f "$BUILD_DIR/spiffs.bin" ] && [ -d "$SPIFFS_DIR" ]; then
+        MAS_NUEVO_WEB="$(find "$SPIFFS_DIR" -type f -newer "$BUILD_DIR/spiffs.bin" -print -quit 2>/dev/null || true)"
         if [ -n "$MAS_NUEVO_WEB" ]; then
-            echo "NO GRABO (--rapido): build/spiffs.bin (la web) es MAS ANTIGUO que"
+            echo "NO GRABO (--rapido): $BUILD_DIR/spiffs.bin (la web) es MAS ANTIGUO que"
             echo "                     $MAS_NUEVO_WEB: la P4 serviria la web de antes."
             echo "                     Compila (sin --rapido) y repite."
             exit 1
@@ -506,10 +546,10 @@ if [ "$SIN_PUBLICAR" = "0" ]; then
         # build local, que es del mismo tag (GitHub no publica esos ficheros).
         awk -v viejo="$(basename "$APP_BIN")" -v nuevo="$IMAGEN_APP" \
             '$1 ~ /^0x/ && $2 == viejo { print $1, nuevo; next } { print }' \
-            build/flash_args > "$ARGS_FLASH"
+            "$BUILD_DIR/flash_args" > "$ARGS_FLASH"
         if ! grep -qF "$IMAGEN_APP" "$ARGS_FLASH" || \
            grep -qE "(^|[[:space:]])$(basename "$APP_BIN")\$" "$ARGS_FLASH"; then
-            echo "ERROR: no he podido cambiar la app en build/flash_args; NO grabo."
+            echo "ERROR: no he podido cambiar la app en $BUILD_DIR/flash_args; NO grabo."
             exit 1
         fi
         echo "${ROJO}OJO:${NORMAL} el .bin de aqui NO es el publicado (cambia la fecha de"
@@ -524,7 +564,7 @@ if [ "$SECO" = "1" ]; then
     echo "      version  $VER"
     echo "      imagen   $IMAGEN_APP"
     [ "$SIN_PUBLICAR" = "0" ] && echo "      sha256   $SHA_PUB (el de la Release)"
-    echo "      offsets  ${ARGS_FLASH:-build/flash_args}"
+    echo "      offsets  ${ARGS_FLASH:-$BUILD_DIR/flash_args}"
     exit 0
 fi
 
@@ -535,10 +575,10 @@ fi
 # comprobada: se escribe y punto. `build/flash_args` es la lista de offsets que
 # mantiene el propio build (bootloader, tabla de particiones, app, spiffs).
 echo "[..] grabando en $PUERTO"
-( cd build && python3 -m esptool --chip esp32p4 -p "$PUERTO" -b 460800 \
+( cd "$BUILD_DIR" && python3 -m esptool --chip esp32p4 -p "$PUERTO" -b 460800 \
     --before default_reset --after hard_reset write_flash "@${ARGS_FLASH:-flash_args}" )
 echo
-echo "GRABADO $V_BIN en $PUERTO."
+echo "GRABADO $V_BIN ($VARIANTE) en $PUERTO."
 if [ "$SIN_PUBLICAR" = "1" ]; then
     echo "${ROJO}OJO: es una copia SIN PUBLICAR ($VIA_SIN). GitHub no la tiene.${NORMAL}"
 else

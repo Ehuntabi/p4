@@ -2067,6 +2067,28 @@ grep -q 'bool \*error' main/log_browser.h \
     || mal "log_browser vuelve a tratar una lectura corta como un dia completo"
 
 
+echo "=== 40. Dos revisiones de hardware (17-dic-2026) ==="
+# El dueño lo dijo asi: "ten en cuenta de aqui en adelante que hay dos
+# revisiones de hardware". La antigua (P4 rev<3.0 + panel original) usa
+# sdkconfig; la nueva (P4 rev3.x + panel V2) usa sdkconfig.rev3_v2. Las dos se
+# compilan en release.sh y grabar.sh elige con --rev3v2/--antigua. Si alguien
+# quita la variante o vuelve a dejar el PHY/Fuente del panel en el valor que
+# aborta en rev3, esto se pone rojo.
+[ -f sdkconfig.rev3_v2 ]     && ok "existe sdkconfig.rev3_v2 (placa nueva)"     || mal "falta sdkconfig.rev3_v2: la placa rev3.2 + panel V2 se queda sin config"
+grep -q '^CONFIG_JOINT_PANEL_LCD_V2=y$' sdkconfig.rev3_v2     && ok "sdkconfig.rev3_v2 activa el panel V2"     || mal "sdkconfig.rev3_v2 no activa CONFIG_JOINT_PANEL_LCD_V2"
+grep -q '^# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set$' sdkconfig.rev3_v2     && grep -q '^CONFIG_ESP32P4_REV_MIN_301=y$' sdkconfig.rev3_v2     && ok "sdkconfig.rev3_v2 apunta a P4 rev>=3.0"     || mal "sdkconfig.rev3_v2 no apunta a P4 rev>=3.0 (REV_MIN_301)"
+grep -q '^CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=10000$' sdkconfig.rev3_v2     && ok "sdkconfig.rev3_v2 baja el SDIO de la C6 a 10 MHz (sin rayas en V2)"     || mal "sdkconfig.rev3_v2 no baja el SDIO de la C6 a 10 MHz"
+for KC in sdkconfig sdkconfig.defaults sdkconfig.rev3_v2; do
+    grep -q '^CONFIG_EH_HOST_PORT_DMA_PREFER_SPIRAM=y$' "$KC"         && ok "$KC: la radio prefiere PSRAM para sus buffers DMA"         || mal "$KC: la radio vuelve a pedir sus buffers DMA a la RAM interna"
+done
+grep -q 'build_rev3_v2' release.sh \
+    && grep -q 'sdkconfig.rev3_v2' release.sh \
+    && ok "release.sh compila las dos variantes" \
+    || mal "release.sh no compila la variante rev3v2"
+grep -q -- '--rev3v2' scripts/grabar.sh     && grep -q 'CHIP_REV' scripts/grabar.sh     && ok "grabar.sh distingue las dos variantes y comprueba la revision del chip"     || mal "grabar.sh no distingue las dos variantes"
+grep -q 'sdkconfig.rev3_v2' README.md     && grep -q 'rev3.2' README.md     && ok "README documenta la placa rev3.2 + panel V2"     || mal "README no documenta la placa rev3.2 + panel V2"
+grep -q 'sdkconfig.rev3_v2' CLAUDE.md     && ok "CLAUDE.md recuerda las dos revisiones de hardware"     || mal "CLAUDE.md no recuerda las dos revisiones de hardware"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

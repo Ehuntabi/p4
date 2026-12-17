@@ -42,6 +42,11 @@ REPO="Ehuntabi/p4"
 # antes de publicar: si no coincide, aborta.
 IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
 APP_BIN="build/joint_spl_145_control.bin"
+# Variante para la placa nueva: P4 rev>=3.0 (v3.2) + panel V2. Se compila en
+# otro arbol porque el sdkconfig es mutuamente excluyente con el de la antigua.
+V2_BUILD="build_rev3_v2"
+V2_SDKCONFIG="$PWD/sdkconfig.rev3_v2"
+APP_BIN_V2="$V2_BUILD/joint_spl_145_control.bin"
 # Directorio unico de releases (firmware P4 + app Flutter): solo la ULTIMA
 # version de cada uno, para no liarse entre varios .bin/.apk sueltos por el
 # home. Las versiones viejas se borran de aqui en el paso 4, no se acumulan.
@@ -114,20 +119,24 @@ fi
 # pase (trap), como hace verificar_todo.sh con el lock.
 LOCK_RESPALDO="$(mktemp)"
 SDK_RESPALDO="$(mktemp)"
+SDK2_RESPALDO="$(mktemp)"
 cp dependencies.lock "$LOCK_RESPALDO" 2>/dev/null || true
 cp sdkconfig "$SDK_RESPALDO" 2>/dev/null || true
+cp sdkconfig.rev3_v2 "$SDK2_RESPALDO" 2>/dev/null || true
 restaurar_lock_sdk() {
     cp "$LOCK_RESPALDO" dependencies.lock 2>/dev/null || true
     cp "$SDK_RESPALDO" sdkconfig 2>/dev/null || true
-    rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO"
+    cp "$SDK2_RESPALDO" sdkconfig.rev3_v2 2>/dev/null || true
+    rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO" "$SDK2_RESPALDO"
 }
 trap restaurar_lock_sdk EXIT INT TERM
-if ! git diff --quiet -- sdkconfig dependencies.lock 2>/dev/null; then
-    echo "WARN: sdkconfig/dependencies.lock tenian cambios SIN COMMITEAR: este"
-    echo "      release se compila y publica con lo COMMITEADO (tus cambios no"
-    echo "      entran en el .bin) y se restauran al terminar para que no se pierdan."
+if ! git diff --quiet -- sdkconfig sdkconfig.rev3_v2 dependencies.lock 2>/dev/null; then
+    echo "WARN: sdkconfig/sdkconfig.rev3_v2/dependencies.lock tenian cambios SIN"
+    echo "      COMMITEAR: este release se compila y publica con lo COMMITEADO"
+    echo "      (tus cambios no entran en el .bin) y se restauran al terminar."
 fi
 git checkout -- sdkconfig 2>/dev/null || true
+git checkout -- sdkconfig.rev3_v2 2>/dev/null || true
 git checkout -- dependencies.lock 2>/dev/null || true
 if [ -n "$(git status --porcelain | grep -v 'dependencies.lock' || true)" ]; then
   echo "ERROR: tienes cambios sin commitear. Haz commit antes de releasear:"
@@ -191,7 +200,7 @@ fi
 # una version que no es la que se esta usando (fue justo lo que paso).
 # Unos minutos mas por publicacion, a cambio de que lo que se publica sea lo
 # que se cree que es.
-rm -rf build
+rm -rf build "$V2_BUILD"
 
 # ── 2c) parches a COMPONENTES GESTIONADOS (esp_video, idempotente) ──────────
 # managed_components/ esta en .gitignore, asi que un arreglo ahi se pierde en
@@ -204,6 +213,12 @@ rm -rf build
 
 idf.py build
 
+# Variante B (placa nueva): P4 rev>=3.0 + panel V2, con su propio sdkconfig.
+# El sdkconfig de cada variante es mutuamente excluyente; se compilan las dos
+# para que el release lleve firmware para las dos revisiones de hardware.
+echo "[..] compilando variante P4 rev3.x + panel V2 ($V2_BUILD)"
+idf.py -B "$V2_BUILD" -D SDKCONFIG="$PWD/sdkconfig.rev3_v2" build
+
 # ── 3b) la version de ESP-IDF que lleva DENTRO el binario == la que se usa ─────
 IDF_VER="$(idf.py --version 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 EN_BIN="$(strings "$APP_BIN" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -u | tr '\n' ' ')"
@@ -212,6 +227,14 @@ case "$EN_BIN" in
   *"$IDF_VER"*) echo "[ok] el binario lleva el IDF con el que se ha compilado" ;;
   *) echo "ERROR: el .bin NO lleva $IDF_VER (lleva: $EN_BIN)."
      echo "       Casi seguro es un arbol de build mezclado: borra build/ y repite."
+     exit 1 ;;
+esac
+EN_BIN_V2="$(strings "$APP_BIN_V2" | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -u | tr '\n' ' ')"
+echo "[info] variante rev3v2 · versiones dentro del .bin: $EN_BIN_V2"
+case "$EN_BIN_V2" in
+  *"$IDF_VER"*) echo "[ok] el binario de la variante lleva el IDF con el que se ha compilado" ;;
+  *) echo "ERROR: el .bin de la variante NO lleva $IDF_VER (lleva: $EN_BIN_V2)."
+     echo "       Casi seguro es un arbol de build mezclado: borra $V2_BUILD/ y repite."
      exit 1 ;;
 esac
 
@@ -232,7 +255,14 @@ OUT="joint-spl-145-control-$TAG-esp32p4-full.bin"
 # descargar y el bueno ya estaba borrado. Auditoria del 23-sep-2026.
 APP_CON_TAG="build/joint-spl-145-control-$TAG-app.bin"
 cp "$APP_BIN" "$APP_CON_TAG"
+# Variante rev3v2: misma app con su sdkconfig, imagen completa y app-bin.
+OUT_V2="joint-spl-145-control-$TAG-rev3v2-esp32p4-full.bin"
+( cd "$V2_BUILD" && python -m esptool --chip esp32p4 merge_bin -o "../build/$OUT_V2" @flash_args )
+APP_CON_TAG_V2="build/joint-spl-145-control-$TAG-rev3v2-app.bin"
+cp "$APP_BIN_V2" "$APP_CON_TAG_V2"
 echo "[ok] binarios listos en build/: $OUT y $(basename "$APP_CON_TAG")"
+echo "[ok] variante rev3v2 en build/: $OUT_V2 y $(basename "$APP_CON_TAG_V2")"
+ASSETS_ESPERADOS=("$(basename "$APP_CON_TAG")" "$OUT" "$(basename "$APP_CON_TAG_V2")" "$OUT_V2")
 
 # ── 5) verificar que la versión embebida == tag ──────────────────────────────
 EMB="$(python3 - "$APP_BIN" <<'PY'
@@ -252,20 +282,46 @@ if [ "$EMB" != "$TAG" ]; then
   echo "       El tag $TAG se ha creado; borralo con:  git tag -d $TAG" >&2
   exit 1
 fi
+EMB_V2="$(python3 - "$APP_BIN_V2" <<'PY'
+import sys
+with open(sys.argv[1],'rb') as f: d=f.read(0x120)
+print(d[0x20+16:0x20+48].split(b'\x00')[0].decode('ascii','replace'))
+PY
+)"
+echo "[info] versión embebida en el binario rev3v2: '$EMB_V2'   (tag: '$TAG')"
+if [ "$EMB_V2" != "$TAG" ]; then
+  echo "ERROR: la version embebida en la variante ('$EMB_V2') no es la del tag ('$TAG'): NO publico nada." >&2
+  echo "       El tag $TAG se ha creado; borralo con:  git tag -d $TAG" >&2
+  exit 1
+fi
 
 # ── 5b) y el SELLO tiene que ser el del tag (22-nov-2026) ────────────────────
 # El sello (build/version_build.h, lo que el About y el log pintan al lado de la
 # version) se genera al CONFIGURAR. Aqui se configuro despues de crear el tag, y
 # el build es desde cero, asi que tiene que decir el tag. Si dijera otra cosa, se
 # publicaria un .bin cuyo rotulo miente. Se corta ANTES de subir nada.
-if ! grep -qxF -- "#define JB_VERSION_TAG  \"$TAG\"" build/version_build.h 2>/dev/null; then
-  echo "ERROR: el sello (build/version_build.h) no es del tag $TAG:" >&2
-  grep 'JB_VERSION_TAG' build/version_build.h 2>/dev/null || echo "       (no existe build/version_build.h)" >&2
-  echo "       No se publica un .bin cuyo rotulo dice otra cosa. El tag $TAG" >&2
-  echo "       se ha creado; borralo con:  git tag -d $TAG" >&2
-  exit 1
-fi
-echo "[ok] el sello es el del tag ($TAG)"
+for SELLO in build/version_build.h "$V2_BUILD/version_build.h"; do
+  if ! grep -qxF -- "#define JB_VERSION_TAG  \"$TAG\"" "$SELLO" 2>/dev/null; then
+    echo "ERROR: el sello ($SELLO) no es del tag $TAG:" >&2
+    grep 'JB_VERSION_TAG' "$SELLO" 2>/dev/null || echo "       (no existe $SELLO)" >&2
+    echo "       No se publica un .bin cuyo rotulo dice otra cosa. El tag $TAG" >&2
+    echo "       se ha creado; borralo con:  git tag -d $TAG" >&2
+    exit 1
+  fi
+done
+echo "[ok] el sello de las dos variantes es el del tag ($TAG)"
+# La variante rev3v2 tiene que llevar de verdad las opciones que la hacen
+# arrancar en la placa nueva (no vale que el sdkconfig exista y no se aplique).
+for PAR in "#define CONFIG_JOINT_PANEL_LCD_V2 1" \
+           "#define CONFIG_ESP32P4_REV_MIN_FULL 301" \
+           "#define CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ 10000"; do
+  grep -qxF -- "$PAR" "$V2_BUILD/config/sdkconfig.h" 2>/dev/null || {
+    echo "ERROR: la variante rev3v2 no lleva '$PAR' en su sdkconfig.h: NO publico nada." >&2
+    echo "       El tag $TAG se ha creado; borralo con:  git tag -d $TAG" >&2
+    exit 1
+  }
+done
+echo "[ok] la variante rev3v2 lleva panel V2, P4 rev3.x y SDIO a 10 MHz"
 
 # ── 5c) la auditoria ENTERA, ahora contra el build recien hecho (11-dic-2026) ─
 # En el paso 1b se salto la regla del build viejo a proposito; aqui ya hay build
@@ -302,7 +358,7 @@ if ! command -v gh >/dev/null 2>&1; then
   echo "       El código y el tag $TAG YA están subidos; falta la Release. Instala"
   echo "       'gh', entra con 'gh auth login' y publícala con:"
   echo "       gh release create $TAG -R $REPO --title \"Joint SPL 145 Control $TAG\" \\"
-  echo "          --notes-from-tag \"build/$OUT\" \"$APP_CON_TAG\""
+  echo "          --notes-from-tag \"build/$OUT\" \"$APP_CON_TAG\" \"build/$OUT_V2\" \"$APP_CON_TAG_V2\""
   exit 1
 elif gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   # La Release YA existía: antes esto decía "[ok] no la toco" y seguía, así que
@@ -312,7 +368,7 @@ elif gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   # OTA y la imagen completa) y se sube el que falte (auditoría del 16-oct-2026).
   echo "[ok] la Release $TAG ya existe, compruebo sus assets"
   ASSETS="$(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-  for a in "$(basename "$APP_CON_TAG")" "$OUT"; do
+  for a in "${ASSETS_ESPERADOS[@]}"; do
     if printf '%s\n' "$ASSETS" | grep -qxF "$a"; then
       echo "[ok] la Release $TAG ya tiene $a"
       continue
@@ -360,6 +416,9 @@ else
       fi
       echo
       echo "---"
+      echo "Hay dos variantes de hardware, con binarios separados:"
+      echo "- Placa antigua (P4 rev<3.0 + panel original): app y full sin sufijo."
+      echo "- Placa nueva (P4 rev3.2 + panel V2): app y full con sufijo -rev3v2."
       echo "Firmware completo: SOLO para una placa virgen (borra los ajustes guardados)."
       echo "Para actualizar: \`idf.py flash\` por cable, o el app-bin por Wi-Fi en /ota."
     } > "$NOTAS_TMP"
@@ -369,7 +428,7 @@ else
   if gh release create "$TAG" -R "$REPO" \
        --title "Joint SPL 145 Control $TAG" \
        "${NOTAS[@]}" \
-       "build/$OUT" "$APP_CON_TAG"; then
+       "build/$OUT" "$APP_CON_TAG" "build/$OUT_V2" "$APP_CON_TAG_V2"; then
     echo "[ok] Release $TAG publicada con el firmware completo y el app-bin de OTA"
   else
     echo "AVISO: GitHub no ha creado la Release (¿un 5xx suyo? paso el 16-oct-2026)."
@@ -382,7 +441,7 @@ if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   echo
   echo "LA RELEASE $TAG NO ESTA PUBLICADA (el tag si). Reintenta con:"
   echo "  gh release create $TAG -R $REPO --title \"Joint SPL 145 Control $TAG\" \\"
-  echo "     --notes-from-tag \"build/$OUT\" \"$APP_CON_TAG\""
+  echo "     --notes-from-tag \"build/$OUT\" \"$APP_CON_TAG\" \"build/$OUT_V2\" \"$APP_CON_TAG_V2\""
   exit 1
 fi
 
@@ -399,7 +458,7 @@ FALTAN=""
 for _ in 1 2 3 4 5; do
   ASSETS="$(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' 2>/dev/null || true)"
   FALTAN=""
-  for a in "$(basename "$APP_CON_TAG")" "$OUT"; do
+  for a in "${ASSETS_ESPERADOS[@]}"; do
     printf '%s\n' "$ASSETS" | grep -qxF "$a" || FALTAN="${FALTAN:+$FALTAN }$a"
   done
   if [ -z "$FALTAN" ]; then break; fi
@@ -410,10 +469,10 @@ if [ -n "$FALTAN" ]; then
   echo "ERROR: el tag $TAG quedó subido, pero la Release está INCOMPLETA: le"
   echo "       falta(n)$FALTAN (visto: ${ASSETS:-ninguno}). El firmware sigue en"
   echo "       build/; súbelo a mano y vuelve a mirar:"
-  echo "  gh release upload $TAG -R $REPO \"build/$OUT\" \"$APP_CON_TAG\""
+  echo "  gh release upload $TAG -R $REPO \"build/$OUT\" \"$APP_CON_TAG\" \"build/$OUT_V2\" \"$APP_CON_TAG_V2\""
   exit 1
 fi
-echo "[ok] la Release $TAG lleva sus dos .bin"
+echo "[ok] la Release $TAG lleva sus cuatro .bin (antigua y rev3v2)"
 
 # ── 6c) ahora si: dejar en ~/joint-releases SOLO lo publicado ───────────────
 # Se llega aqui con el push y la Release ya hechos (o con la Release ya
@@ -424,8 +483,11 @@ rm -f "$RELDIR"/joint-spl-145-control-v*-esp32p4-full.bin \
       "$RELDIR"/joint-spl-145-control-v*-app.bin
 mv "build/$OUT" "$RELDIR/"
 mv "$APP_CON_TAG" "$RELDIR/joint-spl-145-control-$TAG-app.bin"
-echo "[ok] $RELDIR actualizado (full + app de $TAG), version anterior borrada"
-echo "[ok] sha256 del app-bin publicado: $(sha256sum "$RELDIR/joint-spl-145-control-$TAG-app.bin" | awk '{print $1}')"
+mv "build/$OUT_V2" "$RELDIR/"
+mv "$APP_CON_TAG_V2" "$RELDIR/joint-spl-145-control-$TAG-rev3v2-app.bin"
+echo "[ok] $RELDIR actualizado (antigua y rev3v2, full + app), version anterior borrada"
+echo "[ok] sha256 del app-bin antiguo: $(sha256sum "$RELDIR/joint-spl-145-control-$TAG-app.bin" | awk '{print $1}')"
+echo "[ok] sha256 del app-bin rev3v2:  $(sha256sum "$RELDIR/joint-spl-145-control-$TAG-rev3v2-app.bin" | awk '{print $1}')"
 
 # ── 7) lo que queda por hacer a mano ────────────────────────────────────────
 cat <<EOF
@@ -441,10 +503,15 @@ PUBLICADO: código, tag y Release de $TAG. Solo queda grabar:
   #  flash\`, pero es el camino por el que se grabo la v4.38 con la Release en la
   #  v4.37: mejor el script.)
 
-  # OTA por el portal Wi-Fi: sube $RELDIR/joint-spl-145-control-$TAG-app.bin
+  # Placa ANTIGUA (P4 rev<3.0 + panel original):
+  #   app OTA: $RELDIR/joint-spl-145-control-$TAG-app.bin
+  # Placa NUEVA (P4 rev3.2 + panel V2):
+  #   app OTA: $RELDIR/joint-spl-145-control-$TAG-rev3v2-app.bin
+
 ────────────────────────────────────────────────────────────────────────────
 
-Unico .bin de cada tipo en $RELDIR (firmware full + app-bin para OTA).
+En $RELDIR quedan las dos variantes (app-bin + full de cada una). No son
+intercambiables: el binario de una revision no arranca en la otra.
 
 ⚠️  EL .bin "full" ES PARA UNA PLACA VIRGEN, NO PARA ACTUALIZAR.
     merge_bin rellena con 0xFF los huecos entre particiones, y en uno de esos
