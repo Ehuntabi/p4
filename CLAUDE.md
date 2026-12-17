@@ -10,8 +10,25 @@ Repo: github.com/Ehuntabi/p4
 > engañando al que lo lea.
 
 ## Hardware
+
+**Hay dos revisiones de hardware y las dos hay que tener en cuenta en cada
+cambio (decisión del dueño, 17-dic-2026). No son intercambiables:**
+
+- **A — antigua:** ESP32-P4 **rev<3.0** (v1.3) + panel original. Usa el
+  `sdkconfig` por defecto. Es la que compila el CI y `release.sh` por defecto.
+- **B — nueva (lote 2026):** ESP32-P4 **rev≥3.0** (v3.2, ECO7) + panel **V2**
+  (la etiqueta trasera lleva «V2» tras el número de material). Usa
+  `sdkconfig.rev3_v2` (`CONFIG_JOINT_PANEL_LCD_V2`, `REV_MIN_301`, enlace SDIO
+  de la C6 a **10 MHz**). Aquí `main/esp_bsp.c` deja `phy_clk_src = 0` para que
+  IDF elija XTAL en rev3; el macro legacy PLL_F20M abortaba.
+
+El binario de A no arranca en B ni el de B en A. El panel V2 no se autodetecta:
+se reconoce por la etiqueta. Cualquier cambio se compila y se prueba en **las
+dos** antes de publicar.
+
 - ESP32-P4 (principal) + ESP32-C6 vía SDIO (Wi-Fi/BT con esp_hosted)
-- Display DSI 1024x600 (panel JD9165BA)
+- Display DSI 1024x600 (panel JD9165BA original o V2; misma controladora, otros
+  timings/init)
 - Touch GT911, RTC RX8025T (I²C 0x32, pila CR1220), microSD slot 0 IOMUX
 - Codec audio ES8311 + amplificador NS4150 (GPIO11 PA_CTRL)
 - Pines I2S: MCLK=GPIO13, BCLK=GPIO12, LRCK=GPIO10, DOUT=GPIO9
@@ -21,7 +38,7 @@ Repo: github.com/Ehuntabi/p4
   es el de fabrica de la serie M9; los M8 venian a 9600. Solo se escucha NMEA
 
 ## Stack
-- ESP-IDF v5.5.5 (la que usan el CI y release.sh)
+- ESP-IDF v5.5.6 (la que usan el CI y release.sh)
 - LVGL para la UI
 - Workspace: ~/joint/p4
 
