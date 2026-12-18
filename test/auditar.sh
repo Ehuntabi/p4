@@ -2095,6 +2095,12 @@ grep -q -- '--rev3v2' scripts/grabar.sh     && grep -q 'CHIP_REV' scripts/grabar
 grep -q 'sdkconfig.rev3_v2' README.md     && grep -q 'rev3.2' README.md     && ok "README documenta la placa rev3.2 + panel V2"     || mal "README no documenta la placa rev3.2 + panel V2"
 grep -q 'sdkconfig.rev3_v2' CLAUDE.md     && ok "CLAUDE.md recuerda las dos revisiones de hardware"     || mal "CLAUDE.md no recuerda las dos revisiones de hardware"
 
+echo "=== 41. Galeria de vigilancia: sesiones mas recientes primero (18-dic-2026) ==="
+grep -q 'static int cmp_names_desc' main/ui/vigilancia/gallery.c     && grep -q 'subdirs ? cmp_names_desc : cmp_names' main/ui/vigilancia/gallery.c     && ok "las carpetas de sesion se ordenan de la mas reciente a la mas antigua"     || mal "la galeria vuelve a ordenar las sesiones de la mas antigua a la mas reciente"
+
+echo "=== 42. Actualizador del C6 tambien para la placa nueva ==="
+grep -q 'CONFIG_REL' tools/c6_updater/aplicar.sh     && grep -q 'sdkconfig.rev3_v2' tools/c6_updater/LEEME.md     && ok "el transportador del C6 tiene variante rev3v2 documentada"     || mal "el transportador del C6 no sirve para la placa nueva"
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

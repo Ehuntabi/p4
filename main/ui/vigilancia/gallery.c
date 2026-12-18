@@ -84,6 +84,14 @@ static int cmp_names(const void *a, const void *b)
     return strcmp((const char *)a, (const char *)b);
 }
 
+/* Carpetas de sesion/dia: nombre AAAA... -> la mas reciente primero. El usuario
+ * lo pidio asi el 18-dic-2026: en el boton "Abrir carpeta" las fechas salian al
+ * reves (la primera era la mas antigua). */
+static int cmp_names_desc(const void *a, const void *b)
+{
+    return -strcmp((const char *)a, (const char *)b);
+}
+
 /* true si toca listar subcarpetas (sesiones/dias de vigilancia) en vez de
  * ficheros: solo aplica a la carpeta activa cuando tiene has_subdirs y aun no
  * se ha elegido ninguna. */
@@ -188,7 +196,7 @@ static int gallery_scan_en(int folder, const char *subdir,
     closedir(d);
     if (got_lock) camera_sd_bus_unlock();
     if (cortado_por_bus) return -2;   /* tarjeta ocupada a mitad: no es "vacio" */
-    if (n > 1) qsort(out, n, GAL_NAME_LEN, cmp_names);
+    if (n > 1) qsort(out, n, GAL_NAME_LEN, subdirs ? cmp_names_desc : cmp_names);
     return n;
 }
 

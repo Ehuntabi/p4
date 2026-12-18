@@ -16,6 +16,15 @@
 > `~/joint-releases/transportador-radio-c6-v5.64.bin` (el transportador ya
 > compilado, también como asset de la Release de la P4) +
 > `~/joint/firmware_radio/network_adapter_3.1.0.bin` + este LEEME.
+>
+> **Placa nueva (P4 rev3.2 + panel V2, lote 2026):** el `v5.64` por defecto
+> **no arranca** en esta placa. El transportador hay que compilarlo desde un tag
+> actual con `CONFIG_REL=sdkconfig.rev3_v2` y un árbol aparte:
+> `TAG=v5.97 CONFIG_REL=sdkconfig.rev3_v2 ARBOL=$HOME/joint/.scratch/c6_carrier_rev3_v2 PUERTO=/dev/ttyACM0 ./aplicar.sh flash-sin-sd`.
+> El módulo `slave_ota.c` ya compila con host 3.x y no llama a `activate` en
+> una radio anterior a la 2.6.0 (la 2.3.2 de fábrica activa al cerrar). La
+> actualización real de la primera placa nueva se hizo con este módulo y la
+> imagen 3.1.0; el `CONFIG_REL` de `aplicar.sh` está probado a nivel de build.
 
 # Actualizar la radio (C6) de una placa que todavía tiene la vieja
 

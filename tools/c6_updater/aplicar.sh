@@ -42,7 +42,11 @@ REPO="${REPO:-$HOME/joint/p4}"
 TAG="${TAG:-v5.64}"
 ARBOL="${ARBOL:-$HOME/joint/.scratch/c6_carrier}"
 PUERTO="${PUERTO:-}"
-IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5/export.sh}"
+IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
+# Opcional: ruta relativa al arbol del sdkconfig que se quiere compilar. Para la
+# placa nueva (P4 rev3.x + panel V2) pasar CONFIG_REL=sdkconfig.rev3_v2 y un
+# ARBOL aparte; sin esto se usa el sdkconfig por defecto (placa antigua).
+CONFIG_REL="${CONFIG_REL:-}"
 
 QUE="${1:-build}"
 case "$QUE" in
@@ -71,8 +75,14 @@ else
     git -C "$REPO" worktree add --detach "$ARBOL" "$TAG"
     ok "creado $ARBOL desde $TAG"
 fi
-grep -m1 '^version' "$ARBOL/components/espressif__esp_hosted/idf_component.yml" \
-    | sed 's/^/   esp_hosted del arbol: /'
+if [ -f "$ARBOL/components/espressif__esp_hosted/idf_component.yml" ]; then
+    grep -m1 '^version' "$ARBOL/components/espressif__esp_hosted/idf_component.yml" \
+        | sed 's/^/   esp_hosted del arbol: /'
+fi
+if [ -n "$CONFIG_REL" ]; then
+    [ -f "$ARBOL/$CONFIG_REL" ] || { mal "no existe $ARBOL/$CONFIG_REL"; exit 1; }
+    ok "sdkconfig de la variante: $CONFIG_REL"
+fi
 
 paso "2. Inyectar el actualizador"
 mkdir -p "$ARBOL/main/portal"
@@ -156,7 +166,17 @@ PY
 paso "3. Compilar"
 # shellcheck disable=SC1090
 source "$IDF_EXPORT" >/dev/null 2>&1
-(cd "$ARBOL" && idf.py build 2>&1 | tail -5)
+if [ -n "$CONFIG_REL" ]; then
+    # Variante de la placa nueva: los componentes gestionados tampoco estan en
+    # un worktree recien creado, y necesitan los mismos parches que un build
+    # normal (camara/radio). Se aplican antes de compilar con su sdkconfig.
+    bash "$REPO/scripts/aplicar_parche_idf.sh"
+    bash "$REPO/scripts/aplicar_parche_esp_video.sh" "$ARBOL"
+    bash "$REPO/scripts/aplicar_parche_esp_hosted.sh" "$ARBOL"
+    (cd "$ARBOL" && idf.py -B build -D SDKCONFIG="$ARBOL/$CONFIG_REL" build 2>&1 | tail -5)
+else
+    (cd "$ARBOL" && idf.py build 2>&1 | tail -5)
+fi
 
 if [ "$QUE" = "flash" ] || [ "$QUE" = "flash-sin-sd" ]; then
     paso "4. Grabar por USB"
@@ -165,7 +185,11 @@ if [ "$QUE" = "flash" ] || [ "$QUE" = "flash-sin-sd" ]; then
     fi
     [ -n "$PUERTO" ] || { mal "no hay puerto serie: enchufa la placa"; exit 1; }
     ok "puerto $PUERTO"
-    (cd "$ARBOL" && idf.py -p "$PUERTO" flash 2>&1 | tail -4)
+    if [ -n "$CONFIG_REL" ]; then
+        (cd "$ARBOL" && idf.py -B build -D SDKCONFIG="$ARBOL/$CONFIG_REL" -p "$PUERTO" flash 2>&1 | tail -4)
+    else
+        (cd "$ARBOL" && idf.py -p "$PUERTO" flash 2>&1 | tail -4)
+    fi
 
     if [ "$QUE" = "flash-sin-sd" ]; then
         paso "5. Imagen de la radio en la particion ota_1 (sin tarjeta SD)"
