@@ -94,6 +94,11 @@ static bool          s_sd_mounted = false;
  * distinguir "no monto" de "la soltaron a proposito") y cuantas
  * escrituras fallidas lleva SEGUIDAS. */
 static bool          s_montada_al_arranque = false;
+/* true cuando datalogger_init ya intento montar (aunque no montara). La UI
+ * arranca antes que el montaje; sin esto el timer del icono veia
+ * DL_SD_NO_MONTADA durante el arranque y un diagnostico persistente podria
+ * anotar un fallo que no existe. */
+static volatile bool s_init_done = false;
 static int           s_fallos_seguidos = 0;
 #define DL_SD_FALLOS_UMBRAL 3   /* 3 seguidas: no es un parpadeo */
 static esp_timer_handle_t s_flush_timer = NULL;
@@ -404,6 +409,11 @@ int datalogger_sd_fallos_seguidos(void)
 bool datalogger_sd_montada(void)
 {
     return s_card != NULL;
+}
+
+bool datalogger_sd_init_done(void)
+{
+    return s_init_done;
 }
 
 /* Devuelve si el vuelco fue COMPLETO (auditoria 13-nov): ver
@@ -784,11 +794,15 @@ TaskHandle_t datalogger_flush_task_handle(void)
 esp_err_t datalogger_init(void)
 {
     s_mutex = xSemaphoreCreateMutex();
-    if (!s_mutex) return ESP_ERR_NO_MEM;
+    if (!s_mutex) {
+        s_init_done = true;
+        return ESP_ERR_NO_MEM;
+    }
     s_flush_mutex = xSemaphoreCreateMutex();
     if (!s_flush_mutex) {
         vSemaphoreDelete(s_mutex);
         s_mutex = NULL;
+        s_init_done = true;
         return ESP_ERR_NO_MEM;
     }
     s_head  = 0;
@@ -812,6 +826,7 @@ esp_err_t datalogger_init(void)
 
     ESP_LOGI(TAG, "Datalogger iniciado (RAM %d entradas, SD %s)",
              DATALOGGER_MAX_ENTRIES, s_sd_mounted ? "OK" : "no disponible");
+    s_init_done = true;
     return ESP_OK;
 }
 

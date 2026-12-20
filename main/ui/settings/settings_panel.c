@@ -29,6 +29,7 @@ void create_display_settings_page(ui_state_t *ui, lv_obj_t *page_display);
 #include "display.h"
 #include "esp_log.h"
 #include "datalogger.h"
+#include "sd_diag.h"
 #include "battery_history.h"
 #include "esp_system.h"
 #include "ui/settings/restart_flush.h"
@@ -265,6 +266,23 @@ static void autostart_switch_cb(lv_event_t *e)
     ne185_set_autostart(lv_obj_has_state(sw, LV_STATE_CHECKED));
 }
 
+/* La etiqueta de la SD lleva, cuando la tarjeta esta bien, una segunda linea
+ * con el ultimo fallo que encendio el triangulo rojo. Vive en NVS (sd_diag),
+ * asi que se sigue viendo despues de un corte de bateria aunque el log de ese
+ * momento no se pudiera guardar en la SD. Solo se repinta si cambia. */
+static void sd_label_poner(ui_state_t *ui, const char *base, bool con_diag)
+{
+    if (!ui || !ui->lbl_about_sd || !base) return;
+    char buf[384];
+    const char *diag = NULL;
+    char diag_buf[160];
+    if (con_diag && sd_diag_resumen(diag_buf, sizeof(diag_buf))) diag = diag_buf;
+    if (diag) snprintf(buf, sizeof(buf), "%s\n%s", base, diag);
+    else      snprintf(buf, sizeof(buf), "%s", base);
+    const char *prev = lv_label_get_text(ui->lbl_about_sd);
+    if (!prev || strcmp(prev, buf) != 0) lv_label_set_text(ui->lbl_about_sd, buf);
+}
+
 /* Pagina "Tarjeta SD": carrusel de capturas + visor de imagenes de la SD. */
 /* Refresco de las etiquetas de la pagina Tarjeta SD (bombonas, hueco libre):
  * cada una sale sola si no esta visible, para no gastar cada segundo. */
@@ -296,19 +314,20 @@ static void sd_trip_timer_cb(lv_timer_t *t)
     if (ui && ui->lbl_about_sd && lv_obj_is_visible(ui->lbl_about_sd)) {
         const datalogger_sd_estado_t est = datalogger_sd_estado();
         if (est != DL_SD_OK) {
+            char msg[192] = "SD: --";
             switch (est) {
                 case DL_SD_NO_MONTADA:
-                    lv_label_set_text(ui->lbl_about_sd,
+                    snprintf(msg, sizeof(msg),
                         "SD: NO montada. Reinicia la pantalla para montarla "
                         "(no se puede en caliente).");
                     break;
                 case DL_SD_SOLTADA:
-                    lv_label_set_text(ui->lbl_about_sd,
+                    snprintf(msg, sizeof(msg),
                         "SD: soltada a proposito (Ajustes). Reinicia la pantalla "
                         "para volver a montarla.");
                     break;
                 case DL_SD_FALLOS:
-                    lv_label_set_text_fmt(ui->lbl_about_sd,
+                    snprintf(msg, sizeof(msg),
                         "SD: FALLOS al escribir (%d seguidos). Puede estar llena, "
                         "estropeada o con mal contacto: NO se esta registrando.",
                         datalogger_sd_fallos_seguidos());
@@ -316,6 +335,7 @@ static void sd_trip_timer_cb(lv_timer_t *t)
                 default:
                     break;
             }
+            sd_label_poner(ui, msg, false);
             lv_obj_set_style_text_color(ui->lbl_about_sd,
                                         lv_palette_main(LV_PALETTE_RED), 0);
             return;   /* con la tarjeta fallando, no se toca la FAT */
@@ -333,14 +353,17 @@ static void sd_trip_timer_cb(lv_timer_t *t)
         uint32_t libre_mb = 0, total_mb = 0;
         bool valido = false;
         datalogger_sd_espacio(&libre_mb, &total_mb, &valido);
+        char base[64];
         if (valido) {
-            lv_label_set_text_fmt(ui->lbl_about_sd, "SD: %u/%u MB libres",
-                (unsigned)libre_mb, (unsigned)total_mb);
+            snprintf(base, sizeof(base), "SD: %u/%u MB libres",
+                     (unsigned)libre_mb, (unsigned)total_mb);
         } else {
             /* Aun no hay medida (la tarea de vuelco la calcula al arrancar). Se
              * dice "SD: --" y NO "calculando..." eterno (arbitraje 13-nov). */
-            lv_label_set_text(ui->lbl_about_sd, "SD: --");
+            snprintf(base, sizeof(base), "SD: --");
         }
+        /* Con la tarjeta bien se añade la linea del ultimo fallo persistido. */
+        sd_label_poner(ui, base, true);
     }
 }
 

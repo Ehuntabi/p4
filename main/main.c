@@ -29,6 +29,7 @@
 #include "esp_bsp.h"
 #include "rtc_rx8025t.h"
 #include "datalogger.h"
+#include "sd_diag.h"
 #include "ui/views/frigo_panel.h"
 #include "camera.h"
 #include "ui/vigilancia/ausente_mode.h"
@@ -600,6 +601,11 @@ static void init_nvs_wifi_pass_watchdog(void)
         }
     }
     ESP_ERROR_CHECK(nvs_err);
+
+    /* Diario persistente del ultimo fallo de SD (causa, hora, contadores y
+     * ultimas lineas W/E): vive en NVS para sobrevivir a un corte de bateria.
+     * Al arrancar suelta lo que hubiera del arranque anterior en el log. */
+    sd_diag_init();
 
     /* Clave del Wi-Fi de la pantalla: aleatoria por equipo, y migra las de
      * fabrica antiguas. AQUI, antes de la UI: Ajustes lee la clave una sola vez

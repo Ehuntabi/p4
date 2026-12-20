@@ -305,6 +305,50 @@ static void log_save_task(void *arg)
     }
 }
 
+size_t log_capture_ultimos_errores(char *out, size_t out_len, int max_lineas)
+{
+    if (!out || out_len == 0) return 0;
+    out[0] = 0;
+    if (!s_buf || !s_mtx || max_lineas <= 0) return 0;
+    if (max_lineas > 8) max_lineas = 8;
+
+    if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(20)) != pdTRUE) return 0;
+
+    int idx[8];
+    int n = 0;
+    for (size_t off = 0; off < s_count && n < max_lineas; ++off) {
+        size_t pos = (s_head + LOG_CAPTURE_MAX_LINES - 1 - off)
+                     % LOG_CAPTURE_MAX_LINES;
+        const log_capture_entry_t *e = &s_buf[pos];
+        if (e->level == ESP_LOG_ERROR || e->level == ESP_LOG_WARN) {
+            /* No colar en el detalle las lineas del propio sd_diag (el volcado
+             * del fallo anterior que se imprime al arrancar): no son el fallo
+             * actual y desplazarian a las que si lo son. */
+            if (strcmp(e->tag, "sd_diag") == 0) continue;
+            idx[n++] = (int)pos;
+        }
+    }
+
+    size_t used = 0;
+    for (int i = n - 1; i >= 0 && used + 1 < out_len; --i) {
+        const log_capture_entry_t *e = &s_buf[idx[i]];
+        char linea[96];
+        int m = snprintf(linea, sizeof(linea), "%lu [%c] %.20s: %.60s",
+                         (unsigned long)e->ts_ms,
+                         e->level == ESP_LOG_ERROR ? 'E' : 'W',
+                         e->tag, e->msg);
+        if (m <= 0) continue;
+        size_t len = strlen(linea);
+        if (used + len + 2 > out_len) break;
+        memcpy(out + used, linea, len);
+        used += len;
+        out[used++] = '\n';
+        out[used] = 0;
+    }
+    xSemaphoreGive(s_mtx);
+    return used;
+}
+
 esp_err_t log_capture_save_to_file(const char *path)
 {
     if (!path || !s_buf) return ESP_ERR_INVALID_ARG;

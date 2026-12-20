@@ -2147,6 +2147,25 @@ else
     mal "release.sh puede volver a publicar una variante con 'sin commitear' (restaura config / exige JB_BUILD_DIRTY 0)"
 fi
 
+echo "=== 46. Fallos de SD persistentes en NVS (20-dic-2026) ==="
+# El triangulo rojo de la SD se pierde al cortar la bateria, y con la SD
+# fallando el log no se puede guardar en ella. sd_diag anota en NVS la causa,
+# hora, contadores y ultimas lineas W/E; se ve en el siguiente arranque y en
+# Ajustes -> Tarjeta SD. Esta regla evita que desaparezca el enganche.
+if [ -f main/sd_diag.c ] && [ -f main/sd_diag.h ] \
+   && grep -q 'nvs_set_blob' main/sd_diag.c \
+   && grep -q 'nvs_get_blob' main/sd_diag.c \
+   && grep -q 'sd_diag_init()' main/main.c \
+   && grep -q 'sd_diag_observar(' main/ui.c \
+   && grep -q 'datalogger_sd_init_done' main/sd_diag.c \
+   && grep -q 'datalogger_sd_init_done' components/datalogger/datalogger.h \
+   && grep -q 'log_capture_ultimos_errores(' main/log_capture/log_capture.c \
+   && grep -q 'sd_diag_resumen(' main/ui/settings/settings_panel.c; then
+    ok "el ultimo fallo de SD se guarda en NVS, se lee al arrancar y se enseña en Tarjeta SD"
+else
+    mal "falta el registro NVS del fallo de SD o alguno de sus enganches (sd_diag/log_capture/ui/main)"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

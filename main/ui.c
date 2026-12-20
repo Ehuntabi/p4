@@ -35,6 +35,7 @@
 #include "ui/views/view_overview.h"
 #include "rtc_rx8025t.h"
 #include "datalogger.h"
+#include "sd_diag.h"
 #include "portal/config_server_viaje.h"   /* viaje_fallos_escritura(): el icono de la SD */
 #include "ui/settings/apunte_form.h"      /* ui_apunte_form_abierto(): no cerrar con el formulario */
 #include "ui/widgets/ui_keypad.h"         /* ui_keypad_abierto() */
@@ -1783,7 +1784,11 @@ static void sd_indicator_timer_cb(lv_timer_t *t)
      * mientras el viaje no se escribia en la tarjeta (los apuntes dan 507 y la
      * telemetria del viaje se queda muda). El contador lo lleva
      * config_server_viaje.c, que es quien escribe el viaje. */
-    const bool viaje_falla = viaje_fallos_escritura() > 0;
+    const uint32_t viaje_fallos = viaje_fallos_escritura();
+    const bool viaje_falla = viaje_fallos > 0;
+    /* Antes de pintar el triangulo, que el fallo quede anotado en NVS si es
+     * nuevo (o si se suma otra causa): asi un corte de bateria no lo borra. */
+    sd_diag_observar(est, datalogger_sd_fallos_seguidos(), viaje_fallos);
     if (est == DL_SD_NO_MONTADA || est == DL_SD_FALLOS || viaje_falla) {
         lbl_texto_si_cambia(ui->lbl_sd, LV_SYMBOL_WARNING);
         color_texto_si_cambia(ui->lbl_sd, UI_COLOR_RED);

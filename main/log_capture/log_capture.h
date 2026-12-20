@@ -35,6 +35,14 @@ void log_capture_init(void);
  * path: ruta absoluta (ej. "/sdcard/logs/20260520/log_power_20260520_103045.txt"). */
 esp_err_t log_capture_save_to_file(const char *path);
 
+/* Copia al buffer `out` las ultimas `max_lineas` lineas W/E del ring, en orden
+ * cronologico, con formato "12345 [W] tag: mensaje\n" (lineas recortadas a 95
+ * bytes). Devuelve los bytes escritos (0 si no hay lineas o no se pudo tomar
+ * el mutex) y deja `out` siempre terminada en NUL si `out_len > 0`.
+ * Lo usa sd_diag para guardar en NVS el contexto de un fallo de SD, cuando ya
+ * no se puede escribir el log en la tarjeta. */
+size_t log_capture_ultimos_errores(char *out, size_t out_len, int max_lineas);
+
 /* Auto-save: genera el path
  * "/sdcard/logs/<YYYYMMDD>/log_<reason>_<YYYYMMDD_HHMMSS>.txt", donde
  * <reason> proviene de esp_reset_reason() del boot actual (power/wdt/

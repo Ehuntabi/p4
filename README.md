@@ -105,7 +105,7 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
   - 🔊 / 🔇 Volumen — tap = mute/unmute.
   - 📶 Wi-Fi — tap = toggle AP on/off en caliente. **Gris**: Wi-Fi apagado. **Naranja**: red encendida y portal parado. **Azul**: hay alguien dentro del portal (20 s desde la última petición). **Verde**: portal arriba y sin nadie. Al lado se pinta el número de equipos asociados al AP, si hay alguno.
   - 📡 **GPS** — gris: el módulo no manda nada; naranja: llegan tramas pero **sin fix**; verde: con posición. Tap = Ajustes → GPS.
-  - 💾 **SD** — verde: tarjeta montada y escribiendo; naranja/triángulo rojo: no está montada o lleva fallos de escritura seguidos (el detalle, en Ajustes → Tarjeta SD).
+  - 💾 **SD** — verde: tarjeta montada y escribiendo; naranja/triángulo rojo: no está montada o lleva fallos de escritura seguidos (el detalle, en Ajustes → Tarjeta SD). El **último fallo** que encendió el triángulo se guarda en NVS (causa, hora, contadores y últimas líneas W/E) y sobrevive al corte de batería: sale en el log del siguiente arranque y en Ajustes → Tarjeta SD.
   - ⚙ / 🏠 — navega entre Live y Settings.
   - 🌡 **Exterior: +26.0 °C** — temperatura del DS18B20 exterior, siempre visible a la derecha.
 
@@ -332,7 +332,7 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
   - 🔊 / 🔇 Volume — tap to mute/unmute.
   - 📶 Wi-Fi — tap to toggle the AP live. **Grey**: Wi-Fi off. **Orange**: radio on, portal stopped. **Blue**: someone is inside the portal (20 s since the last request). **Green**: portal up and nobody inside. The number of devices associated to the AP is shown next to it, if any.
   - 📡 **GPS** — grey: the module sends nothing; orange: frames arriving but **no fix**; green: position. Tap = Settings → GPS.
-  - 💾 **SD** — green: card mounted and writing; orange/red triangle: not mounted or repeated write failures (details in Settings → SD card).
+  - 💾 **SD** — green: card mounted and writing; orange/red triangle: not mounted or repeated write failures (details in Settings → SD card). The **last failure** that lit the triangle is stored in NVS (cause, time, counters and last W/E log lines) and survives a battery cut: it appears in the next boot log and in Settings → SD card.
   - ⚙ / 🏠 — navigate between Live and Settings.
   - 🌡 **Exterior: +26.0 °C** — outdoor DS18B20 reading, always visible on the right.
 

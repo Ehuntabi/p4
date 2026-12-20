@@ -76,6 +76,11 @@ esp_err_t datalogger_close_sd(void);
 /* true si la tarjeta sigue montada. */
 bool datalogger_sd_montada(void);
 
+/* true cuando datalogger_init() ya intento el montaje (aunque fallara). La UI
+ * arranca antes de init_sd_rtc_frigo(); el diagnostico de sd_diag usa esto
+ * para no confundir "aun no se ha montado" con "no monto". */
+bool datalogger_sd_init_done(void);
+
 /* --- Estado de la tarjeta, para AVISAR en pantalla ---------------------------
  *
  * Antes esto solo salia por el log serie: si la tarjeta no montaba al arrancar,

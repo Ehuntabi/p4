@@ -5396,6 +5396,7 @@ static bool ruta_volcar(const char *carpeta)
     FILE *f = fopen(ruta, "a");
     if (!f) {                              /* se reintenta en el siguiente tick */
         anota_fallo_escritura();
+        ESP_LOGW(TAG, "no puedo abrir %s (tarjeta llena o fallo?)", ruta);
         return false;
     }
     if (nuevo) fprintf(f, "fecha_hora,latitud,longitud,altitud_m,km\n");
@@ -5407,11 +5408,13 @@ static bool ruta_volcar(const char *carpeta)
     fflush(f);   /* ver la nota de diario_en(): fsync no vacia el buffer de stdio */
     if (fsync(fileno(f)) != 0) {           /* disco lleno */
         anota_fallo_escritura();
+        ESP_LOGW(TAG, "no puedo sincronizar %s (tarjeta llena o fallo?)", ruta);
         fclose(f);
         return false;
     }
     if (fclose(f) != 0) {                  /* tarjeta llena: NO se tiran los puntos */
         anota_fallo_escritura();
+        ESP_LOGW(TAG, "no puedo cerrar %s (tarjeta llena o fallo?)", ruta);
         return false;
     }
     s_ruta_n = 0;
