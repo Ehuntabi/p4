@@ -2101,6 +2101,52 @@ grep -q 'static int cmp_names_desc' main/ui/vigilancia/gallery.c     && grep -q 
 echo "=== 42. Actualizador del C6 tambien para la placa nueva ==="
 grep -q 'CONFIG_REL' tools/c6_updater/aplicar.sh     && grep -q 'sdkconfig.rev3_v2' tools/c6_updater/LEEME.md     && ok "el transportador del C6 tiene variante rev3v2 documentada"     || mal "el transportador del C6 no sirve para la placa nueva"
 
+echo "=== 43. NE185: las tramas del selftest pasan su checksum (19-dic-2026) ==="
+# El caso SHORE se anadio el 22-jun con el checksum viejo (no incluia b16);
+# al cambiarlo el 24-jun a suma(b5..b18), su b19=0x00 dejo de cuadrar y cada
+# arranque registraba "SELFTEST [FAIL chk] ... SHORE 230V ON" (4/5). Esta regla
+# recalcula el checksum de las cinco tramas tal como las lee checksum_ok().
+if python3 - main/ne185/ne185.c >/dev/null 2>&1 <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding='utf-8').read()
+m = re.search(r'static void ne185_self_test\(void\).*?\n    int n =', src, re.S)
+assert m, 'selftest no encontrado'
+frames = re.findall(r'\{\s*((?:0x[0-9A-Fa-f]{2}\s*,\s*){19}0x[0-9A-Fa-f]{2})\s*\}', m.group(0))
+assert len(frames) == 5, f'frames={len(frames)}'
+for i, f in enumerate(frames):
+    b = [int(x.strip(), 16) for x in f.split(',')]
+    assert len(b) == 20 and b[6] == 0x02, (i, b)
+    assert sum(b[5:19]) & 0xff == b[19], (i, hex(sum(b[5:19]) & 0xff), hex(b[19]))
+PY
+then
+    ok "las 5 tramas del selftest del NE185 cuadran con checksum_ok()"
+else
+    mal "alguna trama del selftest del NE185 no pasa el checksum (falso FAIL chk en cada arranque)"
+fi
+
+echo "=== 44. Guardado de logs: recrea la carpeta del dia antes de fopen (19-dic-2026) ==="
+# rotate_files() borra las carpetas de dia vacias justo despues de encolar el
+# autosave; si la task no gana el cerrojo, la del dia recien creado desaparece
+# y el fopen falla. Se reproducia en los logs del 14, 16 y 17-dic (primer
+# arranque del dia): "LOGSAVE: autosave OK" seguido de "fopen ... fallo".
+if [ "$(awk '/^static void log_save_task\(void \*arg\)/,/^}/' main/log_capture/log_capture.c \
+        | grep -c 'ensure_log_daydir(dir)')" -gt 0 ]; then
+    ok "log_save_task recrea la carpeta del dia antes de abrir el fichero"
+else
+    mal "log_save_task no recrea la carpeta del dia tras la rotacion: se puede perder el log del primer arranque del dia"
+fi
+
+echo "=== 45. release.sh no publica una variante con el sello sucio (19-dic-2026) ==="
+# La v5.98 rev3v2 se publico con JB_BUILD_DIRTY 1: el primer build reescribio
+# sdkconfig y la segunda variante se configuro con el arbol sucio. release.sh
+# restaura la config entre las dos y aborta si alguna cabecera dice DIRTY != 0.
+if grep -q 'JB_BUILD_DIRTY  0' release.sh \
+   && [ "$(grep -c '^restaurar_config$' release.sh)" -ge 2 ]; then
+    ok "release.sh restaura la config entre variantes y exige JB_BUILD_DIRTY 0"
+else
+    mal "release.sh puede volver a publicar una variante con 'sin commitear' (restaura config / exige JB_BUILD_DIRTY 0)"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

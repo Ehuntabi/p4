@@ -199,6 +199,8 @@ typedef struct {
 static QueueHandle_t s_save_queue = NULL;
 static const char *SAVE_TAG = "log_save";
 
+static void ensure_log_daydir(const char *daydir);
+
 static void log_save_task(void *arg)
 {
     (void)arg;
@@ -218,6 +220,21 @@ static void log_save_task(void *arg)
             free(req.snap);
             s_save_busy = false;
             continue;
+        }
+        /* La carpeta del dia se crea ANTES de encolar, pero rotate_files()
+         * corre justo despues y borra las carpetas de dia que estan vacias
+         * (rmdir). Si esta tarea no gana el cerrojo a tiempo, la carpeta
+         * recien creada desaparece y el fopen falla con ENOENT: se pierde el
+         * log del primer arranque del dia. Recrearla aqui, ya con el cerrojo,
+         * cubre ese orden y cualquier rotacion concurrente. */
+        {
+            char dir[sizeof(req.path)];
+            snprintf(dir, sizeof(dir), "%s", req.path);
+            char *slash = strrchr(dir, '/');
+            if (slash) {
+                *slash = '\0';
+                ensure_log_daydir(dir);
+            }
         }
         FILE *f = fopen(req.path, "w");
         if (!f) {

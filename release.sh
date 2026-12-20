@@ -123,10 +123,13 @@ SDK2_RESPALDO="$(mktemp)"
 cp dependencies.lock "$LOCK_RESPALDO" 2>/dev/null || true
 cp sdkconfig "$SDK_RESPALDO" 2>/dev/null || true
 cp sdkconfig.rev3_v2 "$SDK2_RESPALDO" 2>/dev/null || true
-restaurar_lock_sdk() {
+restaurar_config() {
     cp "$LOCK_RESPALDO" dependencies.lock 2>/dev/null || true
     cp "$SDK_RESPALDO" sdkconfig 2>/dev/null || true
     cp "$SDK2_RESPALDO" sdkconfig.rev3_v2 2>/dev/null || true
+}
+restaurar_lock_sdk() {
+    restaurar_config
     rm -f "$LOCK_RESPALDO" "$SDK_RESPALDO" "$SDK2_RESPALDO"
 }
 trap restaurar_lock_sdk EXIT INT TERM
@@ -213,11 +216,21 @@ rm -rf build "$V2_BUILD"
 
 idf.py build
 
+# El build reescribe ficheros VERSIONADOS (sdkconfig y dependencies.lock). El
+# sello de la variante se calcula al CONFIGURAR: si no se restauran antes de
+# configurar la B, la B se marca JB_BUILD_DIRTY 1 y se publica "sin commitear"
+# aunque el codigo sea el del tag. Paso en la v5.98 (rev3v2): el primer build
+# dejo sdkconfig tocado y la segunda variante salio con el sello sucio. Se
+# restaura (no se borran los respaldos: el trap los volvera a poner al salir)
+# entre una variante y la otra, y tambien al terminar la B.
+restaurar_config
+
 # Variante B (placa nueva): P4 rev>=3.0 + panel V2, con su propio sdkconfig.
 # El sdkconfig de cada variante es mutuamente excluyente; se compilan las dos
 # para que el release lleve firmware para las dos revisiones de hardware.
 echo "[..] compilando variante P4 rev3.x + panel V2 ($V2_BUILD)"
 idf.py -B "$V2_BUILD" -D SDKCONFIG="$V2_SDKCONFIG" build
+restaurar_config
 
 # ── 3b) la version de ESP-IDF que lleva DENTRO el binario == la que se usa ─────
 IDF_VER="$(idf.py --version 2>/dev/null | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
@@ -308,8 +321,15 @@ for SELLO in build/version_build.h "$V2_BUILD/version_build.h"; do
     echo "       se ha creado; borralo con:  git tag -d $TAG" >&2
     exit 1
   fi
+  if ! grep -qxF -- "#define JB_BUILD_DIRTY  0" "$SELLO" 2>/dev/null; then
+    echo "ERROR: el sello ($SELLO) se genero con el arbol SUCIO (JB_BUILD_DIRTY != 0)." >&2
+    echo "       Se publicaria un .bin con 'sin commitear' aunque el codigo sea el del tag." >&2
+    echo "       Restaura sdkconfig/dependencies.lock antes de configurar cada variante;" >&2
+    echo "       el tag $TAG se ha creado y se puede borrar con: git tag -d $TAG" >&2
+    exit 1
+  fi
 done
-echo "[ok] el sello de las dos variantes es el del tag ($TAG)"
+echo "[ok] el sello de las dos variantes es el del tag ($TAG) y el arbol estaba limpio"
 # La variante rev3v2 tiene que llevar de verdad las opciones que la hacen
 # arrancar en la placa nueva (no vale que el sdkconfig exista y no se aplique).
 for PAR in "#define CONFIG_JOINT_PANEL_LCD_V2 1" \
