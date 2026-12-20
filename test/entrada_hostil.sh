@@ -383,6 +383,7 @@ EOF2
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <unistd.h>
 #include "cJSON.h"
 #include "medidas_p4.h"

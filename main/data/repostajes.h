@@ -45,8 +45,9 @@ void repostajes_init(void);
 
 /* Apunta un repostaje en la NVS. La llama el portal cuando el apunte ya esta
  * guardado en la tarjeta. 'epoch' es la hora LOCAL del apunte (la misma del
- * CSV). Silenciosa si la fecha no es creible. */
-void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
+ * CSV). Devuelve false si era nuevo y la NVS no lo pudo guardar (no se adopta
+ * en RAM); true si ya estaba, si no aplica o si se guardo. */
+bool repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
                         float importe, const char *moneda);
 
 /* ¿Esta ese apunte en la NVS? Mira SOLO la copia en RAM (no toca la tarjeta ni

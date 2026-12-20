@@ -66,9 +66,9 @@ void ui_flush_all_before_restart(void)
     ESP_LOGI("UI", "Flushing data before restart...");
     (void)datalogger_flush();
     (void)battery_history_flush();
-    solar_daily_flush();
+    (void)solar_daily_flush();
     trip_computer_flush();
-    ne185_vlog_flush();
+    (void)ne185_vlog_flush();
     /* Y el VIAJE, que es lo unico que no estaba: hasta 5 min de ruta.csv se
      * quedaban en RAM y este reinicio se los llevaba (auditoria del
      * 13-oct-2026). Va el ultimo porque toca la SD y quiere el cerrojo libre. */

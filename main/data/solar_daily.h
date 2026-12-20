@@ -50,8 +50,9 @@ float solar_daily_avg(int dias);
 /* Media de consumo kWh/dia de los ultimos n dias cerrados. */
 float solar_daily_avg_consumo(int dias);
 
-/* Fuerza el guardado (al apagar, o antes de operaciones largas de SD). */
-void solar_daily_flush(void);
+/* Fuerza el guardado (al apagar, o antes de operaciones largas de SD).
+ * Devuelve true si no queda ningun dia pendiente de escribir en el CSV. */
+bool solar_daily_flush(void);
 
 #ifdef __cplusplus
 }

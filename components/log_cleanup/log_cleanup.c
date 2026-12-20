@@ -7,6 +7,7 @@
 #include "freertos/task.h"
 #include <dirent.h>
 #include <sys/stat.h>
+#include <errno.h>
 #include <unistd.h>        /* rmdir: borrar la carpeta de una sesion de vigilancia */
 #include "ff.h"            /* f_getfree: espacio que queda en la tarjeta (no hay statvfs en IDF) */
 #include <stdio.h>
@@ -128,7 +129,7 @@ static int process_dir(const char *dir, int max_days, bool dry_run, bool count_w
     if (!camera_sd_bus_lock(200)) {
         return 0;
     }
-    DIR *dp = opendir(dir);
+    DIR *dp = sd_opendir(dir);
     if (!dp) {
         camera_sd_bus_unlock();
         ESP_LOGD(TAG, "%s no abre (probablemente no montado)", dir);
@@ -157,9 +158,13 @@ static int process_dir(const char *dir, int max_days, bool dry_run, bool count_w
      * con el cerrojo y se suelta, cediendo 2 ms para que la camara respire. */
     while (1) {
         if (!camera_sd_bus_lock(200)) break;
+        errno = 0;
         struct dirent *de = readdir(dp);
+        const int re = errno;
         if (!de) {
             camera_sd_bus_unlock();
+            if (re != 0)
+                ESP_LOGW(TAG, "readdir de %s fallo: %s", dir, strerror(re));
             break;
         }
         const bool es_dir = (de->d_type == DT_DIR);
@@ -196,11 +201,11 @@ static int process_dir(const char *dir, int max_days, bool dry_run, bool count_w
      * nombres largos (FF_DIR vive en heap interno y no se libera solo). Es la
      * regla que ya esta escrita en camera.h: "mejor sin cerrojo que fuga". */
     if (camera_sd_bus_lock(200)) {
-        closedir(dp);
+        sd_closedir(dp);
         camera_sd_bus_unlock();
     } else {
         ESP_LOGW(TAG, "closedir sin cerrojo del bus (ocupado): mejor eso que fugar el DIR");
-        closedir(dp);
+        sd_closedir(dp);
     }
     return hits;
 }
@@ -258,16 +263,26 @@ static bool borra_sesion(const char *dir, const char *nombre)
     snprintf(sesion, sizeof(sesion), "%s/%s", dir, nombre);
 
     if (!camera_sd_bus_lock(2000)) return false;
-    DIR *sd = opendir(sesion);
+    DIR *sd = sd_opendir(sesion);
+    const int e_open = errno;
     camera_sd_bus_unlock();
+    if (!sd && e_open != ENOENT && e_open != ENOTDIR)
+        ESP_LOGW(TAG, "no puedo abrir %s (%s): no borro sus ficheros",
+                 sesion, strerror(e_open));
     if (sd) {
         for (;;) {
             char nom[128] = "";
             if (!camera_sd_bus_lock(1000)) break;
+            errno = 0;
             struct dirent *f = readdir(sd);
+            const int re = errno;
             if (f && f->d_name[0] != '.') snprintf(nom, sizeof(nom), "%s", f->d_name);
             camera_sd_bus_unlock();
-            if (!f) break;
+            if (!f) {
+                if (re != 0)
+                    ESP_LOGW(TAG, "readdir de %s fallo: %s", sesion, strerror(re));
+                break;
+            }
             if (nom[0] == '\0') continue;
 
             char ruta[256];
@@ -275,8 +290,8 @@ static bool borra_sesion(const char *dir, const char *nombre)
             if (camera_sd_bus_lock(2000)) { remove(ruta); camera_sd_bus_unlock(); }
             vTaskDelay(pdMS_TO_TICKS(2));   /* ceder a la camara entre ficheros */
         }
-        if (camera_sd_bus_lock_wait(5000)) { closedir(sd); camera_sd_bus_unlock(); }
-        else { closedir(sd); ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s (%s)", sesion); }
+        if (camera_sd_bus_lock_wait(5000)) { sd_closedir(sd); camera_sd_bus_unlock(); }
+        else { sd_closedir(sd); ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s (%s)", sesion); }
     }
 
     if (!camera_sd_bus_lock(2000)) return false;
@@ -296,7 +311,7 @@ static int borrar_sesiones_dir(const char *dir, int max_days)
         ESP_LOGW(TAG, "vigilancia: tarjeta ocupada, lo dejo para la proxima");
         return 0;
     }
-    DIR *dp = opendir(dir);
+    DIR *dp = sd_opendir(dir);
     if (!dp) { camera_sd_bus_unlock(); return 0; }
 
     /* Se recogen primero los nombres (bajo el cerrojo) y se borran despues, uno a
@@ -305,13 +320,22 @@ static int borrar_sesiones_dir(const char *dir, int max_days)
     char victimas[32][24];
     int nv = 0;
     struct dirent *ent;
-    while ((ent = readdir(dp)) != NULL && nv < 32) {
+    for (;;) {
+        if (nv >= 32) break;
+        errno = 0;
+        ent = readdir(dp);
+        if (!ent) {
+            if (errno != 0)
+                ESP_LOGW(TAG, "readdir de %s fallo: %s (borro solo lo leido)",
+                         dir, strerror(errno));
+            break;
+        }
         time_t fecha = parse_sesion_date(ent->d_name);
         if (fecha == 0 || fecha >= cutoff) continue;
         snprintf(victimas[nv], sizeof(victimas[nv]), "%s", ent->d_name);
         nv++;
     }
-    closedir(dp);
+    sd_closedir(dp);
     camera_sd_bus_unlock();
 
     int borradas = 0;
@@ -364,16 +388,26 @@ static int vig_libera_espacio(void)
     while (libre < VIG_LIBRE_OBJETIVO_MB) {
         char vieja[24] = "";
         if (!camera_sd_bus_lock(2000)) break;
-        DIR *dp = opendir(VIG_DIR);
+        DIR *dp = sd_opendir(VIG_DIR);
         if (dp) {
             struct dirent *e;
-            while ((e = readdir(dp)) != NULL) {
+            for (;;) {
+                errno = 0;
+                e = readdir(dp);
+                if (!e) {
+                    if (errno != 0) {
+                        ESP_LOGW(TAG, "readdir de %s fallo: %s; no borro por esta vez",
+                                 VIG_DIR, strerror(errno));
+                        vieja[0] = '\0';
+                    }
+                    break;
+                }
                 if (parse_sesion_date(e->d_name) == 0) continue;
                 if (en_curso[0] && strcmp(e->d_name, en_curso) == 0) continue;
                 if (vieja[0] == '\0' || strcmp(e->d_name, vieja) < 0)
                     snprintf(vieja, sizeof(vieja), "%s", e->d_name);
             }
-            closedir(dp);
+            sd_closedir(dp);
         }
         camera_sd_bus_unlock();
         if (vieja[0] == '\0') break;          /* no queda nada que borrar */

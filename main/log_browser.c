@@ -147,7 +147,7 @@ int log_browser_list_dates(const char *dir,
     if (!dir || !dates_out || max <= 0) return 0;
     bool sdl = camera_sd_bus_lock(3000);   /* serializar el barrido de dir con el GDMA de la camara */
     if (!sdl) { if (error) *error = true; return 0; }   /* bus ocupado por la camara: no tocar la SD */
-    DIR *d = opendir(dir);
+    DIR *d = sd_opendir(dir);
     if (!d) {
         if (errno != ENOENT && error) *error = true;
         if (sdl) camera_sd_bus_unlock();
@@ -211,7 +211,7 @@ int log_browser_list_dates(const char *dir,
         memcpy(dates_out[pos], day, LOG_BROWSER_DATE_LEN);
         n++;
     }
-    if (closedir(d) != 0 && error) *error = true;
+    if (sd_closedir(d) != 0 && error) *error = true;
     if (sdl) camera_sd_bus_unlock();
     ESP_LOGI(TAG, "%s: readdir dio %d entradas -> %d fechas, %d descartadas%s%s%s%s%s%s",
              dir, total, n, descartadas,

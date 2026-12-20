@@ -17,8 +17,9 @@
 #include <stdlib.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <errno.h>
 
-static bool flush_pending_to_sd_impl(void);
+static bool flush_pending_to_sd_impl(bool bus_held);
 static const char *TAG = "DATALOGGER";
 
 /* Metricas del volcado para /api/perf (09-nov-2026): cuantas veces se ha
@@ -45,19 +46,17 @@ int64_t  datalogger_max_volcado_us(void)    { return s_max_us; }
  * que hace inviable guardar video. Se vuelve a SDMMC con las dos cosas que
  * entonces no estaban resueltas:
  *
- * 1) POR QUE 40 MHz Y NO 20 (SDMMC_FREQ_DEFAULT, lo que ponia el codigo viejo).
- *    `sdmmc_host_set_card_clk()` programa el divisor de reloj GLOBAL del
- *    periferico (`sdmmc_host_set_clk_div()`: no hay divisor por slot, lo
- *    comparten los dos). El P4 tiene el enlace SDIO con el C6 (la radio) en el
- *    OTRO slot, el 1, y esp_hosted lo tiene a 40 MHz
- *    (CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000 -> divisor 4). Pidiendo 40 MHz
- *    (SDMMC_FREQ_HIGHSPEED) el divisor de la tarjeta tambien es 4 y el reloj del
- *    C6 NO se mueve al montar. Pidiendo 20 MHz el divisor pasa a 8 y el enlace
- *    del C6 se queda a la mitad mientras la tarjeta este montada. O sea: 40 MHz
- *    no es solo el doble de rapido, es la frecuencia que no pelea con la radio.
- *    El unico momento en que el divisor baja es la identificacion de la tarjeta,
- *    a 400 kHz (divisor 10, unos milisegundos). Por eso este montaje se hace en
- *    init_sd_rtc_frigo(), ANTES de init_network(): cuando el C6 todavia no habla.
+ * 1) POR QUE 40 MHz (SDMMC_FREQ_HIGHSPEED).
+ *    El comentario antiguo decia que 20 MHz (SDMMC_FREQ_DEFAULT) bajaba el
+ *    reloj del C6 porque el divisor era global y lo compartian los dos slots.
+ *    El arbitraje de la auditoria SD del 20-dic-2026 lo comprobo en IDF 5.5.6:
+ *    `sdmmc_host_change_to_slot()` restaura el divisor de cada slot (hay
+ *    divisores por slot), asi que la SD a 40 MHz y el C6 a 10 MHz conviven; esa
+ *    parte del razonamiento de entonces era falsa. Se mantiene 40 MHz por
+ *    rendimiento (la SD por SPI a 20 MHz daba 0,13 MB/s) y porque es la
+ *    configuracion probada en campo. El montaje sigue haciendose en
+ *    init_sd_rtc_frigo(), antes de init_network(), por el reset del C6 durante
+ *    la identificacion (ver el punto siguiente y `c6_en_reset`).
  *
  * 2) EL 0x107 DE JULIO ERA LA TARJETA COLGADA, NO EL C6. El corte de corriente
  *    de verdad (`sd_power_cycle`, 300 ms) es del 25-jul; el paso a SPI fue del
@@ -264,7 +263,7 @@ static esp_err_t mount_sd(void)
      * lleva pull-ups externos fuertes en las lineas de datos. */
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
-    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;   /* 40 MHz = mismo divisor que el C6 */
+    host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;   /* 40 MHz (divisores por slot en IDF 5.5.6) */
     /* 8 bloques (4 KB) y no los 16 (8 KB) por defecto (arbitraje de la SD del
      * 12-dic-2026). Los buffers de FatFs son malloc normales, alineados como
      * mucho a 4/8 B; el SDMMC del P4 solo hace DMA desde PSRAM con direccion
@@ -334,24 +333,26 @@ static void format_temp(char *buf, size_t len, float t)
  * estado limpio para el siguiente arranque. */
 esp_err_t datalogger_close_sd(void)
 {
-    /* Si el volcado no entra, NO se desmonta (arbitraje 13-nov): desmontar
-     * tiraria lo que queda en RAM y el usuario leeria que esta todo guardado.
-     * El boton de Ajustes ya sabe reintentar (mensaje propio). */
-    if (!datalogger_flush()) {
-        ESP_LOGW(TAG, "quedan muestras sin volcar: no se desmonta la tarjeta");
-        return ESP_ERR_TIMEOUT;
-    }
-
     if (!s_card) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* Tomar el cerrojo del bus: la camara puede estar escribiendo una foto de
-     * vigilancia justo ahora y desmontar por debajo la dejaria a medias. */
-    /* Si el cerrojo caduca NO se desmonta: hacerlo igual es justo lo que el
-     * comentario de arriba dice que hay que evitar (dejar a medias la foto que
-     * la camara esta escribiendo). Se avisa y que lo reintente. 2026-07-26. */
+    /* Tomar el cerrojo del bus ANTES del volcado final: asi nadie mas puede
+     * escribir en la SD entre el ultimo flush y el desmontaje (auditoria SD del
+     * 20-dic-2026, C5). Antes se volcaba, se soltaba y se volvia a coger, con
+     * una ventana en la que entraban muestras nuevas que se perdian.
+     * Si el cerrojo caduca NO se desmonta: hacerlo igual dejaría a medias la
+     * foto que la camara este escribiendo. Se avisa y que lo reintente. */
     if (!camera_sd_bus_lock(3000)) {
         ESP_LOGW(TAG, "la camara esta usando la tarjeta: no se desmonta, reintenta");
+        return ESP_ERR_TIMEOUT;
+    }
+    /* Si el volcado no entra, NO se desmonta (arbitraje 13-nov): desmontar
+     * tiraria lo que queda en RAM y el usuario leeria que esta todo guardado.
+     * El volcado va con el cerrojo ya tomado (bus_held=true) para no soltarlo
+     * entre el flush y el desmontaje. */
+    if (!flush_pending_to_sd_impl(true)) {
+        camera_sd_bus_unlock();
+        ESP_LOGW(TAG, "quedan muestras sin volcar: no se desmonta la tarjeta");
         return ESP_ERR_TIMEOUT;
     }
     /* Y LOS LECTORES ABIERTOS (auditoria del 16-oct-2026). El cerrojo del bus
@@ -420,7 +421,7 @@ bool datalogger_sd_init_done(void)
  * battery_history_flush(). */
 bool datalogger_flush(void)
 {
-    return flush_pending_to_sd_impl();
+    return flush_pending_to_sd_impl(false);
 }
 
 /* El dia que se instala una version con la columna nueva (min_solar_hoy), el
@@ -445,12 +446,31 @@ static void csv_fila_pad(FILE *o, char *linea, int hdr_campos)
     fputc('\n', o);
 }
 
+/* Si un corte de luz dejo el CSV bueno en .bak (publicacion a medias), se
+ * devuelve a su sitio antes de decidir si hay que crear cabecera. Llamar con
+ * el cerrojo del bus tomado. */
+static void recuperar_bak_si_falta(const char *path)
+{
+    char bak[84];
+    if (snprintf(bak, sizeof(bak), "%s.bak", path) >= (int)sizeof(bak)) return;
+    struct stat st;
+    if (stat(path, &st) == 0) return;
+    if (stat(bak, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+        if (rename(bak, path) == 0)
+            ESP_LOGW(TAG, "recuperado %s desde %s tras un corte", path, bak);
+    }
+}
+
 static void arreglar_cabecera_si_hace_falta(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) return;
     char linea[160];
-    if (!fgets(linea, sizeof(linea), f)) { fclose(f); return; }
+    if (!fgets(linea, sizeof(linea), f)) {
+        if (ferror(f)) ESP_LOGW(TAG, "no puedo leer la cabecera de %s", path);
+        fclose(f);
+        return;
+    }
     if (strcmp(linea, DATALOGGER_CSV_HEADER) == 0) { fclose(f); return; }
 
     char tmp[80];
@@ -467,8 +487,17 @@ static void arreglar_cabecera_si_hace_falta(const char *path)
     if (strncmp(linea, "timestamp,", 10) != 0) csv_fila_pad(o, linea, hdr_campos);
     while (fgets(linea, sizeof(linea), f)) csv_fila_pad(o, linea, hdr_campos);
 
-    fclose(o);
-    fclose(f);
+    /* Si la lectura o la escritura del .tmp fallan, NO se publica: antes se
+     * renombraba un CSV truncado como bueno (auditoria SD del 20-dic-2026,
+     * I5). */
+    bool copia_ok = !ferror(f) && !ferror(o);
+    if (fclose(o) != 0) copia_ok = false;
+    if (fclose(f) != 0) copia_ok = false;
+    if (!copia_ok) {
+        ESP_LOGW(TAG, "fallo copiando %s a .tmp; no se toca el original", path);
+        remove(tmp);
+        return;
+    }
     /* Cambio de fichero con RESPALDO (23-sep-2026). Antes era remove(path) +
      * rename(tmp, path): si el rename fallaba despues del remove (FAT llena,
      * tarjeta arrancada a mitad...), el CSV del dia ya estaba borrado y solo
@@ -491,7 +520,9 @@ static void arreglar_cabecera_si_hace_falta(const char *path)
     }
 }
 
-static bool flush_pending_to_sd_impl(void)
+/* bus_held=true: quien llama (datalogger_close_sd) ya tiene el cerrojo del bus
+ * y lo mantiene hasta el desmontaje; aqui no se vuelve a coger ni soltar. */
+static bool flush_pending_to_sd_impl(bool bus_held)
 {
     /* Devuelve true si NO queda nada pendiente por un fallo (auditoria 13-nov):
      * quien lo llama de cara al usuario (soltar la tarjeta) necesita saberlo para
@@ -537,11 +568,20 @@ static bool flush_pending_to_sd_impl(void)
      * a SDMMC (4 bits, 40 MHz), asi que hay que volver a medir si el cerrojo
      * sigue haciendo falta. Se queda puesto: no cuesta nada y sin medir no se
      * quita. */
-    if (!camera_sd_bus_lock(200)) {
+    if (!bus_held && !camera_sd_bus_lock(200)) {
         if (s_flush_mutex) xSemaphoreGive(s_flush_mutex);
         return false;
     }
-    bool need_header = (stat(path, &st) != 0);
+    recuperar_bak_si_falta(path);
+    errno = 0;
+    const bool existe = (stat(path, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        ESP_LOGW(TAG, "stat %s fallo (%s): no vuelco ahora", path, strerror(errno));
+        if (!bus_held) camera_sd_bus_unlock();
+        if (s_flush_mutex) xSemaphoreGive(s_flush_mutex);
+        return false;
+    }
+    bool need_header = (!existe || st.st_size == 0);
     if (!need_header) arreglar_cabecera_si_hace_falta(path);
     int64_t t_volcado = esp_timer_get_time();
     FILE *f = fopen(path, "a");
@@ -553,7 +593,7 @@ static bool flush_pending_to_sd_impl(void)
                           "estropeada o mal contacto) -> la UI avisa en Ajustes",
                      s_fallos_seguidos);
         }
-        camera_sd_bus_unlock();
+        if (!bus_held) camera_sd_bus_unlock();
         if (s_flush_mutex) xSemaphoreGive(s_flush_mutex);
         return false;
     }
@@ -566,7 +606,7 @@ static bool flush_pending_to_sd_impl(void)
      * cientos de ms en el flush es ~0.1% del tiempo. */
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) != pdTRUE) {
         fclose(f);
-        camera_sd_bus_unlock();
+        if (!bus_held) camera_sd_bus_unlock();
         if (s_flush_mutex) xSemaphoreGive(s_flush_mutex);
         return false;
     }
@@ -638,7 +678,7 @@ static bool flush_pending_to_sd_impl(void)
         s_ultimo_us = dt;
         if (dt > s_max_us) s_max_us = dt;
     }
-    camera_sd_bus_unlock();
+    if (!bus_held) camera_sd_bus_unlock();
 
     if (io_error) {
         if (vaciado_ok) {
@@ -744,7 +784,7 @@ static void flush_task(void *arg)
     while (1) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         if (s_hb_cb) s_hb_cb();   /* latido watchdog: ver datalogger_set_heartbeat_cb */
-        (void)flush_pending_to_sd_impl();
+        (void)flush_pending_to_sd_impl(false);
         sd_actualiza_espacio();   /* para la pagina SD de Ajustes (ver arriba) */
     }
 }
@@ -819,10 +859,10 @@ esp_err_t datalogger_init(void)
         start_flush_timer();
     }
     /* NO reintentar (ni diferido ni en background): volver a montar en caliente
-     * obliga a identificar la tarjeta otra vez a 400 kHz, y en ese momento el
-     * divisor global del SDMMC baja a 10 -> el enlace SDIO del C6 (la radio, que
-     * ya esta hablando) se queda a 16 MHz unos milisegundos por debajo de sus
-     * transacciones. Si la SD no monta este arranque, montara en el siguiente. */
+     * obliga a identificar la tarjeta otra vez a 400 kHz y a tocar el reloj del
+     * slot de la SD; aunque IDF 5.5.6 tiene divisores por slot (el del C6 no es
+     * el mismo), el montaje en caliente ya no es un camino probado y no merece
+     * la pena. Si la SD no monta este arranque, montara en el siguiente. */
 
     ESP_LOGI(TAG, "Datalogger iniciado (RAM %d entradas, SD %s)",
              DATALOGGER_MAX_ENTRIES, s_sd_mounted ? "OK" : "no disponible");
@@ -833,6 +873,10 @@ esp_err_t datalogger_init(void)
 esp_err_t datalogger_log(const frigo_state_t *frigo, float gas_hoy_g)
 {
     if (!s_mutex) return ESP_ERR_INVALID_STATE;
+    /* Mientras "Soltar tarjeta" vuelca y desmonta no se acumulan muestras
+     * nuevas: quedarian en RAM sin volcar y se perderian al desmontar (C5
+     * residual, auditoria 20-dic-2026). Se devuelve OK para no reintentar. */
+    if (sd_quiesciendo()) return ESP_OK;
     datalogger_entry_t entry;
     get_timestamp(entry.timestamp, sizeof(entry.timestamp));
     entry.T_Aletas     = frigo->T_Aletas;
@@ -855,6 +899,10 @@ esp_err_t datalogger_log(const frigo_state_t *frigo, float gas_hoy_g)
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         ESP_LOGW(TAG, "Log descartado: timeout tomando mutex");
         return ESP_ERR_TIMEOUT;
+    }
+    if (sd_quiesciendo()) {   /* se solto entre la comprobacion y el mutex */
+        xSemaphoreGive(s_mutex);
+        return ESP_OK;
     }
     s_buf[s_head] = entry;
     s_head = (s_head + 1) % DATALOGGER_MAX_ENTRIES;

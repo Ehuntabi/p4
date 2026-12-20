@@ -480,7 +480,7 @@ void sim_overview_restaurar_reales(void) { /* no-op: los .real estan en uso */ }
  * inventado se borra ANTES. Es lo que se quiere: lo inventado sobra. */
 static void restaurar_dir(const char *dir)
 {
-    DIR *d = opendir(dir);
+    DIR *d = sd_opendir(dir);
     if (!d) return;                      /* la carpeta no existe: nada que hacer */
 
     /* Dos rastros posibles, segun hubiera o no registro que apartar:
@@ -508,7 +508,7 @@ static void restaurar_dir(const char *dir)
             ESP_LOGE(TAG, "NO se pudo devolver %s -> %s", marca, bueno);
         }
     }
-    closedir(d);
+    sd_closedir(d);
 }
 
 void sim_overview_restaurar_reales(void)

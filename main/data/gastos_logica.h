@@ -61,8 +61,9 @@ void gastos_init(gastos_t *g);
 
 /* Suma UNA hoja entera (el fichero abierto, desde el principio). 'tipo' es el
  * nombre sin la 's' del fichero: "repostaje", "peaje", "pernocta", "agua",
- * "bombona", "mantenimiento", "itv". Devuelve false si el fichero no tiene la
- * cabecera esperada o esta vacio (no es un error: hay viajes sin peajes). */
+ * "bombona", "mantenimiento", "itv". Devuelve false si el fichero esta vacio,
+ * no tiene la cabecera esperada o el tipo no es conocido; una hoja valida sin
+ * filas (p. ej. peajes.csv de un viaje sin peajes) devuelve true. */
 bool gastos_sumar_tipo(gastos_t *g, const char *tipo, FILE *f);
 
 /* Suma los km de un contadores.csv al mes que se le pasa ("AAAA-MM", el del

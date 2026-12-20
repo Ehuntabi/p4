@@ -6,7 +6,7 @@
 #include <time.h>
 
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -44,7 +44,14 @@ typedef struct {
 
 static const char *TAG = "sd_diag";
 
-static QueueHandle_t s_cola = NULL;
+/* Buzon de un solo registro: el timer de LVGL deja el ultimo estado y avisa;
+ * la tarea lo escribe. Asi nunca se mete NVS en LVGL y, si llegan dos
+ * transiciones seguidas, se guarda la ultima (no se pisa con una vieja).
+ * (Auditoria SD del 20-dic-2026, C10.) */
+static SemaphoreHandle_t s_pend_mutex = NULL;
+static TaskHandle_t s_tarea = NULL;
+static bool s_pendiente_valido = false;
+static sd_diag_registro_t s_pendiente;
 static bool s_inited = false;
 static bool s_actual_valido = false;
 static bool s_rojo = false;             /* estado del icono en la ultima observacion */
@@ -71,19 +78,39 @@ static void sd_diag_guardar_nvs(const sd_diag_registro_t *r)
 static void sd_diag_tarea(void *arg)
 {
     (void)arg;
-    sd_diag_registro_t r;
-    while (xQueueReceive(s_cola, &r, portMAX_DELAY) == pdTRUE) {
-        sd_diag_guardar_nvs(&r);
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        for (;;) {
+            sd_diag_registro_t r;
+            xSemaphoreTake(s_pend_mutex, portMAX_DELAY);
+            if (!s_pendiente_valido) {
+                xSemaphoreGive(s_pend_mutex);
+                break;
+            }
+            r = s_pendiente;
+            s_pendiente_valido = false;
+            xSemaphoreGive(s_pend_mutex);
+            sd_diag_guardar_nvs(&r);
+            /* Vuelve a mirar el buzon: si mientras escribia llego otro estado,
+             * se guarda el ultimo sin esperar otra notificacion. */
+        }
     }
 }
 
 static void sd_diag_encolar(const sd_diag_registro_t *r)
 {
-    if (s_cola && xQueueSend(s_cola, r, 0) == pdTRUE) return;
-    /* Si no hay cola (no se pudo crear) o esta llena, no se pierde el aviso:
-     * se escribe aqui. Es un caso raro, no el camino normal. */
-    ESP_LOGW(TAG, "cola de guardado SD llena o ausente: guardo en el sitio");
-    sd_diag_guardar_nvs(r);
+    if (!s_pend_mutex || !s_tarea) {
+        ESP_LOGW(TAG, "sin tarea sd_diag: no guardo el fallo en NVS");
+        return;
+    }
+    if (xSemaphoreTake(s_pend_mutex, pdMS_TO_TICKS(10)) != pdTRUE) {
+        ESP_LOGW(TAG, "buzon sd_diag ocupado: no guardo este cambio");
+        return;
+    }
+    s_pendiente = *r;
+    s_pendiente_valido = true;
+    xSemaphoreGive(s_pend_mutex);
+    xTaskNotifyGive(s_tarea);
 }
 
 static void sd_diag_fecha(uint64_t epoch, uint64_t uptime_s, bool utc,
@@ -180,15 +207,16 @@ void sd_diag_init(void)
         }
     }
 
-    s_cola = xQueueCreate(4, sizeof(sd_diag_registro_t));
-    if (s_cola) {
-        if (xTaskCreate(sd_diag_tarea, "sd_diag", 4096, NULL, 2, NULL) != pdPASS) {
-            vQueueDelete(s_cola);
-            s_cola = NULL;
-            ESP_LOGW(TAG, "no he podido crear la tarea sd_diag: guardare sincrono");
+    s_pend_mutex = xSemaphoreCreateMutex();
+    if (s_pend_mutex) {
+        if (xTaskCreate(sd_diag_tarea, "sd_diag", 6144, NULL, 2, &s_tarea) != pdPASS) {
+            s_tarea = NULL;
+            vSemaphoreDelete(s_pend_mutex);
+            s_pend_mutex = NULL;
+            ESP_LOGW(TAG, "no he podido crear la tarea sd_diag: no se guardara en NVS");
         }
     } else {
-        ESP_LOGW(TAG, "no he podido crear la cola sd_diag: guardare sincrono");
+        ESP_LOGW(TAG, "sin memoria para el buzon sd_diag: no se guardara en NVS");
     }
 }
 
@@ -314,6 +342,11 @@ void sd_diag_observar(datalogger_sd_estado_t estado_sd,
             sd_diag_marcar_recuperado("SD OK al arrancar");
         }
     }
+}
+
+TaskHandle_t sd_diag_task_handle(void)
+{
+    return s_tarea;
 }
 
 bool sd_diag_resumen(char *out, size_t out_len)

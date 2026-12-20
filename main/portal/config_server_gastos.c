@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -39,11 +40,32 @@ static const char *TAG = "gastos";
  * Sirve para no contar dos veces lo que ademas esta en la NVS. Es de fichero
  * porque lo llena sumar_carpeta() al vuelo y se consulta al final; el handler
  * corre en la unica tarea del httpd ligero, asi que no hay dos a la vez (se
- * reinicia al empezar cada peticion). */
-static uint32_t s_vistos[GASTOS_MAX_EPOCHS];
-static int      s_nvistos;
+ * reinicia al empezar cada peticion).
+ *
+ * DINAMICO (I6, auditoria 20-dic-2026): antes eran 512 fijos y al llenarse se
+ * dejaban de registrar epochs; los apuntes que solo estaban en la NVS se
+ * sumaban DOS veces. Ahora crece bajo demanda; si no hay memoria se devuelve
+ * error en vez de dar un total duplicado. */
+static uint32_t *s_vistos;
+static size_t    s_vistos_cap;
+static int       s_nvistos;
+
+static bool visto_anotar(uint32_t ep)
+{
+    if (gastos_epoch_esta(s_vistos, s_nvistos, ep)) return true;
+    if ((size_t)s_nvistos >= s_vistos_cap) {
+        size_t ncap = s_vistos_cap ? s_vistos_cap * 2 : 512;
+        uint32_t *nv = realloc(s_vistos, ncap * sizeof(*nv));
+        if (!nv) return false;
+        s_vistos = nv;
+        s_vistos_cap = ncap;
+    }
+    s_vistos[s_nvistos++] = ep;
+    return true;
+}
 
 #define VIAJES_DIR "/sdcard/viajes"
+#define DESCARTADO_PREFIJO "DESCARTADO_"
 
 /* Una hoja por tipo; el nombre del fichero es "<tipo>s.csv". */
 static const char *const TIPOS[] = {
@@ -82,7 +104,10 @@ static bool sumar_carpeta(gastos_t *g, const char *carpeta, const char *mes_km)
             }
             continue;
         }
-        gastos_sumar_tipo(g, TIPOS[i], f);
+        if (!gastos_sumar_tipo(g, TIPOS[i], f)) {
+            ESP_LOGW(TAG, "hoja %s ilegible o sin cabecera esperada", ruta);
+            ok = false;
+        }
         /* Y de paso, los epochs de repostajes y compras: al final se suman los
          * de la NVS que no esten aqui (los apuntados con la tarjeta caida). */
         if (!strcmp(TIPOS[i], "repostaje") || !strcmp(TIPOS[i], "bombona")) {
@@ -100,8 +125,11 @@ static bool sumar_carpeta(gastos_t *g, const char *carpeta, const char *mes_km)
                 }
                 fecha[k] = 0;
                 uint32_t ep = 0;
-                if (apunte_csv_hora(fecha, &ep))
-                    gastos_epoch_visto(s_vistos, &s_nvistos, GASTOS_MAX_EPOCHS, ep);
+                if (apunte_csv_hora(fecha, &ep) && !visto_anotar(ep)) {
+                    ESP_LOGW(TAG, "sin memoria para registrar epoch %lu de %s",
+                             (unsigned long)ep, ruta);
+                    ok = false;
+                }
             }
         }
         if (ferror(f)) {
@@ -155,53 +183,81 @@ esp_err_t handle_api_gastos(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    if (!camera_sd_bus_lock(5000)) {
-        free(g);
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "la tarjeta esta ocupada");
-        return ESP_FAIL;
-    }
-
+    /* NO se retiene el cerrojo de la SD durante todo el barrido (I6): antes
+     * /api/gastos lo tomaba para leer todos los viajes y la camara se quedaba
+     * sin su ventana de GDMA. Ahora se toma por entrada y por carpeta; el DIR*
+     * abierto cuenta como lector, asi que "Soltar tarjeta" no desmonta en los
+     * huecos. */
     bool sd_ok = true;
-    DIR *d = opendir(VIAJES_DIR);
+    DIR *d = sd_opendir(VIAJES_DIR);
     if (d) {
-        /* errno se limpia JUSTO antes de cada readdir: si se dejara el de
-         * stat() o el de un fopen de dentro del bucle, al llegar al final
-         * (readdir devuelve NULL sin tocar errno) pareceria un error de
-         * readdir y se contestaria un 500 falso (arbitraje del 14-dic). */
         for (;;) {
+            char nombre[256] = "";
+            struct dirent *e = NULL;
+            int re = 0;
+            if (!camera_sd_bus_lock(1000)) { sd_ok = false; break; }
+            /* errno se limpia JUSTO antes de cada readdir: si se dejara el de
+             * stat() o el de un fopen de dentro del bucle, al llegar al final
+             * (readdir devuelve NULL sin tocar errno) pareceria un error. */
             errno = 0;
-            struct dirent *e = readdir(d);
+            e = readdir(d);
+            re = errno;
+            if (e) snprintf(nombre, sizeof nombre, "%s", e->d_name);
+            camera_sd_bus_unlock();
             if (!e) {
-                if (errno != 0) {
+                if (re != 0) {
                     sd_ok = false;
-                    ESP_LOGW(TAG, "readdir de %s fallo: %s", VIAJES_DIR, strerror(errno));
+                    ESP_LOGW(TAG, "readdir de %s fallo: %s", VIAJES_DIR, strerror(re));
                 }
                 break;
             }
-            if (e->d_name[0] == '.') continue;
+            if (nombre[0] == '.') continue;
+            /* Los viajes DESCARTADOS no cuentan como gastos (I6). */
+            if (strncmp(nombre, DESCARTADO_PREFIJO, strlen(DESCARTADO_PREFIJO)) == 0)
+                continue;
             char carpeta[sizeof(VIAJES_DIR) + 256];
-            snprintf(carpeta, sizeof(carpeta), VIAJES_DIR "/%s", e->d_name);
+            snprintf(carpeta, sizeof(carpeta), VIAJES_DIR "/%s", nombre);
             struct stat st;
-            if (stat(carpeta, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            int sr, se;
+            if (!camera_sd_bus_lock(1000)) { sd_ok = false; break; }
+            errno = 0;
+            sr = stat(carpeta, &st);
+            se = errno;
+            camera_sd_bus_unlock();
+            if (sr != 0) {
+                if (se != ENOENT) {
+                    sd_ok = false;
+                    ESP_LOGW(TAG, "stat %s fallo: %s", carpeta, strerror(se));
+                }
+                continue;
+            }
+            if (!S_ISDIR(st.st_mode)) continue;
             /* El mes del viaje, para colgarle los km de contadores.csv: el
              * nombre de la carpeta empieza por AAAA-MM-DD. */
             char mes[8] = {0};
-            if (strlen(e->d_name) >= 7) {
-                memcpy(mes, e->d_name, 7);
+            if (strlen(nombre) >= 7) {
+                memcpy(mes, nombre, 7);
                 mes[7] = 0;
             }
-            if (!sumar_carpeta(g, carpeta, mes)) sd_ok = false;
+            if (!camera_sd_bus_lock(3000)) { sd_ok = false; break; }
+            const bool ok_carpeta = sumar_carpeta(g, carpeta, mes);
+            camera_sd_bus_unlock();
+            if (!ok_carpeta) sd_ok = false;
         }
-        if (closedir(d) != 0) sd_ok = false;
+        if (sd_closedir(d) != 0) sd_ok = false;
     } else {
         if (errno != ENOENT) sd_ok = false;
         ESP_LOGW(TAG, "no puedo abrir %s: %s", VIAJES_DIR, strerror(errno));
     }
     /* Y lo que no es de ningun viaje (ITV en el taller, bombona fuera): su
      * fecha sale de cada fila, asi que aqui no hay mes de carpeta. */
-    if (!sumar_carpeta(g, VEHICULO_DIR, NULL)) sd_ok = false;
-
-    camera_sd_bus_unlock();
+    if (camera_sd_bus_lock(3000)) {
+        if (!sumar_carpeta(g, VEHICULO_DIR, NULL)) sd_ok = false;
+        camera_sd_bus_unlock();
+    } else {
+        ESP_LOGW(TAG, "la tarjeta esta ocupada: no puedo leer %s", VEHICULO_DIR);
+        sd_ok = false;
+    }
 
     if (!sd_ok) {
         free(g);

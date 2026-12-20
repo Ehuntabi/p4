@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "camera.h"   /* camera_sd_bus_lock: turnarse el bus SDMMC con el stream */
+#include "data/fs_publicar.h"   /* publicar el .tmp pisando el destino en FatFs */
 
 static const char *TAG = "SCREENSHOT";
 
@@ -136,6 +137,17 @@ static esp_err_t write_buf_to_sd(const char *path, const uint8_t *buf, size_t le
      * 2-oct otra vez). Ver sd_reader_abrir() en camera.c. */
     sd_reader_abrir();
 
+    /* I9 (auditoria 20-dic-2026): se escribe a un .tmp y solo se publica con
+     * rename al final. Un corte de corriente a mitad deja el .tmp (que nadie
+     * enseña), nunca un JPEG final truncado que el carrusel daria por bueno. */
+    char tmp[160];
+    const int tlen = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (tlen < 0 || tlen >= (int)sizeof tmp) {
+        snprintf(s_last_err, sizeof(s_last_err), "ruta larga");
+        sd_reader_cerrar();
+        return ESP_FAIL;
+    }
+
     /* Asegurar el directorio padre bajo el bus (I/O de metadatos). */
     char dir[96];
     const char *slash = strrchr(path, '/');
@@ -155,12 +167,12 @@ static esp_err_t write_buf_to_sd(const char *path, const uint8_t *buf, size_t le
         sd_reader_cerrar();
         return ESP_FAIL;
     }
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     int open_errno = errno;
     camera_sd_bus_unlock();
     if (fd < 0) {
         snprintf(s_last_err, sizeof(s_last_err), "open errno=%d", open_errno);
-        ESP_LOGE(TAG, "No se pudo abrir %s (errno=%d)", path, open_errno);
+        ESP_LOGE(TAG, "No se pudo abrir %s (errno=%d)", tmp, open_errno);
         sd_reader_cerrar();
         return ESP_FAIL;
     }
@@ -196,19 +208,39 @@ static esp_err_t write_buf_to_sd(const char *path, const uint8_t *buf, size_t le
 
     if (!ok || wr != len) {
         ESP_LOGE(TAG, "Escritura incompleta en %s (%u/%u, close=%d)",
-                 path, (unsigned)wr, (unsigned)len, cerr);
-        /* El fichero a medias SE BORRA. Medido el 2-oct-2026 (integracion de la
-         * SD en SDMMC): si la tarjeta falla a mitad, quedaba en /sdcard un JPEG
-         * truncado (8192 de 115559 bytes) que el carrusel y la galeria enseñan
-         * como si fuera una captura buena. Mas vale no tener nada que tener algo
-         * roto. Va con el cerrojo del bus, como todo lo que toca metadatos. */
-        if (camera_sd_bus_lock(2000)) {
-            unlink(path);
-            camera_sd_bus_unlock();
-            ESP_LOGW(TAG, "captura a medias borrada: %s", path);
-        } else {
-            ESP_LOGW(TAG, "no pude borrar la captura a medias %s (bus ocupado)", path);
-        }
+                 tmp, (unsigned)wr, (unsigned)len, cerr);
+        /* El fichero a medias (el .tmp) SE BORRA. Medido el 2-oct-2026: si la
+         * tarjeta falla a mitad, quedaba un JPEG truncado que el carrusel y la
+         * galeria enseñan como si fuera una captura buena. El nombre final no
+         * se toca (puede haber una captura anterior buena). */
+        bool ugot = camera_sd_bus_lock_wait(5000);
+        if (!ugot) ESP_LOGW(TAG, "unlink de %s sin cerrojo SD tras 5s", tmp);
+        unlink(tmp);
+        if (ugot) camera_sd_bus_unlock();
+        sd_reader_cerrar();
+        return ESP_FAIL;
+    }
+    /* Publicar con fs_publicar_tmp(): el rename() de FatFs NO pisa el destino,
+     * asi que si ya existe una captura con ese nombre hay que apartarla a .bak
+     * antes. Todo bajo el cerrojo del bus. */
+    bool renamed = false;
+    bool rgot = camera_sd_bus_lock_wait(5000);
+    if (!rgot) {
+        snprintf(s_last_err, sizeof(s_last_err), "bus lock (publicar)");
+        ESP_LOGE(TAG, "publicar %s sin cerrojo SD tras 5s", tmp);
+    } else {
+        const fs_pub_resultado_t pr = fs_publicar_tmp(tmp, path);
+        renamed = (pr == FS_PUB_OK);
+        if (!renamed) ESP_LOGE(TAG, "publicar %s: %s", path, fs_publicar_texto(pr));
+        camera_sd_bus_unlock();
+    }
+    if (!renamed) {
+        /* fs_publicar_tmp() borra el .tmp en sus caminos de error; si ni
+         * siquiera se pudo tomar el cerrojo, se borra aqui. */
+        bool ugot = camera_sd_bus_lock_wait(5000);
+        if (!ugot) ESP_LOGW(TAG, "unlink de %s sin cerrojo SD tras 5s", tmp);
+        unlink(tmp);
+        if (ugot) camera_sd_bus_unlock();
         sd_reader_cerrar();
         return ESP_FAIL;
     }

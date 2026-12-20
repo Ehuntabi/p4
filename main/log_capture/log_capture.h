@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include "esp_err.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,6 +32,9 @@ typedef struct {
  * desde el boot. Idempotente: llamadas posteriores se ignoran. */
 void log_capture_init(void);
 
+/* Handle de la tarea "log_save" (para stack_watch; NULL si aun no se creo). */
+TaskHandle_t log_capture_save_task_handle(void);
+
 /* Vuelca el buffer completo (no filtrado) a un archivo de texto.
  * Formato: "12345 [I] tag: msg\n" por linea.
  * path: ruta absoluta (ej. "/sdcard/logs/20260520/log_power_20260520_103045.txt"). */
@@ -50,6 +55,12 @@ size_t log_capture_ultimos_errores(char *out, size_t out_len, int max_lineas);
  * archivos "log_*.txt" en total (contando todas las carpetas de dia). SD debe
  * estar montada antes de llamar. */
 esp_err_t log_capture_autosave_now(int keep);
+
+/* Espera a que termine el guardado asincrono en curso (el autosave solo encola).
+ * Devuelve true si no queda ningun guardado pendiente; false si pasados
+ * timeout_ms sigue habiendo uno. La usa el reinicio de la OTA para no cortar la
+ * escritura del log a medias (auditoria SD del 20-dic-2026). */
+bool log_capture_esperar_guardado(uint32_t timeout_ms);
 
 /* Si ESP-IDF dejo un coredump en la particion "coredump" (panic/TWDT/INT_WDT
  * de un boot anterior — ver partitions.csv), lo exporta a

@@ -521,10 +521,17 @@ static const uint8_t *pantalla_ram_tomar(const pantalla_modelo_t *m, FILE *f,
         return NULL;
     }
 
-    bool ok = (fseek(f, 0, SEEK_SET) == 0);
+    /* El lector externo ya esta registrado antes de abrir el fichero (ver
+     * ota_pantalla_bin), asi que el contador de lectores ya impide soltar la
+     * tarjeta durante toda esta funcion. El fseek tambien va con el cerrojo:
+     * antes corria fuera y podia cruzarse con otro I/O de SD. */
+    bool ok = false;
+    if (camera_sd_bus_lock(3000)) {
+        ok = (fseek(f, 0, SEEK_SET) == 0);
+        camera_sd_bus_unlock();
+    }
     size_t total = 0;
     if (ok) {
-        sd_reader_abrir();
         /* TROCEADO DE VERDAD (auditoria del 25-nov-2026, H-3): la fread pedia
          * st_size-total, o sea los 2,3 MB de una vez, con el cerrojo del bus SD
          * tomado: segundos de tarjeta bloqueada en la primera descarga de cada
@@ -545,7 +552,6 @@ static const uint8_t *pantalla_ram_tomar(const pantalla_modelo_t *m, FILE *f,
             total += n;
             vTaskDelay(1);   /* ceder CPU (y el bus) entre trozos */
         }
-        sd_reader_cerrar();
     }
     if (!ok || total != (size_t)st->st_size) {
         ESP_LOGW(TAG, "bin %s: leí %u de %lld B para la RAM; lo sirvo desde la tarjeta",
@@ -1019,6 +1025,23 @@ esp_err_t ota_pantalla_pagina(httpd_req_t *req)
  * con el fichero entero exigiria meter hasta 4 MB en RAM. httpd_send() es la
  * API publica de respuesta cruda de esp_http_server: se manda la cabecera con
  * Content-Length exacto y despues el cuerpo por trozos. */
+/* Cierra un FILE* de firmware con el cerrojo del bus y suelta el lector.
+ * Si en 5 s no se consigue el cerrojo NO se cierra a ciegas: se deja el fichero
+ * abierto y el contador de lectores impide soltar la tarjeta; un fclose sin el
+ * bus puede cruzarse con la camara o el datalogger. */
+static void pantalla_cerrar_lector(FILE *f, const char *donde)
+{
+    if (!f) return;
+    if (!camera_sd_bus_lock_wait(5000)) {
+        ESP_LOGE(TAG, "%s: no consigo el cerrojo SD; dejo el fichero abierto "
+                      "(el contador de lectores impide soltar la tarjeta)", donde);
+        return;
+    }
+    if (fclose(f) != 0) ESP_LOGW(TAG, "%s: fclose fallo", donde);
+    camera_sd_bus_unlock();
+    sd_reader_cerrar();
+}
+
 esp_err_t ota_pantalla_bin(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
@@ -1049,7 +1072,15 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
     }
     const bool existe = (stat(m->ruta, &st) == 0 && S_ISREG(st.st_mode) &&
                          st.st_size > 0);
-    if (existe) f = fopen(m->ruta, "rb");
+    if (existe) {
+        /* #12 de la auditoria SD (20-dic-2026): el lector se registra DENTRO
+         * del cerrojo, antes de soltarlo. Antes se abria el fichero, se soltaba
+         * el bus y se registraba despues: en ese hueco "Soltar tarjeta" veia
+         * 0 lectores y podia desmontar con el FILE* abierto. */
+        sd_reader_abrir();
+        f = fopen(m->ruta, "rb");
+        if (!f) sd_reader_cerrar();
+    }
     camera_sd_bus_unlock();
     if (!f) {
         victron_ble_escanear(true);
@@ -1057,14 +1088,8 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
                               "no hay firmware para ese modelo", false);
     }
 
-    /* EL LECTOR SE REGISTRA CON EL FICHERO YA ABIERTO, Y VALE PARA TODOS LOS
-     * CAMINOS (R-04 de la verificacion del 29-nov-2026). H-4 pedia que "Soltar
-     * tarjeta" no desmonte debajo de un fichero abierto; A4-05 movio el alta al
-     * camino de la tarjeta y dejo una ventana (fopen -> alta) con el fichero
-     * abierto y sin contar. Ahora el alta va aqui y el cierre en cada camino que
-     * cierra el FILE*: RAM, "sin memoria" y tarjeta. pantalla_ram_tomar() hace
-     * su propio par anidado alrededor de la lectura: el contador los admite. */
-    sd_reader_abrir();
+    /* A partir de aqui el lector esta registrado hasta el cierre, en todos los
+     * caminos (RAM, sin memoria y tarjeta). */
 
     /* CAMINO RAPIDO: si el .bin esta (o se puede tener) en PSRAM, se manda de
      * ahi y no se toca la tarjeta. Ver pantalla_ram_tomar(). */
@@ -1077,10 +1102,7 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
              * tarjeta), asi que su FILE* se cierra ANTES de servir: a partir
              * de aqui solo se manda la copia de PSRAM y la tarjeta queda
              * libre para la camara. */
-            const bool got = camera_sd_bus_lock_wait(5000);
-            fclose(f);
-            if (got) camera_sd_bus_unlock();
-            sd_reader_cerrar();   /* R-04: el alta de arriba, cerrada aqui */
+            pantalla_cerrar_lector(f, "bin ram");
 
             const int64_t t0 = esp_timer_get_time();
             char cab[160];
@@ -1133,13 +1155,26 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
     if (!buf) {
         /* R-04: el lector YA esta registrado (alta al abrir el fichero). */
         victron_ble_escanear(true);
-        const bool got_lock = camera_sd_bus_lock_wait(5000);
-        if (!got_lock) ESP_LOGW(TAG, "bin %s: fclose sin cerrojo SD tras 5 s", m->nombre);
-        fclose(f);
-        if (got_lock) camera_sd_bus_unlock();
-        sd_reader_cerrar();
+        pantalla_cerrar_lector(f, "bin sin memoria");
         return pantalla_error(req, "500 Internal Server Error",
                               "sin memoria para servir el firmware", false);
+    }
+
+    /* SI EL CAMINO DE RAM SE QUEDO A MEDIAS, f esta desplazado: rebobinar antes
+     * de servir desde la tarjeta. Antes se empezaba en el offset parcial y la
+     * descarga salia mal/truncada (auditoria 20-dic-2026, hallazgo 6). */
+    {
+        bool rewound = false;
+        if (camera_sd_bus_lock(3000)) {
+            rewound = (fseek(f, 0, SEEK_SET) == 0);
+            camera_sd_bus_unlock();
+        }
+        if (!rewound) {
+            free(buf);
+            pantalla_cerrar_lector(f, "bin rebobinar");
+            return pantalla_error(req, "500 Internal Server Error",
+                                  "no he podido leer el firmware", false);
+        }
     }
 
     /* EL LECTOR YA ESTA REGISTRADO DESDE ANTES DEL CAMINO DE LA RAM (R-04): si
@@ -1224,11 +1259,7 @@ esp_err_t ota_pantalla_bin(httpd_req_t *req)
                  (unsigned)(ms_total > 0 ? (((enviado * 1000) / 1024) / (uint64_t)ms_total) : 0));
     }
 
-    const bool got_lock = camera_sd_bus_lock_wait(5000);
-    if (!got_lock) ESP_LOGW(TAG, "bin %s: fclose sin cerrojo SD tras 5 s", m->nombre);
-    if (fclose(f) != 0) ESP_LOGW(TAG, "bin %s: fclose fallo", m->nombre);
-    if (got_lock) camera_sd_bus_unlock();
-    sd_reader_cerrar();
+    pantalla_cerrar_lector(f, "bin tarjeta");
     free(buf);
     victron_ble_escanear(true);   /* A1-04/A4-02: reanudar en TODAS las salidas */
 

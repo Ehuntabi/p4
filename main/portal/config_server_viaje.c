@@ -28,6 +28,7 @@
 #include "config_server_auth.h"
 #include "contrato_app.h"    /* viaje_campos_que_faltan: probado en el CI sin placa */
 #include "camera.h"          /* camera_sd_bus_lock: serializar con el GDMA */
+#include "sd_safe.h"         /* sd_stat: stat suelto con el cerrojo del bus */
 #include "datalogger.h"      /* datalogger_sd_montada: reparacion del viaje al arrancar */
 #include "cJSON.h"
 #include "data/dashboard_state.h"
@@ -54,6 +55,7 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <errno.h>
 #include <ctype.h>   /* isxdigit: decodificar la query de /data/viajes */
 #include <dirent.h>
@@ -860,13 +862,13 @@ static bool carpeta_fuera_de_la_tarjeta(const char *carpeta)
                       "conclusiones", carpeta, strerror(errno));
         return false;
     }
-    DIR *d = opendir(VIAJES_DIR);
+    DIR *d = sd_opendir(VIAJES_DIR);
     if (!d) {
         ESP_LOGW(TAG, "el directorio de viajes no se puede abrir (%s): no saco "
                       "conclusiones", strerror(errno));
         return false;
     }
-    closedir(d);
+    sd_closedir(d);
     return true;
 }
 
@@ -1048,7 +1050,7 @@ void viaje_reparar_al_arrancar(void)
     }
 
     struct stat st;
-    if (stat(carpeta, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (sd_stat(carpeta, &st, 3000) && S_ISDIR(st.st_mode)) {
         /* ¿EL VIAJE YA ESTA CERRADO DE HECHO? (08-nov-2026)
          *
          * El cierre escribe resumen.txt en la tarjeta y DESPUES limpia la NVS.
@@ -1061,7 +1063,7 @@ void viaje_reparar_al_arrancar(void)
         char res[sizeof(VIAJES_DIR) + 256 + 32];
         snprintf(res, sizeof(res), "%s/resumen.txt", carpeta);
         struct stat st_res;
-        if (stat(res, &st_res) == 0) {
+        if (sd_stat(res, &st_res, 3000)) {
             ESP_LOGW(TAG, "viaje abierto en NVS (%s) pero con resumen.txt: se "
                           "cerro y la NVS no llego a olvidarlo. Limpio el estado",
                      carpeta);
@@ -1087,7 +1089,7 @@ void viaje_reparar_al_arrancar(void)
      * (<fecha>_<destino nuevo>, misma fecha, mismo guion). */
     char otra[RUTA_MAX];
     snprintf(otra, sizeof(otra), VIAJES_DIR "/" MARCA_DESCARTADO "%s", base);
-    if (stat(otra, &st) == 0) {
+    if (sd_stat(otra, &st, 3000)) {
         ESP_LOGW(TAG, "viaje abierto en NVS pero la carpeta se aparto (%s): "
                       "limpio el estado", otra);
     } else {
@@ -1102,14 +1104,21 @@ void viaje_reparar_al_arrancar(void)
 
         bool hallado = false;
         if (pref[0]) {
-            DIR *d = opendir(VIAJES_DIR);
+            DIR *d = sd_opendir(VIAJES_DIR);
             if (d) {
                 struct dirent *e;
-                while ((e = readdir(d))) {
-                    if (strncmp(e->d_name, pref, np) == 0 &&
-                        strcmp(e->d_name, base) != 0) { hallado = true; break; }
+                /* C7: el barrido tambien va bajo el cerrojo (antes solo el
+                 * opendir); el SD no tiene por que estar despierto aun, pero
+                 * se serializa igual que todo lo demas. */
+                const bool g = camera_sd_bus_lock(3000);
+                if (g) {
+                    while ((e = readdir(d))) {
+                        if (strncmp(e->d_name, pref, np) == 0 &&
+                            strcmp(e->d_name, base) != 0) { hallado = true; break; }
+                    }
                 }
-                closedir(d);
+                sd_closedir(d);
+                if (g) camera_sd_bus_unlock();
             }
         }
         if (hallado)
@@ -1156,7 +1165,7 @@ static void marcar_huerfanas(const char *abierta)
     base_abierta = base_abierta ? base_abierta + 1 : abierta;
 
     if (!camera_sd_bus_lock(5000)) return;
-    DIR *d = opendir(VIAJES_DIR);
+    DIR *d = sd_opendir(VIAJES_DIR);
     if (!d) { camera_sd_bus_unlock(); return; }
     int marcadas = 0;
     struct dirent *ent;
@@ -1200,7 +1209,7 @@ static void marcar_huerfanas(const char *abierta)
         fsync(fileno(f));   /* es una marca: no puede quedarse en la cache */
         if (fclose(f) == 0) marcadas++;
     }
-    closedir(d);
+    sd_closedir(d);
     camera_sd_bus_unlock();
     if (marcadas) ESP_LOGW(TAG, "%d carpeta(s) de viaje que se quedaron sin poder "
                                 "cerrarse: marcadas como INCOMPLETO", marcadas);
@@ -1420,9 +1429,16 @@ static bool diario_en(const char *carpeta, const char *cuando,
     char ruta[RUTA_MAX];
     snprintf(ruta, sizeof(ruta), "%s/eventos.csv", carpeta);
 
-    bool nuevo = true;
+    /* Solo ENOENT o fichero vacio implican cabecera; un EIO no puede meter una
+     * cabecera en medio del CSV (auditoria SD del 20-dic-2026, I5). */
     struct stat st;
-    if (stat(ruta, &st) == 0 && st.st_size > 0) nuevo = false;
+    errno = 0;
+    const bool existe = (stat(ruta, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        ESP_LOGW(TAG, "stat %s fallo (%s): no escribo el diario ahora", ruta, strerror(errno));
+        return false;
+    }
+    bool nuevo = (!existe || st.st_size == 0);
 
     FILE *f = fopen(ruta, "a");
     if (!f) { ESP_LOGW(TAG, "no puedo escribir %s", ruta); return false; }
@@ -1446,7 +1462,11 @@ static bool diario_en(const char *carpeta, const char *cuando,
      * descriptor, no sobre el buffer de stdio del FILE*, asi que sin esto el
      * dato seguia en RAM y el fsync no aseguraba nada -- el volcado real
      * ocurria en el fclose, ya sin fsync detras. */
-    fflush(f);
+    if (fflush(f) != 0) {
+        ESP_LOGW(TAG, "fflush fallo en %s (disco lleno?)", ruta);
+        fclose(f);
+        return false;
+    }
     if (fsync(fileno(f)) != 0) {
         ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
         fclose(f);
@@ -3544,7 +3564,7 @@ static esp_err_t op_fin(httpd_req_t *req, const cJSON *j, uint32_t id)
 static int borrar_arbol(const char *ruta, int nivel, int *f_fich, int *f_dir)
 {
     if (nivel > 4) { if (f_dir) (*f_dir)++; return 1; }
-    DIR *d = opendir(ruta);
+    DIR *d = sd_opendir(ruta);
     if (!d) {
         if (remove(ruta) == 0) return 0;        /* era un fichero */
         if (f_fich) (*f_fich)++;                /* un fichero que no se pudo borrar */
@@ -3559,7 +3579,7 @@ static int borrar_arbol(const char *ruta, int nivel, int *f_fich, int *f_dir)
         if (n < 0 || n >= (int)sizeof(hijo)) { fallos++; if (f_dir) (*f_dir)++; continue; }
         fallos += borrar_arbol(hijo, nivel + 1, f_fich, f_dir);
     }
-    closedir(d);
+    sd_closedir(d);
     if (rmdir(ruta) != 0) { fallos++; if (f_dir) (*f_dir)++; }
     return fallos;
 }
@@ -4039,14 +4059,26 @@ static bool csv_por_tipo(const char *carpeta, const char *tipo,
     }
 
     bool poner_cab = true;
+    errno = 0;
     FILE *f = fopen(ruta, "r");
     if (f) {
         char primera[512] = {0};
         if (fgets(primera, sizeof(primera), f)) {
             primera[strcspn(primera, "\r\n")] = 0;
             if (strcmp(primera, cab) == 0) poner_cab = false;
+        } else if (ferror(f)) {
+            ESP_LOGW(TAG, "no puedo leer la cabecera de %s; no escribo", ruta);
+            fclose(f);
+            return false;
         }
-        fclose(f);
+        if (fclose(f) != 0) {
+            ESP_LOGW(TAG, "no puedo cerrar %s tras leer la cabecera", ruta);
+            return false;
+        }
+    } else if (errno != ENOENT) {
+        ESP_LOGW(TAG, "no puedo abrir %s para leer (%s); no escribo",
+                 ruta, strerror(errno));
+        return false;
     }
 
     f = fopen(ruta, "a");
@@ -4071,7 +4103,11 @@ static bool csv_por_tipo(const char *carpeta, const char *tipo,
      * disco lleno, los fprintf de arriba solo llenan un buffer. Y fsync antes,
      * para que no se quede en la cache de la tarjeta despues de haberle dicho
      * al satelite que estaba guardado. */
-    fflush(f);   /* ver la nota de diario_en(): fsync no vacia el buffer de stdio */
+    if (fflush(f) != 0) {   /* ver la nota de diario_en(): fsync no vacia stdio */
+        ESP_LOGW(TAG, "fflush fallo en %s (disco lleno?)", ruta);
+        fclose(f);
+        return false;
+    }
     if (fsync(fileno(f)) != 0) {
         ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
         fclose(f);
@@ -4458,6 +4494,66 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
         return ESP_OK;
     }
 
+    /* ── HISTORICO EN NVS ANTES DE MARCAR EL ID COMO APLICADO ────────────────
+     *
+     * El apunte ya esta en la SD. Ahora se guarda en el historico de la NVS
+     * (repostajes/compras de bombona) y, si la NVS no lo acepta, se deshace la
+     * fila de la SD y se contesta 507 SIN marcar el id: el reintento del
+     * satelite lo aplica entero. Antes esto iba DESPUES del commit y se
+     * contestaba 200 aunque fallara; el reintento salia por id_ya_aplicado() y
+     * el apunte no llegaba nunca a la NVS (I1, auditoria 20-dic-2026). */
+    bool hist_nvs_ok = true;
+    if (!strcmp(tipo, "bombona")) {
+        uint32_t ep = 0;
+        if (bombona_csv_hora(cuando, &ep)) {
+            long cuantas = 1;
+            const cJSON *jc = cJSON_GetObjectItem(jd, "cuantas");
+            if (cJSON_IsNumber(jc)) {
+                double v = jc->valuedouble;
+                if (v >= 1.0 && v <= 99.0) cuantas = (long)v;
+            } else if (cJSON_IsString(jc)) {
+                long v = strtol(jc->valuestring, NULL, 10);
+                if (v >= 1 && v <= 99) cuantas = v;
+            }
+            double precio = numero_de(jd, "precio", NULL);
+            if (precio < 0.0) precio = 0.0;
+            char moneda[8];
+            moneda_de_datos(jd, moneda, sizeof moneda);
+            if (!bombonas_compra_apuntar(ep, (unsigned)cuantas, (float)precio, moneda))
+                hist_nvs_ok = false;
+        }
+    } else if (!strcmp(tipo, "repostaje")) {
+        uint32_t ep = 0;
+        if (apunte_csv_hora(cuando, &ep)) {
+            double litros  = numero_de(jd, "litros", NULL);
+            double importe = numero_de(jd, "importe", NULL);
+            double kmd     = numero_de(jd, "km", NULL);
+            uint32_t km = (kmd > 0.0 && kmd < 2000000.0) ? (uint32_t)(kmd + 0.5) : 0u;
+            char moneda[8];
+            moneda_de_datos(jd, moneda, sizeof moneda);
+            if (!repostajes_apuntar(ep, km, (float)litros, (float)importe, moneda))
+                hist_nvs_ok = false;
+        }
+    }
+    if (!hist_nvs_ok) {
+        bool d_ev   = marca_deshacer(ruta_ev, marca_ev);
+        bool d_tipo = marca_deshacer(ruta_tipo, marca_tipo);
+        bool d_pun  = (marca_pun < 0) || marca_deshacer(ruta_pun, marca_pun);
+        camera_sd_bus_unlock();
+        if (!d_ev || !d_tipo || !d_pun)
+            ESP_LOGE(TAG, "no pude deshacer del todo la fila '%s' tras fallar la NVS "
+                          "del historico (%s=%d, %s=%d, %s=%d)",
+                     tipo, ruta_ev, (int)d_ev, ruta_tipo, (int)d_tipo,
+                     ruta_pun, (int)d_pun);
+        anota_fallo_nvs();
+        ESP_LOGE(TAG, "la NVS no acepta el historico de '%s': deshago la fila de la "
+                      "SD y devuelvo 507 para que el reintento lo aplique entero",
+                 tipo);
+        httpd_resp_set_status(req, "507 Insufficient Storage");
+        responde_sin_sitio_nvs(req, "no se ha podido guardar el apunte en el historico NVS");
+        return ESP_OK;
+    }
+
     /* Los totales, el contador de aplicados y la marca de dedupe (el
      * anillo de estado_set) van AHORA en el MISMO handle y un unico
      * nvs_commit, no en tres aperturas independientes como antes. Con tres
@@ -4560,50 +4656,7 @@ static esp_err_t op_registro(httpd_req_t *req, const cJSON *j, uint32_t id)
     }
     camera_sd_bus_unlock();   /* se tenia desde la marca: ver el comentario de B3 */
 
-    /* COMPRA DE BOMBONA: tambien a la NVS (pedido del dueno, 06-dic-2026). La
-     * tarjeta ya tiene el bombonas.csv del viaje/historial y el diario; aqui
-     * queda una copia que sobrevive a cambiar la tarjeta. Se hace con el apunte
-     * YA confirmado: si algo de arriba fallo, el satelite reintenta y esta linea
-     * se ejecuta una sola vez (el id aplicado hace salir antes al reintento). */
-    if (!strcmp(tipo, "bombona")) {
-        uint32_t ep = 0;
-        if (bombona_csv_hora(cuando, &ep)) {
-            long cuantas = 1;
-            const cJSON *jc = cJSON_GetObjectItem(jd, "cuantas");
-            if (cJSON_IsNumber(jc)) {
-                double v = jc->valuedouble;
-                if (v >= 1.0 && v <= 99.0) cuantas = (long)v;
-            } else if (cJSON_IsString(jc)) {
-                long v = strtol(jc->valuestring, NULL, 10);
-                if (v >= 1 && v <= 99) cuantas = v;
-            }
-            double precio = numero_de(jd, "precio", NULL);
-            if (precio < 0.0) precio = 0.0;
-            char moneda[8];
-            moneda_de_datos(jd, moneda, sizeof moneda);
-            bombonas_compra_apuntar(ep, (unsigned)cuantas, (float)precio, moneda);
-        }
-    }
-
-    /* REPOSTAJE: tambien a la NVS (pedido del dueno, 06-dic-2026), por el
-     * mismo motivo que la bombona: la tarjeta puede fallar o cambiarse y el
-     * historico de repostajes no puede depender de ella. El apunte ya esta
-     * confirmado en la SD cuando se llega aqui; un reintento sale antes por el
-     * anillo de dedupe y no duplica la fila de la NVS. */
-    if (!strcmp(tipo, "repostaje")) {
-        uint32_t ep = 0;
-        if (apunte_csv_hora(cuando, &ep)) {
-            double litros  = numero_de(jd, "litros", NULL);
-            double importe = numero_de(jd, "importe", NULL);
-            double kmd     = numero_de(jd, "km", NULL);
-            uint32_t km = (kmd > 0.0 && kmd < 2000000.0) ? (uint32_t)(kmd + 0.5) : 0u;
-            char moneda[8];
-            moneda_de_datos(jd, moneda, sizeof moneda);
-            repostajes_apuntar(ep, km, (float)litros, (float)importe, moneda);
-        }
-    }
-
-    ESP_LOGI(TAG, "apunte '%s' guardado en %s", tipo, carpeta);
+    ESP_LOGI(TAG, "apunte '%s' guardado en %s (SD + NVS)", tipo, carpeta);
     responde_con_hueco(req, "ok");
     return ESP_OK;
 }
@@ -4687,27 +4740,36 @@ static bool cambios_csv_en(const char *ruta, const char *cuando, uint32_t epoch)
         if (b.cambios[i] < epoch && b.cambios[i] > prev) prev = b.cambios[i];
 
     struct stat st;
-    const bool nuevo = !(stat(ruta, &st) == 0 && st.st_size > 0);
+    errno = 0;
+    const bool existe = (stat(ruta, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        ESP_LOGW(TAG, "stat %s fallo (%s): no escribo el cambio", ruta, strerror(errno));
+        return false;
+    }
+    const bool nuevo = (!existe || st.st_size == 0);
 
     FILE *f = fopen(ruta, "a");
     if (!f) { ESP_LOGW(TAG, "no puedo escribir %s", ruta); return false; }
-    if (nuevo) fprintf(f, "fecha_hora,dias_de_la_anterior\n");
-    if (prev) {
-        const double dias = (double)(epoch - prev) / 86400.0;
-        fprintf(f, "%s,%.1f\n", cuando, dias);
-    } else {
-        fprintf(f, "%s,\n", cuando);
+    bool ok = true;
+    if (nuevo && fprintf(f, "fecha_hora,dias_de_la_anterior\n") < 0) ok = false;
+    if (ok) {
+        if (prev) {
+            const double dias = (double)(epoch - prev) / 86400.0;
+            if (fprintf(f, "%s,%.1f\n", cuando, dias) < 0) ok = false;
+        } else {
+            if (fprintf(f, "%s,\n", cuando) < 0) ok = false;
+        }
     }
     /* fflush + fsync + fclose: fclose es quien delata un disco lleno y fsync
      * quien impide que la fila se quede en la cache de la tarjeta (mismo motivo
      * que diario_en y csv_por_tipo). */
-    fflush(f);
-    if (fsync(fileno(f)) != 0) {
+    if (ok && fflush(f) != 0) ok = false;
+    if (ok && fsync(fileno(f)) != 0) {
         ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
-        fclose(f);
-        return false;
+        ok = false;
     }
-    return (fclose(f) == 0);
+    if (fclose(f) != 0) ok = false;
+    return ok;
 }
 
 /* ── EL ARCHIVO DE TODOS LOS APUNTES (11-dic-2026) ───────────────────────────
@@ -4723,40 +4785,130 @@ static bool cambios_csv_en(const char *ruta, const char *cuando, uint32_t epoch)
  *
  * La clave para no repetir es fecha + tipo, como en todo el proyecto. */
 #define ARCHIVO_RUTA VEHICULO_DIR "/apuntes.csv"
-#define ARCHIVO_LEER_MAX (64 * 1024)   /* el archivo crece ~100 B por apunte */
+
+/* INDICE EN RAM (I3/#18, auditoria 20-dic-2026). Antes se releian hasta 64 KB
+ * del fichero por CADA apunte, y por encima del tope se dejaba de deduplicar.
+ * Ahora se lee el archivo UNA vez (cuando cambia su tamano) y se guarda el
+ * hash FNV-1a de 64 bits de cada clave "fecha,tipo"; cada apunte nuevo solo
+ * consulta ese indice y lo amplia. Sin tope de 64 KB: si el fichero crece,
+ * el indice crece con el (8 B por apunte). */
+static struct {
+    uint64_t *hashes;
+    size_t    n, cap;
+    off_t     tam;
+    bool      cargado;
+} s_archivo_idx;
+
+static uint64_t archivo_hash_bytes(uint64_t h, const char *s, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        h ^= (uint8_t)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t archivo_clave_hash(const char *fecha, size_t nf,
+                                   const char *tipo, size_t nt)
+{
+    uint64_t h = 1469598103934665603ULL;
+    h = archivo_hash_bytes(h, fecha, nf);
+    h = archivo_hash_bytes(h, ",", 1);
+    h = archivo_hash_bytes(h, tipo, nt);
+    return h;
+}
+
+static bool archivo_idx_add(uint64_t h)
+{
+    if (s_archivo_idx.n == s_archivo_idx.cap) {
+        size_t ncap = s_archivo_idx.cap ? s_archivo_idx.cap * 2 : 64;
+        uint64_t *nh = realloc(s_archivo_idx.hashes, ncap * sizeof(*nh));
+        if (!nh) return false;
+        s_archivo_idx.hashes = nh;
+        s_archivo_idx.cap = ncap;
+    }
+    s_archivo_idx.hashes[s_archivo_idx.n++] = h;
+    return true;
+}
+
+static bool archivo_idx_contiene(uint64_t h)
+{
+    for (size_t i = 0; i < s_archivo_idx.n; ++i)
+        if (s_archivo_idx.hashes[i] == h) return true;
+    return false;
+}
+
+/* Relee el archivo entero para reconstruir el indice. Devuelve false si no
+ * se pudo leer/cerrar: en ese caso NO se apunta nada (antes se añadia cabecera
+ * o fila aunque la lectura hubiera fallado, I3/I5). Se llama con el cerrojo
+ * de la SD ya tomado. */
+static bool archivo_idx_cargar(off_t tam)
+{
+    FILE *f = fopen(ARCHIVO_RUTA, "r");
+    if (!f) {
+        ESP_LOGW(TAG, "no puedo leer %s para indexar: %s", ARCHIVO_RUTA, strerror(errno));
+        return false;
+    }
+    s_archivo_idx.n = 0;
+    s_archivo_idx.cargado = false;
+    char linea[512];
+    bool primera = true, ok = true;
+    while (fgets(linea, sizeof linea, f)) {
+        size_t len = strlen(linea);
+        if (primera) {
+            primera = false;
+            if (strncmp(linea, "fecha_hora,tipo,", 16) == 0) continue;
+            /* Sin cabecera: se procesa como una fila mas (no se inventa). */
+        }
+        /* Una fila mas larga que el buffer: se consume el resto para no
+         * confundir su continuacion con otra fila. */
+        if (len == sizeof(linea) - 1 && linea[len - 1] != '\n') {
+            int c;
+            while ((c = fgetc(f)) != EOF && c != '\n') { }
+        }
+        const char *c1 = memchr(linea, ',', len);
+        if (!c1) continue;
+        const char *p = c1 + 1;
+        const char *c2 = memchr(p, ',', len - (size_t)(p - linea));
+        if (!c2) continue;
+        uint64_t h = archivo_clave_hash(linea, (size_t)(c1 - linea),
+                                        p, (size_t)(c2 - p));
+        if (!archivo_idx_add(h)) { ok = false; break; }
+    }
+    if (ferror(f)) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        s_archivo_idx.n = 0;
+        ESP_LOGW(TAG, "indice de %s incompleto: no archivo el apunte", ARCHIVO_RUTA);
+        return false;
+    }
+    s_archivo_idx.tam = tam;
+    s_archivo_idx.cargado = true;
+    return true;
+}
 
 static void archivar_apunte(const char *cuando, const char *tipo, const cJSON *jd)
 {
-    FILE *f = fopen(ARCHIVO_RUTA, "r");
-    char *contenido = NULL;
-    long leido = 0;
-    if (f) {
-        if (fseek(f, 0, SEEK_END) == 0) {
-            leido = ftell(f);
-            rewind(f);
-            if (leido > 0 && leido <= ARCHIVO_LEER_MAX) {
-                contenido = heap_caps_malloc((size_t)leido + 1,
-                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (!contenido) contenido = malloc((size_t)leido + 1);
-                if (contenido) {
-                    const size_t n = fread(contenido, 1, (size_t)leido, f);
-                    contenido[n] = 0;
-                    leido = (long)n;
-                }
-            }
-        }
-        fclose(f);
-    }
+    const size_t ncuando = strlen(cuando), ntipo = strlen(tipo);
+    const uint64_t clave = archivo_clave_hash(cuando, ncuando, tipo, ntipo);
 
-    if (contenido && apunte_archivo_ya_esta(contenido, (size_t)leido, cuando, tipo)) {
-        free(contenido);
-        return;                       /* ya estaba: no se repite */
+    struct stat st;
+    errno = 0;
+    const bool existe = (stat(ARCHIVO_RUTA, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        ESP_LOGW(TAG, "stat %s fallo (%s): no archivo el apunte",
+                 ARCHIVO_RUTA, strerror(errno));
+        return;
     }
-    free(contenido);
-    if (leido > ARCHIVO_LEER_MAX) {
-        ESP_LOGW(TAG, "el archivo %s pasa de %d KB: no lo miro, apunto la fila",
-                 ARCHIVO_RUTA, ARCHIVO_LEER_MAX / 1024);
+    const off_t tam = existe ? st.st_size : 0;
+    if (tam == 0) {
+        s_archivo_idx.n = 0;
+        s_archivo_idx.tam = 0;
+        s_archivo_idx.cargado = true;
+    } else if (!s_archivo_idx.cargado || s_archivo_idx.tam != tam) {
+        if (!archivo_idx_cargar(tam)) return;
     }
+    if (archivo_idx_contiene(clave)) return;   /* ya estaba: no se repite */
 
     apunte_archivo_t a;
     memset(&a, 0, sizeof a);
@@ -4782,18 +4934,33 @@ static void archivar_apunte(const char *cuando, const char *tipo, const cJSON *j
         return;
     }
 
-    f = fopen(ARCHIVO_RUTA, "a");
+    /* La cabecera, SOLO si el fichero no existia o estaba vacio segun stat
+     * (tam), no segun lo que se hubiera podido leer: un EIO no debe meter una
+     * cabecera en medio del CSV (I3/I5). */
+    const bool nuevo = (tam == 0);
+    FILE *f = fopen(ARCHIVO_RUTA, "a");
     if (!f) {
         ESP_LOGW(TAG, "no puedo abrir %s para archivar el apunte", ARCHIVO_RUTA);
         return;
     }
-    /* La cabecera, si el fichero es nuevo (o quedo vacio por un corte). */
-    bool nuevo = true;
-    if (leido > 0) nuevo = false;
-    if (nuevo) fputs(APUNTE_ARCHIVO_CABECERA, f);
-    fputs(fila, f);
-    if (fflush(f) != 0) ESP_LOGW(TAG, "fflush fallo archivando el apunte %s", cuando);
-    if (fclose(f) != 0) ESP_LOGW(TAG, "fclose fallo archivando el apunte %s", cuando);
+    bool ok = true;
+    if (nuevo && fputs(APUNTE_ARCHIVO_CABECERA, f) == EOF) ok = false;
+    if (ok && fputs(fila, f) == EOF) ok = false;
+    if (ok && fflush(f) != 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        ESP_LOGW(TAG, "escritura incompleta archivando el apunte %s", cuando);
+        s_archivo_idx.cargado = false;   /* reconstruir la proxima vez */
+        return;
+    }
+    if (!archivo_idx_add(clave)) {
+        /* La fila ya esta en la tarjeta; si no hay RAM para el indice se
+         * reconstruye en el proximo apunte para no duplicarla. */
+        s_archivo_idx.cargado = false;
+        return;
+    }
+    s_archivo_idx.tam = tam + (nuevo ? (off_t)strlen(APUNTE_ARCHIVO_CABECERA) : 0)
+                            + (off_t)strlen(fila);
 }
 
 esp_err_t apunte_manual_guardar(apunte_manual_tipo_t tipo,
@@ -5079,32 +5246,15 @@ static void xml_escapa(const char *in, char *out, size_t n)
  * poner el nuevo y borrar el .bak; si falla, se restaura el viejo. */
 static bool publicar_tmp(const char *tmp, const char *destino)
 {
-    struct stat st;
-    if (stat(destino, &st) != 0) {
-        if (rename(tmp, destino) == 0) return true;
-        ESP_LOGE(TAG, "no he podido renombrar %s a %s", tmp, destino);
-        remove(tmp);
+    /* Mismo baile .bak -> nuevo -> borrar .bak que el resto, pero con
+     * recuperacion al principio: si un corte dejo el bueno en .bak, se
+     * devuelve antes de publicar (I7, auditoria SD del 20-dic-2026). */
+    const fs_pub_resultado_t pub = fs_publicar_tmp(tmp, destino);
+    if (pub != FS_PUB_OK) {
+        ESP_LOGE(TAG, "no he podido publicar %s: %s", destino,
+                 fs_publicar_texto(pub));
         return false;
     }
-    char bak[RUTA_MAX + 8];
-    if (snprintf(bak, sizeof(bak), "%s.bak", destino) >= (int)sizeof(bak)) {
-        remove(tmp);
-        return false;
-    }
-    remove(bak);                          /* resto de un intento anterior */
-    if (rename(destino, bak) != 0) {      /* 1) apartar el viejo */
-        ESP_LOGW(TAG, "no he podido apartar %s: se queda el mapa anterior", destino);
-        remove(tmp);
-        return false;
-    }
-    if (rename(tmp, destino) != 0) {      /* 2) poner el nuevo */
-        ESP_LOGE(TAG, "no he podido poner %s: restauro el anterior", destino);
-        if (rename(bak, destino) != 0)
-            ESP_LOGE(TAG, "OJO: el mapa anterior se quedo en %s", bak);
-        remove(tmp);
-        return false;
-    }
-    remove(bak);                          /* 3) ya no hace falta */
     return true;
 }
 
@@ -5183,7 +5333,17 @@ bool viaje_gpx_generar(const char *carpeta)
 
     /* 2) El recorrido. */
     int n_punto = 0;
+    errno = 0;
     FILE *fr = fopen(ruta_in, "r");
+    if (!fr && errno != ENOENT) {
+        /* ruta.csv existe pero no se puede abrir (EIO): NO se publica un GPX
+         * sin recorrido que sustituya al bueno (I7). */
+        ESP_LOGW(TAG, "no puedo abrir %s (%s): no publico el mapa",
+                 ruta_in, strerror(errno));
+        fclose(ft);
+        remove(tmp);
+        return false;
+    }
     if (fr) {
         fprintf(ft, "  <trk><name>recorrido</name><trkseg>\n");
         char linea[256];
@@ -5221,7 +5381,12 @@ bool viaje_gpx_generar(const char *carpeta)
         }
     }
     fprintf(ft, "</gpx>\n");
-    fflush(ft);
+    if (fflush(ft) != 0) {
+        ESP_LOGW(TAG, "fflush fallo en %s", tmp);
+        fclose(ft);
+        remove(tmp);
+        return false;
+    }
     if (fsync(fileno(ft)) != 0) { fclose(ft); remove(tmp); return false; }
     if (fclose(ft) != 0) { remove(tmp); return false; }
 
@@ -5261,7 +5426,15 @@ static void fila_telemetria(const char *carpeta, const struct tm *tm_l)
     snprintf(ruta, sizeof(ruta), "%s/telemetria_%s.csv", carpeta, dia);
 
     struct stat st;
-    bool nuevo = !(stat(ruta, &st) == 0 && st.st_size > 0);
+    errno = 0;
+    const bool existe = (stat(ruta, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        anota_fallo_escritura();
+        ESP_LOGW(TAG, "stat %s fallo (%s): no escribo telemetria",
+                 ruta, strerror(errno));
+        return;
+    }
+    bool nuevo = (!existe || st.st_size == 0);
 
     FILE *f = fopen(ruta, "a");
     if (!f) {
@@ -5300,9 +5473,12 @@ static void fila_telemetria(const char *carpeta, const struct tm *tm_l)
     /* El aviso solo se borra si la fila HA LLEGADO ENTERA: con el fsync fallido
      * y el fclose bien, antes se ponia a cero y el icono quedaba verde con la
      * tarjeta fallando (revision del 13-oct-2026). */
-    fflush(f);   /* ver la nota de diario_en(): fsync no vacia el buffer de stdio */
-    bool ok = (fsync(fileno(f)) == 0);
-    if (!ok) ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
+    bool ok = (fflush(f) == 0);   /* ver la nota de diario_en(): fsync no vacia stdio */
+    if (!ok) ESP_LOGW(TAG, "fflush fallo en %s (disco lleno?)", ruta);
+    if (ok && fsync(fileno(f)) != 0) {
+        ok = false;
+        ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
+    }
     if (fclose(f) != 0) {
         ok = false;
         ESP_LOGW(TAG, "%s no se escribio bien (disco lleno?)", ruta);
@@ -5316,7 +5492,15 @@ static void fila_contadores(const char *carpeta, const struct tm *tm_l)
     snprintf(ruta, sizeof(ruta), "%s/contadores.csv", carpeta);
 
     struct stat st;
-    bool nuevo = !(stat(ruta, &st) == 0 && st.st_size > 0);
+    errno = 0;
+    const bool existe = (stat(ruta, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        anota_fallo_escritura();
+        ESP_LOGW(TAG, "stat %s fallo (%s): no escribo contadores",
+                 ruta, strerror(errno));
+        return;
+    }
+    bool nuevo = (!existe || st.st_size == 0);
 
     FILE *f = fopen(ruta, "a");
     if (!f) {
@@ -5347,9 +5531,12 @@ static void fila_contadores(const char *carpeta, const struct tm *tm_l)
     /* fsync antes de fclose: sin el, un corte de corriente en los segundos
      * siguientes deja la fila en la cache de la tarjeta (auditoria del
      * 13-oct-2026: no habia ni un fsync en el firmware). */
-    fflush(f);   /* ver la nota de diario_en(): fsync no vacia el buffer de stdio */
-    bool ok = (fsync(fileno(f)) == 0);
-    if (!ok) ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
+    bool ok = (fflush(f) == 0);   /* ver la nota de diario_en(): fsync no vacia stdio */
+    if (!ok) ESP_LOGW(TAG, "fflush fallo en %s (disco lleno?)", ruta);
+    if (ok && fsync(fileno(f)) != 0) {
+        ok = false;
+        ESP_LOGW(TAG, "fsync fallo en %s (disco lleno?)", ruta);
+    }
     if (fclose(f) != 0) {
         ok = false;
         ESP_LOGW(TAG, "%s no se escribio bien (disco lleno?)", ruta);
@@ -5391,7 +5578,16 @@ static bool ruta_volcar(const char *carpeta)
     char ruta[RUTA_MAX];
     snprintf(ruta, sizeof(ruta), "%s/ruta.csv", carpeta);
     struct stat st;
-    bool nuevo = !(stat(ruta, &st) == 0 && st.st_size > 0);
+    /* Solo ENOENT o fichero vacio implican cabecera; un EIO no debe meter una
+     * cabecera en medio del CSV (I5). */
+    errno = 0;
+    const bool existe = (stat(ruta, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        anota_fallo_escritura();
+        ESP_LOGW(TAG, "stat %s fallo (%s): no vuelco la ruta", ruta, strerror(errno));
+        return false;
+    }
+    bool nuevo = (!existe || st.st_size == 0);
 
     FILE *f = fopen(ruta, "a");
     if (!f) {                              /* se reintenta en el siguiente tick */
@@ -5405,7 +5601,12 @@ static bool ruta_volcar(const char *carpeta)
         fprintf(f, "%s,%.6f,%.6f,%.0f,%.2f\n", s_ruta[i].cuando,
                 s_ruta[i].lat, s_ruta[i].lon, (double)s_ruta[i].alt, s_ruta[i].km);
     }
-    fflush(f);   /* ver la nota de diario_en(): fsync no vacia el buffer de stdio */
+    if (fflush(f) != 0) {   /* ver la nota de diario_en(): fsync no vacia stdio */
+        anota_fallo_escritura();
+        ESP_LOGW(TAG, "no puedo vaciar %s (tarjeta llena o fallo?)", ruta);
+        fclose(f);
+        return false;
+    }
     if (fsync(fileno(f)) != 0) {           /* disco lleno */
         anota_fallo_escritura();
         ESP_LOGW(TAG, "no puedo sincronizar %s (tarjeta llena o fallo?)", ruta);
@@ -5469,8 +5670,10 @@ bool viaje_volcar_ahora(const char *motivo)
     if (ok) diario(carpeta, "volcado", motivo ? motivo : "volcado a peticion");
     else ESP_LOGW(TAG, "quedaban puntos de ruta y no se han podido escribir");
     camera_sd_bus_unlock();
-    ESP_LOGW(TAG, "viaje abierto en %s: ruta volcada (%s)", carpeta,
-             motivo ? motivo : "a peticion");
+    if (ok) ESP_LOGW(TAG, "viaje abierto en %s: ruta volcada (%s)", carpeta,
+                     motivo ? motivo : "a peticion");
+    else ESP_LOGW(TAG, "viaje abierto en %s: ruta NO volcada (%s)", carpeta,
+                  motivo ? motivo : "a peticion");
     return ok;
 }
 
@@ -5589,6 +5792,7 @@ void viaje_pedir_volcado(int motivo)
 static void tick_viaje_cb(void *arg)
 {
     (void)arg;
+    if (sd_quiesciendo()) return;   /* "Soltar tarjeta" en curso (C5 residual) */
     /* EL HUECO DE LA TARJETA SE MIDE MAS ABAJO, SOLO CUANDO TOCA TELEMETRIA
      * (A3-03, auditoria del 29-nov-2026): aqui se media en CADA tick (30 s, el
      * paso de la ruta) pese a que los comentarios decian 5 min. Se movio a la
@@ -6487,7 +6691,7 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
         httpd_resp_sendstr_chunk(req, NULL);
         return ESP_OK;
     }
-    DIR *d = opendir(VIAJES_DIR);
+    DIR *d = sd_opendir(VIAJES_DIR);
     camera_sd_bus_unlock();
     bool alguno = false;
     /* Cual es el viaje ABIERTO, por su nombre. Hace falta para NO ofrecer el
@@ -6513,9 +6717,18 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
         char linea[768];
         for (;;) {
             if (!camera_sd_bus_lock(1000)) break;
+            errno = 0;
             ent = readdir(d);
+            const int re = errno;
             camera_sd_bus_unlock();
-            if (!ent) break;
+            if (!ent) {
+                if (re != 0) {
+                    ESP_LOGW(TAG, "readdir de %s fallo: %s", VIAJES_DIR, strerror(re));
+                    httpd_resp_sendstr_chunk(req,
+                        "<li>Error leyendo la lista de viajes (la tarjeta ha fallado).</li>");
+                }
+                break;
+            }
             if (ent->d_name[0] == '.') continue;
             alguno = true;
             estado_viaje_t e = estado_de(ent->d_name);
@@ -6661,7 +6874,7 @@ esp_err_t handle_data_viajes(httpd_req_t *req)
          * atascado de verdad no puede colgar esto para siempre. */
         bool got_lock = camera_sd_bus_lock_wait(5000);
         if (!got_lock) ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s de espera");
-        closedir(d);
+        sd_closedir(d);
         if (got_lock) camera_sd_bus_unlock();
     }
     if (!alguno) httpd_resp_sendstr_chunk(req, "<li>Todavia no hay ningun viaje.</li>");

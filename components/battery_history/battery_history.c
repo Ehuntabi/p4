@@ -17,7 +17,7 @@
 
 static bool bh_flush_to_sd_impl(void);
 static bool bh_flush_to_sd_dated(time_t file_date);
-static void bh_reset_for_new_day(void);
+static void bh_reset_for_new_day(time_t yest);
 static const char *TAG = "bathist";
 #define BH_LOG_DIR "/sdcard/bateria"
 /* 10 min y no 1 (24-ago-2026). Este era el que mas escribia de todo el aparato:
@@ -197,28 +197,81 @@ void battery_history_update_latest(bh_source_t src, int32_t milli_amps,
     BH_UNLOCK();
 }
 
-static void bh_reset_for_new_day(void)
+/* Dia local (ano*366 + yday) de un timestamp; -1 si no es una fecha util. */
+static int bh_dia_local(int32_t ts)
+{
+    time_t t = (time_t)ts;
+    struct tm lt;
+    if (ts <= 0 || !localtime_r(&t, &lt)) return -1;
+    return (lt.tm_year + 1900) * 366 + lt.tm_yday;
+}
+
+/* Reinicia el ring del dia nuevo conservando las muestras que YA son del dia
+ * nuevo (auditoria SD del 20-dic-2026, I4). Antes se vaciaba todo: si el
+ * volcado fechado de ayer se retrasaba (tarjeta ocupada), las muestras del dia
+ * nuevo se escribian en el CSV de ayer y ademas se tiraban del anillo. */
+static void bh_reset_for_new_day(time_t yest)
 {
     if (!s_bufs) return;
+    const int yday = bh_dia_local((int32_t)yest);
+    int conservadas = 0;
     BH_LOCK();
     for (int i = 0; i < BH_SRC_COUNT; ++i) {
         bh_buffer_t *b = &s_bufs[i];
+        size_t total = b->wrapped ? BH_POINTS : b->write_idx;
+        int k = 0;
+        for (size_t n = 0; n < total; ++n) {
+            size_t idx = b->wrapped ? (b->write_idx + n) % BH_POINTS : n;
+            if (b->points[idx].valid &&
+                bh_dia_local(b->points[idx].ts) > yday) k++;
+        }
+        bh_point_t *keep = NULL;
+        if (k > 0) {
+            keep = heap_caps_malloc((size_t)k * sizeof(*keep), MALLOC_CAP_SPIRAM);
+            if (!keep) keep = malloc((size_t)k * sizeof(*keep));
+        }
+        int out = 0;
+        if (keep) {
+            for (size_t n = 0; n < total; ++n) {
+                size_t idx = b->wrapped ? (b->write_idx + n) % BH_POINTS : n;
+                if (b->points[idx].valid &&
+                    bh_dia_local(b->points[idx].ts) > yday) {
+                    keep[out++] = b->points[idx];
+                }
+            }
+        } else if (k > 0) {
+            ESP_LOGW(TAG, "%s: sin memoria para conservar %d puntos del dia nuevo",
+                     battery_history_source_name((bh_source_t)i), k);
+        }
         b->write_idx = 0;
         b->wrapped = false;
         b->acc_sum_ma = 0; b->acc_count = 0;
         b->acc_max_ma = 0; b->acc_min_ma = 0;
         b->acc_sum_cv = 0; b->acc_count_cv = 0;
         b->acc_sum_pv = 0; b->acc_count_pv = 0;
+        if (keep && out > 0) {
+            memcpy(b->points, keep, (size_t)out * sizeof(*keep));
+            b->write_idx = (size_t)out % BH_POINTS;
+            b->wrapped = ((size_t)out >= BH_POINTS);
+            conservadas += out;
+        }
+        free(keep);
         /* Se conservan last_milli/last_centi_volts/has_latest para que la
          * grafica del nuevo dia arranque con continuidad desde el ultimo valor. */
     }
     BH_UNLOCK();
-    ESP_LOGI(TAG, "Nuevo dia natural: buffer RAM reiniciado");
+    ESP_LOGI(TAG, "Nuevo dia natural: buffer RAM reiniciado (%d puntos del dia nuevo conservados)",
+             conservadas);
 }
 
 static void sample_timer_cb(void *arg)
 {
     if (!s_bufs) return;
+    /* No meter puntos nuevos entre el volcado final y el desmontaje de "Soltar
+     * tarjeta" (C5 residual): se quedarian en RAM y se perderian. Los
+     * acumuladores se conservan y el siguiente muestreo (si se reanuda) los
+     * recoge. */
+    if (sd_quiesciendo()) return;
     /* Cierre de dia natural: al cambiar la fecha local, volcar lo que quede
      * del dia anterior a SU fichero (fechado a 23:59:59 de ayer) y reiniciar
      * el ring para que la vista HOY sea el dia natural, no las ultimas 24h.
@@ -242,6 +295,10 @@ static void sample_timer_cb(void *arg)
     }
     int32_t ts = now_seconds();
     BH_LOCK();
+    /* Se comprueba tambien dentro del mutex: el volcado toma el snapshot con
+     * este mismo mutex y el quiesce puede cambiar entre la comprobacion de
+     * arriba y esta. Si ya se esta soltando, no se encola nada nuevo. */
+    if (sd_quiesciendo()) { BH_UNLOCK(); return; }
     for (int i = 0; i < BH_SRC_COUNT; ++i) {
         bh_buffer_t *b = &s_bufs[i];
         /* Tension media del intervalo: avg si hubo muestras, si no repite la
@@ -308,7 +365,7 @@ bool battery_history_flush(void)
     BH_UNLOCK();
     if (yest != 0) {
         if (!bh_flush_to_sd_dated(yest)) return false;
-        bh_reset_for_new_day();
+        bh_reset_for_new_day(yest);
         BH_LOCK();
         s_pending_rollover_yest = 0;
         BH_UNLOCK();
@@ -327,6 +384,9 @@ static bool bh_flush_to_sd_impl(void)
 static bool bh_flush_to_sd_dated(time_t file_date)
 {
     if (!s_bufs) return false;
+    /* Al volcar el dia anterior no se cuelan las muestras del dia nuevo, que
+     * pueden haber entrado mientras el rollover estaba pendiente (I4). */
+    const int file_day = file_date ? bh_dia_local((int32_t)file_date) : 0;
     /* Serializa flushes concurrentes: si otro flush ya esta en curso, salir sin
      * tocar el snapshot estatico (patron take(...,0)->return de datalogger). */
     if (s_flush_mutex && xSemaphoreTake(s_flush_mutex, 0) != pdTRUE) {
@@ -389,6 +449,8 @@ static bool bh_flush_to_sd_dated(time_t file_date)
             size_t idx = b->wrapped ? (b->write_idx + i) % BH_POINTS : i;
             if (!b->points[idx].valid) continue;
             if (b->points[idx].ts <= s_last_flushed_ts[s]) continue;
+            if (file_date != 0 &&
+                bh_dia_local(b->points[idx].ts) > file_day) continue;
             s_flush_snapshot[s].pts[s_flush_snapshot[s].n++] = b->points[idx];
             if (b->points[idx].ts > max_ts_seen[s]) {
                 max_ts_seen[s] = b->points[idx].ts;
@@ -401,7 +463,9 @@ static bool bh_flush_to_sd_dated(time_t file_date)
             for (; i < total; ++i) {
                 size_t idx = b->wrapped ? (b->write_idx + i) % BH_POINTS : i;
                 if (b->points[idx].valid &&
-                    b->points[idx].ts > s_last_flushed_ts[s]) {
+                    b->points[idx].ts > s_last_flushed_ts[s] &&
+                    (file_date == 0 ||
+                     bh_dia_local(b->points[idx].ts) <= file_day)) {
                     snapshot_capped[s] = true;
                     break;
                 }
@@ -436,7 +500,18 @@ static bool bh_flush_to_sd_dated(time_t file_date)
         if (s_flush_mutex) xSemaphoreGive(s_flush_mutex);
         return false;
     }
-    bool need_header = (stat(path, &st) != 0);
+    /* Solo ENOENT (o un fichero de 0 bytes) significa "hay que poner cabecera":
+     * un EIO de la tarjeta no puede metersela en medio a un CSV existente
+     * (auditoria SD del 20-dic-2026, I5). */
+    errno = 0;
+    const bool existe = (stat(path, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        ESP_LOGW(TAG, "stat %s fallo (%s): no vuelco ahora", path, strerror(errno));
+        camera_sd_bus_unlock();
+        if (s_flush_mutex) xSemaphoreGive(s_flush_mutex);
+        return false;
+    }
+    bool need_header = (!existe || st.st_size == 0);
     FILE *f = fopen(path, "a");
     if (!f) {
         ESP_LOGW(TAG, "fopen %s failed (errno=%d: %s)", path, errno, strerror(errno));
@@ -539,7 +614,7 @@ static void bh_flush_task(void *arg)
              * Mientras quede rollover pendiente se salta el flush normal para
              * no mezclar los dias en el fichero de hoy. */
             if (bh_flush_to_sd_dated(yest)) {
-                bh_reset_for_new_day();
+                bh_reset_for_new_day(yest);
                 BH_LOCK();
                 s_pending_rollover_yest = 0;
                 BH_UNLOCK();

@@ -334,8 +334,8 @@ DL=components/datalogger/datalogger.c
 grep -qE 'host\.slot[[:space:]]*=[[:space:]]*SDMMC_HOST_SLOT_0' "$DL" \
     && ok "la SD va por SDMMC en el slot 0" || mal "la SD no usa SDMMC_HOST_SLOT_0"
 grep -qE 'max_freq_khz[[:space:]]*=[[:space:]]*SDMMC_FREQ_HIGHSPEED' "$DL" \
-    && ok "la SD pide 40 MHz (el mismo divisor que el enlace del C6)" \
-    || mal "la SD no pide SDMMC_FREQ_HIGHSPEED: a 20 MHz el reloj del C6 se queda a la mitad"
+    && ok "la SD pide 40 MHz (divisores por slot en IDF 5.5.6, no toca el reloj del C6)" \
+    || mal "la SD no pide SDMMC_FREQ_HIGHSPEED (se espera la configuracion probada a 40 MHz)"
 grep -q "slot_config.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP" "$DL" \
     && ok "pull-ups internos en las lineas de la SD" || mal "sin SDMMC_SLOT_FLAG_INTERNAL_PULLUP"
 grep -q "slot_config.width = (i < 2) ? 4 : 1" "$DL" \
@@ -379,9 +379,15 @@ for f in components/datalogger/datalogger.c components/battery_history/battery_h
         && ok "comprueba el fclose: $(basename $f)" \
         || mal "no comprueba el fclose (perdida silenciosa de muestras): $f"
 done
-grep -q "unlink(path)" main/screenshot.c \
-    && ok "la captura a medias se borra si falla la escritura" \
-    || mal "screenshot.c deja JPEG truncados en la tarjeta"
+grep -q 'snprintf(tmp, sizeof tmp, "%s.tmp", path)' main/screenshot.c \
+    && grep -q 'fs_publicar_tmp(tmp, path)' main/screenshot.c \
+    && grep -q 'unlink(tmp)' main/screenshot.c \
+    && ok "la captura se escribe a .tmp y se publica con fs_publicar_tmp (no deja JPEG truncado)" \
+    || mal "screenshot.c vuelve a escribir el JPEG final a medias"
+grep -q 'snprintf(tmp, sizeof tmp, "%s.tmp", path)' components/camera/camera.c \
+    && grep -q 'rename(tmp, path)' components/camera/camera.c \
+    && ok "las fotos de vigilancia tambien se publican con .tmp + rename" \
+    || mal "las fotos de vigilancia se escriben directas al nombre final"
 
 echo "=== 8. La auditoria no puede estar mirando un BUILD VIEJO ==="
 # Si el build es anterior al ultimo commit de codigo, todo lo de arriba habla de
@@ -1189,7 +1195,7 @@ tabla = [
      ['historicos_borrados_anotar(HIST_LAPIDA_BOMBONA_CAMBIO']),
     ('main/data/bombonas.c', 'compras_de_csv',
      ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA']),
-    ('main/data/bombonas.c', 'bombonas_cambio_poner',
+    ('main/data/bombonas.c', 'cambio_poner_impl',
      ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_CAMBIO']),
     ('main/data/bombonas.c', 'bombonas_compra_apuntar',
      ['historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA']),
@@ -1592,8 +1598,9 @@ grep -q 'archivar_apunte(cuando, tipo, jd)' "$CV" \
 grep -q 'archivar_apunte(cuando, evento, jd)' "$CV" \
     && ok "el apunte a mano se archiva tambien" \
     || mal "el apunte a mano no se archiva"
-grep -q 'apunte_archivo_ya_esta' "$CV" \
-    && ok "el archivo no repite un apunte (fecha + tipo)" \
+grep -q 'archivo_idx_contiene' "$CV" \
+    && grep -q 'archivo_idx_cargar' "$CV" \
+    && ok "el archivo no repite un apunte con indice en RAM (sin tope de 64 KB)" \
     || mal "el archivo no comprueba si el apunte ya estaba: se duplicaria"
 grep -q 'data/apunte_archivo.h' main/portal/config_server_viaje.c \
     && grep -q 'test_apunte_archivo.c main/data/apunte_archivo.c' test/run.sh \
@@ -1610,8 +1617,9 @@ echo "=== 28. Gastos y el CSV no pierden un apunte que solo esta en la NVS ==="
 # en el CSV. Gastos suma los CSV, asi que el importe desaparecia del total. Se
 # suman los de la NVS que no esten ya en ningun CSV (por epoch).
 GT=main/portal/config_server_gastos.c
-grep -q 'gastos_epoch_visto' "$GT" \
-    && ok "Gastos apunta los epochs de los CSV que suma" \
+grep -q 'visto_anotar' "$GT" \
+    && grep -q 'DESCARTADO_PREFIJO' "$GT" \
+    && ok "Gastos apunta los epochs de los CSV que suma (indice dinamico, sin DESCARTADO_)" \
     || mal "Gastos no apunta los epochs: podria contar dos veces lo de la NVS"
 grep -q 'repostajes_copia(&rep)' "$GT" \
     && grep -q 'gastos_add_repostaje' "$GT" \
@@ -2164,6 +2172,156 @@ if [ -f main/sd_diag.c ] && [ -f main/sd_diag.h ] \
     ok "el ultimo fallo de SD se guarda en NVS, se lee al arrancar y se enseña en Tarjeta SD"
 else
     mal "falta el registro NVS del fallo de SD o alguno de sus enganches (sd_diag/log_capture/ui/main)"
+fi
+
+echo "=== 47. Auditoria SD v6.0 (20-dic-2026): concurrencia e integridad ==="
+# Reglas pedidas por el arbitraje de la auditoria independiente. Cada una
+# fija un arreglo que no debe desaparecer.
+if grep -q 's_flush_mutex' main/ne185_vlog.c && grep -q 'flush_to_sd_locked' main/ne185_vlog.c; then
+    ok "C2: los volcados del NE185 se serializan con mutex"
+else
+    mal "C2: ne185_vlog.c vuelve a permitir dos volcados concurrentes"
+fi
+if grep -q 'pantalla_cerrar_lector' main/portal/ota_pantalla.c \
+   && grep -q 'sd_reader_abrir' main/portal/ota_pantalla.c; then
+    ok "C1: la pantalla OTA registra sus lectores y cierra con cerrojo"
+else
+    mal "C1: ota_pantalla.c vuelve a abrir/cerrar lectores fuera del cerrojo"
+fi
+if grep -q 'ota_reboot_tarea' main/portal/ota_update.c \
+   && grep -q 'ui_flush_all_before_restart' main/portal/ota_update.c \
+   && grep -q 'log_capture_esperar_guardado' main/portal/ota_update.c; then
+    ok "C3: el reinicio de la OTA corre en tarea con pila y espera volcados"
+else
+    mal "C3: el reinicio de la OTA vuelve a hacer E/S en esp_timer o no espera el log"
+fi
+if grep -q 'ferror(in)' main/data/repostajes.c && grep -q 'ferror(in)' main/data/bombonas.c; then
+    ok "I2: los borrados de CSV comprueban ferror antes de publicar"
+else
+    mal "I2: un borrado de CSV puede publicar un fichero truncado"
+fi
+if grep -q 'log_save_task' main/log_capture/log_capture.c \
+   && grep -q '6144' main/log_capture/log_capture.c \
+   && grep -q 'log_capture_save_task_handle' main/stack_watch.c; then
+    ok "I11: log_save tiene pila de 6144 y esta en stack_watch"
+else
+    mal "I11: log_save vuelve a 4 KB o desaparece de stack_watch"
+fi
+if grep -q 'sd_quiesce(true)' main/ui/settings/trip_manager.c \
+   && grep -q 'sd_quiesciendo' components/datalogger/datalogger.c \
+   && grep -q 'sd_quiesciendo' components/battery_history/battery_history.c \
+   && grep -q 'sd_quiesciendo' main/ne185_vlog.c \
+   && grep -q 'sd_quiesciendo' main/data/solar_daily.c; then
+    ok "C5 residual: soltar tarjeta para el muestreo y los volcados finales lo respetan"
+else
+    mal "C5 residual: pueden entrar muestras entre el volcado y el desmontaje"
+fi
+if grep -q 'DIR \*sd_opendir' components/camera/camera.c \
+   && grep -q 'int sd_closedir' components/camera/camera.c \
+   && for f in components/log_cleanup/log_cleanup.c main/log_capture/log_capture.c \
+        main/ui/vigilancia/gallery.c main/portal/data_export_tar.c \
+        main/portal/config_server_vigilancia.c main/portal/config_server_viaje.c; do
+        grep -q 'sd_opendir' "$f" && grep -q 'sd_closedir' "$f" || exit 1
+    done; then
+    ok "C6: los DIR* de SD se registran como lectores y se cierran contando"
+else
+    mal "C6: hay un barrido de SD que no cuenta el DIR como lector"
+fi
+if grep -q 'archivo_idx_cargar' main/portal/config_server_viaje.c \
+   && grep -q 'archivo_idx_contiene' main/portal/config_server_viaje.c \
+   && ! grep -q 'ARCHIVO_LEER_MAX' main/portal/config_server_viaje.c; then
+    ok "I3: el archivo de apuntes usa indice en RAM sin tope de 64 KB"
+else
+    mal "I3: archivar_apunte vuelve a releer el archivo o a dejar de deduplicar"
+fi
+if grep -q 'visto_anotar' main/portal/config_server_gastos.c \
+   && grep -q 'DESCARTADO_PREFIJO' main/portal/config_server_gastos.c \
+   && ! grep -q 'GASTOS_MAX_EPOCHS' main/portal/config_server_gastos.c; then
+    ok "I6: /api/gastos usa epochs dinamicos y excluye los viajes descartados"
+else
+    mal "I6: /api/gastos vuelve a duplicar epochs o a contar DESCARTADO_"
+fi
+if grep -q 'if (fallo)' main/portal/data_export_tar.c \
+   && grep -q 'if (omitir)' main/portal/data_export_tar.c; then
+    ok "D1: un error de stat/fopen de una captura aborta el .tar sin cierre valido"
+else
+    mal "D1: data_export_tar.c puede cerrar un .tar valido al que le falta una captura"
+fi
+if grep -q 'divisores por slot' test/auditar.sh \
+   && grep -q 'divisores por slot' components/datalogger/datalogger.c; then
+    ok "C9: comentario y regla ya no afirman que el divisor de reloj se comparte con el C6"
+else
+    mal "C9: sigue el comentario obsoleto del divisor de reloj compartido"
+fi
+if grep -q 'readdir de %s fallo' main/ui/vigilancia/gallery.c \
+   && grep -q 'readdir de %s fallo' main/portal/config_server_vigilancia.c \
+   && grep -q 'readdir de %s fallo' components/log_cleanup/log_cleanup.c; then
+    ok "I10: los barridos de galeria/vigilancia/logs comprueban errno tras readdir"
+else
+    mal "I10: un readdir con error de SD puede parecer un final normal"
+fi
+
+echo "=== 48. Segunda pasada del arbitro SD (20-dic-2026) ==="
+# Arreglos de la re-revision: importador de historicos, respuesta del satelite,
+# listados de charts/vigilancia, .tmp en capturas, rebobinado de la pantalla OTA
+# y comentarios de reloj.
+if grep -q 's_import_fallido' main/data/historicos_sd.c \
+   && [ "$(grep -c 's_import_fallido = true' main/data/historicos_sd.c)" -ge 5 ] \
+   && grep -q 'est != DL_SD_OK' main/data/historicos_sd.c \
+   && grep -q 'bombonas_cambio_importar' main/data/historicos_sd.c \
+   && grep -q 'fallos_nvs' main/data/historicos_sd.c \
+   && grep -q 'bombonas_cambio_importar' main/data/bombonas.h; then
+    ok "el importador bloquea la exportacion ante cualquier fallo (NVS, lectura, parseo, version o estado)"
+else
+    mal "el importador de historicos puede perder en la tarjeta un apunte que fallo"
+fi
+if [ "$(grep -c 'rotacion: opendir de' main/log_capture/log_capture.c)" -ge 1 ] \
+   && grep -q 'scan_ok = false' main/log_capture/log_capture.c; then
+    ok "la rotacion de logs no borra si un opendir de carpeta de dia falla"
+else
+    mal "la rotacion de logs puede borrar con un listado incompleto"
+fi
+if grep -q 'hist_nvs_ok' main/portal/config_server_viaje.c \
+   && ! grep -q 'pero NO en el historico NVS' main/portal/config_server_viaje.c; then
+    ok "el apunte del satelite guarda el historico NVS antes de marcar el id (507 si falla)"
+else
+    mal "el apunte del satelite puede contestar 200 sin haberlo guardado en el historico NVS"
+fi
+if grep -q 'out->sd_ok = sd_ok && guardado_ok' main/data/repostajes.c \
+   && grep -q 'out->sd_ok = sd_ok && guardado_ok' main/data/bombonas.c; then
+    ok "los loaders avisan en sd_ok si la importacion no se pudo guardar en NVS"
+else
+    mal "los loaders pueden dar sd_ok=true tras fallar el guardado en NVS"
+fi
+if grep -q 'static bool get_latest_csv_path' main/portal/charts_svg.c \
+   && grep -q 'err_io = true' main/portal/charts_svg.c; then
+    ok "charts_svg distingue un fallo de listado/lectura de la SD (500 en vez de Sin datos)"
+else
+    mal "charts_svg puede pintar Sin datos cuando falla el listado de la SD"
+fi
+if [ "$(grep -c 'de->d_name + nlen - 4, ".tmp"' main/portal/data_export_tar.c)" -ge 2 ] \
+   && grep -q 'de->d_name + nlen - 4, ".bak"' main/portal/data_export_tar.c; then
+    ok "capturas.tar excluye los .tmp/.bak de capturas y de las entradas del tar"
+else
+    mal "capturas_recientes puede incluir un .tmp/.bak o gastar una plaza de captura"
+fi
+if grep -q 'bool \*error_out' main/portal/config_server_vigilancia.c \
+   && grep -q 'sd_error' main/portal/config_server_vigilancia.c; then
+    ok "la galeria de vigilancia devuelve error si un readdir de la SD falla"
+else
+    mal "la galeria de vigilancia puede devolver una lista parcial como completa"
+fi
+if grep -q 'rewound' main/portal/ota_pantalla.c; then
+    ok "la pantalla OTA rebobina el .bin antes de servir desde la tarjeta si fallo la RAM"
+else
+    mal "la pantalla OTA puede servir desde un offset parcial si falla el camino de RAM"
+fi
+if ! grep -q 'mismo divisor' components/datalogger/datalogger.c \
+   && ! grep -q 'mismo divisor' components/camera/camera.c \
+   && ! grep -q 'divisor global' components/datalogger/datalogger.c; then
+    ok "no quedan comentarios que atribuyan a la SD y al C6 un divisor de reloj compartido"
+else
+    mal "quedan comentarios obsoletos del divisor de reloj compartido con el C6"
 fi
 
 echo

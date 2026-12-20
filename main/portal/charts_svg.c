@@ -42,19 +42,36 @@ static void get_today_csv_path(const char *subdir, char *out, size_t out_len)
 
 /* Devuelve la ruta del CSV más reciente en /sdcard/{subdir}/ (por nombre,
  * que sigue formato YYYY-MM-DD.csv y ordena cronológicamente). out[0]=0 si
- * el directorio no existe o no contiene CSVs. */
-static void get_latest_csv_path(const char *subdir, char *out, size_t out_len)
+ * el directorio no existe o no contiene CSVs. Devuelve false si la tarjeta
+ * fallo (cerrojo, EIO de opendir/readdir/closedir): el endpoint debe contestar
+ * 500 y no pintar "Sin datos" (I8, auditoria 20-dic-2026). */
+static bool get_latest_csv_path(const char *subdir, char *out, size_t out_len)
 {
     char dirpath[64];
     snprintf(dirpath, sizeof(dirpath), "/sdcard/%s", subdir);
+    out[0] = 0;
     /* Sin cerrojo no se toca la SD (pisar el GDMA de la camara = DMA timeout y
      * tarjeta pillada). Se comporta como "no hay CSV". 2026-07-26. */
-    if (!camera_sd_bus_lock(3000)) { out[0] = 0; return; }
-    DIR *d = opendir(dirpath);
-    if (!d) { camera_sd_bus_unlock(); out[0] = 0; return; }
+    if (!camera_sd_bus_lock(3000)) return false;
+    DIR *d = sd_opendir(dirpath);
+    const int e_open = errno;
+    if (!d) {
+        camera_sd_bus_unlock();
+        return e_open == ENOENT;
+    }
     char latest[24] = {0};
     struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        e = readdir(d);
+        if (!e) {
+            if (errno != 0) {
+                ESP_LOGW(TAG, "readdir de %s fallo: %s", dirpath, strerror(errno));
+                ok = false;
+            }
+            break;
+        }
         const char *name = e->d_name;
         size_t nl = strlen(name);
         if (nl < 5 || strcmp(name + nl - 4, ".csv") != 0) continue;
@@ -62,10 +79,11 @@ static void get_latest_csv_path(const char *subdir, char *out, size_t out_len)
             strncpy(latest, name, sizeof(latest) - 1);
         }
     }
-    closedir(d);
+    if (sd_closedir(d) != 0) ok = false;
     camera_sd_bus_unlock();
+    if (!ok) return false;
     if (latest[0]) snprintf(out, out_len, "%s/%s", dirpath, latest);
-    else out[0] = 0;
+    return true;
 }
 
 /* Lee fichero entero a buffer malloc'd. Devuelve NULL si falla. Si 'error' no
@@ -89,7 +107,13 @@ static char *read_file_to_buf(const char *path, size_t *out_len, bool *error)
      * tercio del dia y el endpoint devolvia vacio el resto -> "el log de
      * bateria sale vacio" reportado el 09-ago. 2026-08-09. */
     if (!have_stat) { if (error && e_stat != ENOENT) *error = true; return NULL; }
-    if (st.st_size <= 0 || st.st_size > 3 * 1024 * 1024) return NULL;
+    if (st.st_size > 3 * 1024 * 1024) {
+        /* No es "no hay datos": el fichero existe pero no se puede servir
+         * entero con este buffer (I8, auditoria SD del 20-dic-2026). */
+        if (error) *error = true;
+        return NULL;
+    }
+    if (st.st_size <= 0) return NULL;
 
     if (!camera_sd_bus_lock(3000)) { if (error) *error = true; return NULL; }
     FILE *f = fopen(path, "rb");
@@ -498,6 +522,18 @@ static void build_frigo_html(const char *csv,
     *svg_inner = svg;
 }
 
+static esp_err_t charts_error_sd(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "500 Internal Server Error");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(req,
+        "<!DOCTYPE html><html><head><meta charset='utf-8'></head>"
+        "<body style='font-family:sans-serif;background:#111;color:#eee;padding:20px'>"
+        "<h2>Error leyendo la tarjeta</h2><p>No he podido leer el CSV de la SD. "
+        "No sirvo datos a medias ni un 'sin datos' falso.</p>"
+        "<a href='http://192.168.4.1/data' style='color:#00BFFF'>Volver</a></body></html>");
+}
+
 esp_err_t handle_data_frigo(httpd_req_t *req)
 {
     REQUIRE_AUTH_PORTAL_O_ADMIN(req);
@@ -507,11 +543,19 @@ esp_err_t handle_data_frigo(httpd_req_t *req)
     char path[96];
     get_today_csv_path("frigo", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len, NULL);
+    bool err_io = false;
+    char *csv = read_file_to_buf(path, &csv_len, &err_io);
     if (!csv) {
-        get_latest_csv_path("frigo", path, sizeof path);
-        if (path[0]) csv = read_file_to_buf(path, &csv_len, NULL);
+        const bool err_hoy = err_io;
+        if (!get_latest_csv_path("frigo", path, sizeof path)) err_io = true;
+        else if (path[0]) {
+            csv = read_file_to_buf(path, &csv_len, &err_io);
+            err_io = err_io || err_hoy;
+        } else {
+            err_io = err_hoy;
+        }
     }
+    if (!csv && err_io) return charts_error_sd(req);
     bool from_sd = (csv != NULL);
 
     /* Fallback RAM */
@@ -850,11 +894,19 @@ esp_err_t handle_data_bateria(httpd_req_t *req)
     char path[96];
     get_today_csv_path("bateria", path, sizeof path);
     size_t csv_len = 0;
-    char *csv = read_file_to_buf(path, &csv_len, NULL);
+    bool err_io = false;
+    char *csv = read_file_to_buf(path, &csv_len, &err_io);
     if (!csv) {
-        get_latest_csv_path("bateria", path, sizeof path);
-        if (path[0]) csv = read_file_to_buf(path, &csv_len, NULL);
+        const bool err_hoy = err_io;
+        if (!get_latest_csv_path("bateria", path, sizeof path)) err_io = true;
+        else if (path[0]) {
+            csv = read_file_to_buf(path, &csv_len, &err_io);
+            err_io = err_io || err_hoy;
+        } else {
+            err_io = err_hoy;
+        }
     }
+    if (!csv && err_io) return charts_error_sd(req);
     bool from_sd = (csv != NULL);
 
     if (!csv) {

@@ -1,4 +1,6 @@
 #pragma once
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 /* HISTORICOS PORTABLES EN LA TARJETA: repostajes, compras de bombona y cambios
  * de bombona, en un JSON que viaja con la SD de una placa a otra.
  *
@@ -115,6 +117,9 @@ char *historicos_sd_texto_json(size_t *len);
  * importacion unica de los CSV que pueden acabar haciendo los lectores del
  * historico. El fichero se reescribe en cuanto la tarea de guardado puede. */
 void historicos_sd_pedir_exportar(void);
+
+/* Handle de la tarea "hist_sd" (para stack_watch). */
+TaskHandle_t historicos_sd_task_handle(void);
 
 #ifdef __cplusplus
 }

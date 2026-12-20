@@ -9,6 +9,10 @@
 #include "log_cleanup.h"
 #include "datalogger.h"
 #include "portal/config_server_viaje.h"
+#include "log_capture/log_capture.h"   /* tarea log_save (auditoria SD 20-dic) */
+#include "sd_diag.h"                    /* tarea sd_diag */
+#include "data/historicos_sd.h"         /* tarea hist_sd */
+#include "camera.h"                     /* tarea vig_drain */
 
 static const char *TAG = "stackwatch";
 
@@ -23,6 +27,10 @@ static const watched_task_t s_tasks[] = {
     { "log_cleanup_task", log_cleanup_task_handle },
     { "dl_flush_task",    datalogger_flush_task_handle },
     { "viaje_tick_task",  viaje_tick_task_handle },
+    { "log_save",         log_capture_save_task_handle },
+    { "sd_diag",          sd_diag_task_handle },
+    { "hist_sd",          historicos_sd_task_handle },
+    { "vig_drain",        camera_vig_drain_task_handle },
 };
 #define N_TASKS (sizeof(s_tasks) / sizeof(s_tasks[0]))
 

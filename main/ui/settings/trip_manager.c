@@ -72,12 +72,19 @@ static void soltar_tarjeta_tarea(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG_SETTINGS, "Soltar tarjeta: volcando todo");
+    /* PRIMERO SE PARA EL MUESTREO (C5 residual, auditoria 20-dic-2026): entre
+     * el volcado de cada modulo y el desmontaje entraban muestras nuevas que
+     * ya no se escribian. Con sd_quiesce(true), battery_history/ne185/solar/
+     * datalogger dejan de acumular; el mutex de cada uno garantiza que lo que
+     * ya estaba a medio entrar quede antes de su volcado. Si al final no se
+     * desmonta, se reanuda para no perder datos. */
+    sd_quiesce(true);
     /* SE MIRA SI LOS VOLCADOS ENTRARON (auditoria 13-nov): antes se llamaba a
      * todos, se desmontaba igual y se decia "Todo guardado" aunque alguno se
      * hubiera saltado por no conseguir el bus (200 ms) — lo que quedaba en RAM
      * se tiraba con el desmontaje y el usuario leia que estaba todo. */
     bool todo_ok = battery_history_flush();        /* historico de corriente/tension/panel */
-    solar_daily_flush();                           /* dia de produccion (solo NVS) */
+    todo_ok = solar_daily_flush() && todo_ok;      /* dia de produccion (NVS + cola CSV) */
     todo_ok = ne185_vlog_flush() && todo_ok;       /* comparativa NE185 (hasta 10 min en RAM) */
     trip_computer_flush();                         /* contadores a NVS */
     todo_ok = datalogger_flush() && todo_ok;       /* lo que quede del registro del frigo */
@@ -85,6 +92,7 @@ static void soltar_tarjeta_tarea(void *arg)
     const char *titulo = NULL;
     const char *cuerpo = NULL;
     if (!todo_ok) {
+        sd_quiesce(false);   /* la tarjeta sigue montada: reanudar muestreo */
         titulo = LV_SYMBOL_WARNING "  No se pudo guardar todo";
         cuerpo = "Algun volcado no ha entrado (la tarjeta estaba\n"
                  "ocupada o ha fallado). NO se ha soltado la tarjeta\n"
@@ -92,6 +100,7 @@ static void soltar_tarjeta_tarea(void *arg)
                  "Espera unos segundos y vuelve a intentarlo.";
     } else {
         const esp_err_t err = datalogger_close_sd();   /* incluye su propio flush */
+        if (err != ESP_OK) sd_quiesce(false);   /* no se desmonto: reanudar */
         if (err == ESP_OK) {
             titulo = LV_SYMBOL_SD_CARD "  Tarjeta suelta";
             cuerpo = "Todo guardado.\n\nYa puedes sacar la tarjeta.\n\n"

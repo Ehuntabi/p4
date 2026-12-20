@@ -15,6 +15,7 @@
 #include "ota_update.h"
 #include <stdlib.h>   /* strtol: comparar versiones */
 #include <string.h>
+#include <stdint.h>   /* uintptr_t: argumento de la tarea de reinicio */
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
@@ -33,7 +34,7 @@
 #include "config_server_internal.h"
 #include "config_server_viaje.h"
 #include "victron_ble.h"          /* victron_ble_escanear(): no subir con el BLE escaneando */
-#include "data/trip_computer.h"   /* trip_computer_flush(): contadores del viaje */   /* viaje_flush_antes_de_reiniciar() */
+#include "ui/settings/restart_flush.h"   /* ui_flush_all_before_restart(): todos los volcados */
 
 static const char *TAG = "ota";
 
@@ -94,37 +95,49 @@ static void ota_wdt_suspend(bool suspend)
     ota_twdt_plazo(suspend ? OTA_TWDT_TIMEOUT_MS : OTA_TWDT_NORMAL_MS);
 }
 
-/* Reinicio diferido: hay que contestar al navegador ANTES de reiniciar, si no el
- * movil se queda esperando y parece que ha fallado. */
-static void ota_reboot_cb(void *arg)
+/* Reinicio diferido de la OTA: hay que contestar al navegador ANTES, y la E/S
+ * de SD/NVS y el reinicio van en una tarea propia, no en la de esp_timer
+ * (auditoria SD del 20-dic-2026). Antes ota_reboot_cb corria en esp_timer con
+ * 3584 B de pila y llamaba a viaje_flush_antes_de_reiniciar(), que abre
+ * ficheros y hace fsync; si la SD se atascaba bloqueaba todos los timers. */
+static void ota_reboot_tarea(void *arg)
 {
-    (void)arg;
+    const uint32_t ms = (uint32_t)(uintptr_t)arg;
+    if (ms) vTaskDelay(pdMS_TO_TICKS(ms));
     ESP_LOGW(TAG, "actualizacion aplicada: reiniciando");
     /* Que el arranque siguiente sepa que este reinicio lo pedia una
      * actualizacion: no es una averia y no se apunta como ultimo reinicio. */
     watchdog_marca_reinicio_pedido();
-    /* Con un viaje abierto, hasta 5 min de ruta vivian en RAM y este reinicio
-     * se los llevaba (auditoria del 13-oct-2026). */
-    viaje_flush_antes_de_reiniciar();   /* la ruta, en la tarjeta */
-    /* Y LOS CONTADORES (auditoria del 25-nov-2026, H-21): viaje_flush... vuelca
-     * la ruta, pero km/horas/Wh van a NVS cada 5 min desde el hook del BMV; sin
-     * esto, una OTA a mitad de viaje se lleva hasta 5 min de contadores. Los otros
-     * reinicios (los del menu) usan ui_flush_all_before_restart(), que si lo
-     * hace: esto es el unico camino que se quedaba fuera. */
-    trip_computer_flush();
-    esp_restart();
+
+    /* Todos los volcados de RAM (datalogger, bateria, solar, contadores,
+     * NE185, ruta y viaje), no solo ruta+contadores como antes. */
+    ui_flush_all_before_restart();
+
+    /* El primer autosave se encolo al empezar la OTA y puede seguir escribiendo.
+     * log_capture_autosave_now() rechaza uno nuevo mientras s_save_busy este
+     * ocupado, asi que primero se espera al anterior: si no, el segundo volcado
+     * (la sesion completa de la OTA) no se encolaba y se perdia. */
+    if (!log_capture_esperar_guardado(5000))
+        ESP_LOGW(TAG, "el autosave inicial del log no termino en 5 s");
+    const esp_err_t err_log = log_capture_autosave_now(20);
+    if (err_log != ESP_OK) {
+        ESP_LOGW(TAG, "no pude encolar el ultimo log de la OTA: %s", esp_err_to_name(err_log));
+    } else if (!log_capture_esperar_guardado(5000)) {
+        ESP_LOGW(TAG, "el log de la OTA no termino de guardarse en 5 s");
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_restart();   /* no vuelve */
 }
 
 static void ota_reboot_en(uint32_t ms)
 {
-    const esp_timer_create_args_t args = {
-        .callback = ota_reboot_cb,
-        .name = "ota_reboot",
-    };
-    esp_timer_handle_t t = NULL;
-    if (esp_timer_create(&args, &t) == ESP_OK) {
-        esp_err_t err = esp_timer_start_once(t, (uint64_t)ms * 1000);
-        if (err != ESP_OK) ESP_LOGW(TAG, "timer de reinicio OTA no arranco: %s", esp_err_to_name(err));
+    if (xTaskCreate(ota_reboot_tarea, "ota_reboot", 12288,
+                    (void *)(uintptr_t)ms, 3, NULL) != pdPASS) {
+        /* Sin memoria para la tarea: el handler ya ha mandado la respuesta; se
+         * hace en la tarea HTTP, no en esp_timer. */
+        ESP_LOGE(TAG, "sin memoria para la tarea de reinicio OTA; reinicio en la tarea HTTP");
+        ota_reboot_tarea((void *)(uintptr_t)ms);
     }
 }
 
@@ -412,12 +425,16 @@ esp_err_t ota_update_receive(httpd_req_t *req)
      * pantalla con la grabacion en marcha (visto en una OTA de 56 s). Tiene que
      * ir despues del show. */
     ui_ota_overlay_confirm();
-    ota_ui_congelar(true);      /* pinta el aviso y congela */
-    ota_pantalla_oscura();
 
     /* Deja rastro en la SD de que esta OTA paso por aqui (el log de cada
-     * arranque se guarda en el boot; el de esta sesion, si no, se pierde). */
+     * arranque se guarda en el boot; el de esta sesion, si no, se pierde).
+     * ANTES de congelar LVGL: log_capture_autosave_now() llama a rotate_files()
+     * con opendir/stat/unlink bajo el cerrojo SD, y con la pantalla congelada
+     * se convertia en I/O de SD con el lock de LVGL retenido (auditoria SD del
+     * 20-dic-2026, C4). */
     esp_err_t err_log = log_capture_autosave_now(20);
+    ota_ui_congelar(true);      /* pinta el aviso y congela */
+    ota_pantalla_oscura();
     ESP_LOGW(TAG, "OTA: aviso congelado y pantalla a oscuras, %d bytes (log a SD: %s)",
              req->content_len, esp_err_to_name(err_log));
 
@@ -712,10 +729,9 @@ esp_err_t ota_update_receive(httpd_req_t *req)
     ota_pantalla_restaurar();
     ui_ota_overlay_show("Firmware instalado\n\nReiniciando...");
     ota_ui_descongelar();
-    /* Segundo volcado del log, ahora que la grabacion ha terminado: deja en la SD
-     * la sesion completa de la OTA (el primero se hace al empezar, para no
-     * perderla si algo sale mal). */
-    log_capture_autosave_now(20);
+    /* El segundo volcado del log se hace en ota_reboot_tarea(), que espera a
+     * que termine antes de reiniciar. Antes se encolaba aqui y el esp_restart
+     * podia cortarlo a medias. */
     ESP_LOGI(TAG, "actualizacion grabada en '%s'", destino->label);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_sendstr(req,

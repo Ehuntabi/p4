@@ -21,8 +21,13 @@
 #include <string.h>
 #include <time.h>
 #include <lvgl.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_lvgl_port.h"
+#include "esp_log.h"
 
 static lv_obj_t *s_lbl;
+static volatile bool s_cambio_en_curso = false;
 
 /* La tarjeta comparte fila con la de Repostajes (06-dic-2026), asi que la
  * etiqueta va a media pantalla: caben DOS lineas cortas. Antes el texto era
@@ -74,9 +79,11 @@ void bombona_label_refresh(void)
         bombonas_pasada() ? UI_COLOR_YELLOW : UI_COLOR_TEXT_DIM, 0);
 }
 
-static void do_cambio(void)
+/* El resultado se pinta en la tarea de LVGL (el callback original hacia I/O de
+ * SD/NVS desde ella; auditoria SD del 20-dic-2026, C8). */
+static void cambio_resultado_ui(bool ok)
 {
-    if (bombonas_cambio()) {
+    if (ok) {
         bombona_label_refresh();
     } else {
         /* Dos motivos posibles y distintos (A2-05, auditoria del 07-dic-2026):
@@ -87,6 +94,31 @@ static void do_cambio(void)
             "La pantalla no ha guardado el cambio.\n\n"
             "O no tiene la hora en hora (espera al GPS o a la\n"
             "red), o la memoria interna no lo ha aceptado.");
+    }
+}
+
+static void cambio_bombona_tarea(void *arg)
+{
+    (void)arg;
+    const bool ok = bombonas_cambio();   /* NVS + CSV + diario + export */
+    if (lvgl_port_lock(1000)) {
+        cambio_resultado_ui(ok);
+        lvgl_port_unlock();
+    } else {
+        ESP_LOGW("bombona", "sin cerrojo LVGL para enseñar el resultado del cambio");
+    }
+    s_cambio_en_curso = false;
+    vTaskDelete(NULL);
+}
+
+static void do_cambio(void)
+{
+    if (s_cambio_en_curso) return;
+    s_cambio_en_curso = true;
+    if (xTaskCreate(cambio_bombona_tarea, "bombona_cambio", 12288, NULL, 3, NULL) != pdPASS) {
+        s_cambio_en_curso = false;
+        /* Sin memoria para la tarea: se hace en el acto, como antes. */
+        cambio_resultado_ui(bombonas_cambio());
     }
 }
 

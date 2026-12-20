@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
+#include <errno.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <time.h>
@@ -121,10 +122,14 @@ static void vig_sd_list_insert(char names[][VIG_NAME_LEN], int max, int *n, int 
  * nuevas hasta juntar `max` ficheros.
  *
  * *hay_mas_out = 1 si quedaron fotos o sesiones mas antiguas sin mirar. Devuelve
- * cuantas hay en la lista (nunca mas de `max`). */
-static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out)
+ * cuantas hay en la lista (nunca mas de `max`). *error_out=true si un fallo de
+ * SD impidio completar el listado: los llamadores deben contestar 500 y no
+ * presentar una lista parcial como completa (I10, auditoria 20-dic-2026). */
+static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out,
+                       bool *error_out)
 {
     if (hay_mas_out) *hay_mas_out = 0;
+    if (error_out) *error_out = false;
     if (max <= 0) return 0;
 
     /* 1) Carpetas de sesion, las VIG_SES_MAX mas nuevas (el nombre lleva la fecha
@@ -132,16 +137,34 @@ static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out)
      *    vez de por d_type: en FAT d_type puede venir como DT_UNKNOWN. */
     static EXT_RAM_BSS_ATTR char ses[VIG_SES_MAX][VIG_SES_LEN];
     int ns = 0, s_total = 0;
-    if (!camera_sd_bus_lock(2000)) return 0;
-    DIR *dtop = opendir(VIG_SD_DIR_PATH);
+    if (!camera_sd_bus_lock(2000)) {
+        if (error_out) *error_out = true;
+        return 0;
+    }
+    DIR *dtop = sd_opendir(VIG_SD_DIR_PATH);
+    const int e_open = errno;
     camera_sd_bus_unlock();
-    if (!dtop) return 0;
+    if (!dtop) {
+        if (e_open != ENOENT && error_out) *error_out = true;
+        return 0;
+    }
 
     for (;;) {
-        if (!camera_sd_bus_lock(1000)) break;
+        if (!camera_sd_bus_lock(1000)) {
+            if (error_out) *error_out = true;
+            break;
+        }
+        errno = 0;
         struct dirent *d = readdir(dtop);
+        const int re = errno;
         camera_sd_bus_unlock();
-        if (!d) break;
+        if (!d) {
+            if (re != 0) {
+                ESP_LOGW(TAG, "readdir de %s fallo: %s", VIG_SD_DIR_PATH, strerror(re));
+                if (error_out) *error_out = true;
+            }
+            break;
+        }
         const char *nm = d->d_name;
         if (nm[0] == '.') continue;
         const size_t l = strlen(nm);
@@ -157,8 +180,11 @@ static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out)
     }
     {
         bool got_lock_top = camera_sd_bus_lock_wait(5000);
-        if (!got_lock_top) ESP_LOGW(TAG, "closedir tope sin cerrojo SD tras 5s de espera");
-        closedir(dtop);
+        if (!got_lock_top) {
+            ESP_LOGW(TAG, "closedir tope sin cerrojo SD tras 5s de espera");
+            if (error_out) *error_out = true;
+        }
+        if (sd_closedir(dtop) != 0 && error_out) *error_out = true;
         if (got_lock_top) camera_sd_bus_unlock();
     }
     if (s_total > ns && hay_mas_out) *hay_mas_out = 1;   /* sesiones mas viejas sin ordenar */
@@ -171,16 +197,34 @@ static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out)
         char sesdir[64];
         const int nl = snprintf(sesdir, sizeof(sesdir), "%s/%s", VIG_SD_DIR_PATH, ses[i]);
         if (nl < 0 || nl >= (int)sizeof(sesdir)) continue;
-        if (!camera_sd_bus_lock(1000)) break;
-        DIR *dsub = opendir(sesdir);
+        if (!camera_sd_bus_lock(1000)) {
+            if (error_out) *error_out = true;
+            break;
+        }
+        DIR *dsub = sd_opendir(sesdir);
+        const int e_sub = errno;
         camera_sd_bus_unlock();
-        if (!dsub) continue;
+        if (!dsub) {
+            if (e_sub != ENOENT && error_out) *error_out = true;
+            continue;
+        }
 
         for (;;) {
-            if (!camera_sd_bus_lock(1000)) break;
+            if (!camera_sd_bus_lock(1000)) {
+                if (error_out) *error_out = true;
+                break;
+            }
+            errno = 0;
             struct dirent *ent = readdir(dsub);
+            const int re = errno;
             camera_sd_bus_unlock();
-            if (!ent) break;
+            if (!ent) {
+                if (re != 0) {
+                    ESP_LOGW(TAG, "readdir de %s fallo: %s", sesdir, strerror(re));
+                    if (error_out) *error_out = true;
+                }
+                break;
+            }
             const char *fn = ent->d_name;
             const size_t lf = strlen(fn);
             if (lf < 5 || strcmp(fn + lf - 4, ".jpg") != 0) continue;
@@ -190,8 +234,11 @@ static int vig_sd_list(char names[][VIG_NAME_LEN], int max, int *hay_mas_out)
             vig_sd_list_insert(names, max, &n, &vistos, combined);
         }
         bool got_lock = camera_sd_bus_lock_wait(5000);
-        if (!got_lock) ESP_LOGW(TAG, "closedir sesion sin cerrojo SD tras 5s de espera");
-        closedir(dsub);
+        if (!got_lock) {
+            ESP_LOGW(TAG, "closedir sesion sin cerrojo SD tras 5s de espera");
+            if (error_out) *error_out = true;
+        }
+        if (sd_closedir(dsub) != 0 && error_out) *error_out = true;
         if (got_lock) camera_sd_bus_unlock();
         /* Si la lista ya esta llena, dentro de esta misma sesion puede haber mas. */
         if (n >= max && hay_mas_out) *hay_mas_out = 1;
@@ -222,6 +269,27 @@ static esp_err_t vig_sd_send(httpd_req_t *req, const char *base_dir, const char 
      * fopen y el alta. Se cierra en TODOS los caminos. */
     sd_reader_abrir();
     FILE *f = fopen(path, "rb");
+    /* Comprobar que es un JPEG completo (SOI FFD8 ... EOI FFD9) antes de
+     * empezar a mandarlo (I9, auditoria 20-dic-2026): un fichero truncado de
+     * versiones anteriores (o una tarjeta que falle) no debe servirse con
+     * pinta de bueno. Los nuevos ya se publican con .tmp + rename. */
+    if (f) {
+        struct stat st;
+        uint8_t soi[2] = {0}, eoi[2] = {0};
+        bool bien = (fstat(fileno(f), &st) == 0 && st.st_size >= 4 &&
+                     fseek(f, 0, SEEK_SET) == 0 &&
+                     fread(soi, 1, 2, f) == 2 &&
+                     fseek(f, -2, SEEK_END) == 0 &&
+                     fread(eoi, 1, 2, f) == 2 &&
+                     soi[0] == 0xFF && soi[1] == 0xD8 &&
+                     eoi[0] == 0xFF && eoi[1] == 0xD9 &&
+                     fseek(f, 0, SEEK_SET) == 0);
+        if (!bien) {
+            ESP_LOGW(TAG, "vig_sd_send: %s no es un JPEG completo", path);
+            fclose(f);
+            f = NULL;
+        }
+    }
     if (!f) sd_reader_cerrar();
     camera_sd_bus_unlock();
     if (!f) { httpd_resp_send_404(req); return ESP_FAIL; }
@@ -316,7 +384,14 @@ esp_err_t handle_vigilancia_json(httpd_req_t *req)
     int n = camera_vig_list(ids, ts, lens, VIG_MAX);
     static EXT_RAM_BSS_ATTR char sd_names[VIG_SD_MAX][VIG_NAME_LEN];
     int sd_hay_mas = 0;
-    const int sd_n = vig_sd_list(sd_names, VIG_SD_MAX, &sd_hay_mas);
+    bool sd_error = false;
+    const int sd_n = vig_sd_list(sd_names, VIG_SD_MAX, &sd_hay_mas, &sd_error);
+    if (sd_error) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"error\":\"no he podido leer la tarjeta completa\"}");
+        return ESP_FAIL;
+    }
 
     httpd_resp_set_type(req, "application/json");
     char line[320];
@@ -413,7 +488,16 @@ esp_err_t handle_vigilancia(httpd_req_t *req) {
     int n = camera_vig_list(ids, ts, lens, VIG_MAX);
     static EXT_RAM_BSS_ATTR char sd_names[VIG_SD_MAX][VIG_NAME_LEN];
     int sd_hay_mas = 0;
-    const int sd_n = vig_sd_list(sd_names, VIG_SD_MAX, &sd_hay_mas);
+    bool sd_error = false;
+    const int sd_n = vig_sd_list(sd_names, VIG_SD_MAX, &sd_hay_mas, &sd_error);
+    if (sd_error) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        httpd_resp_sendstr(req,
+            "<!DOCTYPE html><html><body><h2>Error leyendo la tarjeta</h2>"
+            "<p>No he podido listar las capturas completas.</p></body></html>");
+        return ESP_OK;
+    }
 
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_sendstr_chunk(req,

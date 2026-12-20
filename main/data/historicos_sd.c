@@ -153,6 +153,12 @@ static TaskHandle_t s_tarea;          /* "hist_sd": escribe lo pendiente */
  * quien apunta espere a un cerrojo. */
 static volatile bool s_sucio;
 
+/* El ultimo import dejo apuntes del JSON SIN guardar en la NVS. Mientras esto
+ * sea true NO se exporta (ni automatico ni a peticion): reconstruir el JSON
+ * desde la NVS borraria de la tarjeta la unica copia de esos apuntes. Se
+ * limpia cuando un import posterior termina sin fallos (I1, 20-dic-2026). */
+static volatile bool s_import_fallido;
+
 /* Ya se ha mirado el respaldo .bak en este arranque (ver recuperar_bak()). */
 static volatile bool s_bak_mirado;
 
@@ -173,13 +179,17 @@ static void tarea_hist_sd(void *arg);
 static void recuperar_bak(void)
 {
     if (s_bak_mirado) return;
-    if (!camera_sd_bus_lock(HIST_ESPERA_LECTURA_MS)) {
+    /* Si ya tenemos el cerrojo del bus (p. ej. op_registro llama aqui con el
+     * cerrojo tomado al guardar el historico), no se vuelve a pedir: el mutex
+     * no es recursivo. La recuperacion se hace bajo el cerrojo que ya hay. */
+    const bool tenia = camera_sd_bus_tengo();
+    if (!tenia && !camera_sd_bus_lock(HIST_ESPERA_LECTURA_MS)) {
         ESP_LOGW(TAG, "SD ocupada: no he mirado el respaldo de %s", HIST_RUTA);
         return;
     }
     const bool recuperado = fs_publicar_recuperar(HIST_RUTA);
     s_bak_mirado = true;
-    camera_sd_bus_unlock();
+    if (!tenia) camera_sd_bus_unlock();
     if (recuperado) ESP_LOGW(TAG, "el JSON bueno estaba en .bak: devuelto a %s", HIST_RUTA);
 }
 
@@ -246,8 +256,17 @@ void historicos_sd_pedir_exportar(void)
 {
     asegurar();
     if (s_fich_mtx == NULL) return;
+    /* Si un import quedo a medias, el JSON de la tarjeta tiene apuntes que aun
+     * no estan en la NVS: exportar ahora los borraria. Se reintenta el import
+     * al siguiente arranque / recuperacion. */
+    if (s_import_fallido) return;
     s_sucio = true;
     if (s_tarea != NULL) xTaskNotifyGive(s_tarea);
+}
+
+TaskHandle_t historicos_sd_task_handle(void)
+{
+    return s_tarea;
 }
 
 /* ── Ayudas del JSON ─────────────────────────────────────────────────────── */
@@ -502,6 +521,14 @@ bool historicos_sd_exportar(void)
     if (s_fich_mtx == NULL) return false;
 
     xSemaphoreTake(s_fich_mtx, portMAX_DELAY);
+    /* Si el ultimo import dejo apuntes sin guardar en NVS, no se reescribe el
+     * JSON: borraria de la tarjeta lo que aun no esta en la NVS. */
+    if (s_import_fallido) {
+        ESP_LOGW(TAG, "no exporto %s: hay apuntes del JSON pendientes de importar",
+                 HIST_RUTA);
+        xSemaphoreGive(s_fich_mtx);
+        return false;
+    }
     /* La bandera se apaga ANTES de fotografiar la NVS (ver la cabecera). */
     s_sucio = false;
 
@@ -509,8 +536,9 @@ bool historicos_sd_exportar(void)
      * ya lo evita, y asi un /api/historicos/guardar sin tarjeta contesta el 500
      * de una vez en vez de pelearse con el bus. La bandera se queda puesta. */
     const datalogger_sd_estado_t est = datalogger_sd_estado();
-    if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA) {
-        ESP_LOGW(TAG, "no hay tarjeta: no he escrito %s (queda pendiente)", HIST_RUTA);
+    if (est != DL_SD_OK) {
+        ESP_LOGW(TAG, "tarjeta no disponible (estado %d): no he escrito %s (queda pendiente)",
+                 (int)est, HIST_RUTA);
         s_sucio = true;
         xSemaphoreGive(s_fich_mtx);
         return false;
@@ -692,19 +720,27 @@ bool historicos_sd_importar(int *nuevas)
     const datalogger_sd_estado_t est = datalogger_sd_estado();
     if (est == DL_SD_NO_MONTADA || est == DL_SD_SOLTADA || est == DL_SD_FALLOS) {
         ESP_LOGW(TAG, "no hay tarjeta que leer (estado %d): no importo historicos", (int)est);
+        /* No sabemos que trae la tarjeta: hasta que un import completo lo
+         * confirme, no se reescribe su JSON desde la NVS. */
+        s_import_fallido = true;
         return false;
     }
 
     xSemaphoreTake(s_fich_mtx, portMAX_DELAY);
+    /* Si venimos de un import fallido, al terminar bien conviene reexportar
+     * aunque no haya apuntes nuevos, para reconciliar el JSON. */
+    const bool estaba_fallido = s_import_fallido;
 
     char *buf = NULL;
     size_t len = 0;
     bool no_existe = false;
     if (!leer_json(&buf, &len, &no_existe)) {
+        s_import_fallido = true;
         xSemaphoreGive(s_fich_mtx);
         return false;
     }
     if (no_existe) {
+        s_import_fallido = false;   /* no hay JSON: no hay nada que proteger */
         xSemaphoreGive(s_fich_mtx);
         ESP_LOGI(TAG, "%s no existe: 0 nuevas (no es un error)", HIST_RUTA);
         apuntar_ultima(0);   /* la tarjeta se ha mirado: es una recogida de 0 */
@@ -713,6 +749,7 @@ bool historicos_sd_importar(int *nuevas)
     if (len == 0) {
         /* Un fichero vacio se trata como "no hay nada", no como tarjeta rota. */
         heap_caps_free(buf);
+        s_import_fallido = false;
         xSemaphoreGive(s_fich_mtx);
         ESP_LOGW(TAG, "%s esta vacio: 0 nuevas", HIST_RUTA);
         apuntar_ultima(0);
@@ -725,6 +762,7 @@ bool historicos_sd_importar(int *nuevas)
     heap_caps_free(buf);
     if (j == NULL) {
         ESP_LOGW(TAG, "%s no es un JSON valido: no importo nada", HIST_RUTA);
+        s_import_fallido = true;
         xSemaphoreGive(s_fich_mtx);
         return false;
     }
@@ -737,11 +775,17 @@ bool historicos_sd_importar(int *nuevas)
         ESP_LOGW(TAG, "%s: version no soportada (v=%d, se entiende de %d a %d): no importo",
                  HIST_RUTA, v, HIST_VERSION_MIN, HIST_VERSION);
         cJSON_Delete(j);
+        s_import_fallido = true;
         xSemaphoreGive(s_fich_mtx);
         return false;
     }
 
     int total = 0;
+    /* Apuntes nuevos que NO se pudieron guardar en la NVS (I1, auditoria
+     * 20-dic-2026). Si queda alguno, el importador devuelve false y NO reexporta
+     * el JSON: reconstruirlo desde la NVS borraria de la tarjeta justo los
+     * apuntes que fallaron, que es la unica copia que queda. */
+    int fallos_nvs = 0;
     /* Lo que de verdad ha cambiado con las lapidas: una que no estaba en la NVS
      * o un apunte que se acaba de quitar de ella. Es lo que decide si se
      * reescribe el fichero; contar todas las leidas lo reescribia en cada
@@ -829,7 +873,11 @@ bool historicos_sd_importar(int *nuevas)
             if (km == 0 && !(litros > 0.0f) && !(importe > 0.0f)) continue;
             char moneda[REPOSTAJE_MONEDA_MAX];
             texto_de(it, "moneda", moneda, sizeof moneda);
-            repostajes_apuntar(ep, km, litros, importe, moneda);
+            if (!repostajes_apuntar(ep, km, litros, importe, moneda)) {
+                ESP_LOGW(TAG, "repostaje del JSON no guardado en NVS; se reintentara");
+                ++fallos_nvs;
+                continue;
+            }
             ++total;
         }
     }
@@ -857,7 +905,11 @@ bool historicos_sd_importar(int *nuevas)
             const float precio = float_de(it, "precio", 100000.0f);
             char moneda[BOMBONA_COMPRA_MONEDA_MAX];
             texto_de(it, "moneda", moneda, sizeof moneda);
-            bombonas_compra_apuntar(ep, cuantas, precio, moneda);
+            if (!bombonas_compra_apuntar(ep, cuantas, precio, moneda)) {
+                ESP_LOGW(TAG, "compra del JSON no guardada en NVS; se reintentara");
+                ++fallos_nvs;
+                continue;
+            }
             ++total;
         }
     }
@@ -878,14 +930,39 @@ bool historicos_sd_importar(int *nuevas)
             const double v = it->valuedouble;
             if (!(v >= 1000000000.0) || v > 4294967295.0) continue;
             /* Este si dice si era nueva, asi que el conteo es exacto. */
-            if (bombonas_cambio_poner((uint32_t)v)) ++total;
+            bool fallo_nvs = false;
+            if (bombonas_cambio_importar((uint32_t)v, &fallo_nvs)) {
+                ++total;
+            } else if (fallo_nvs) {
+                ESP_LOGW(TAG, "cambio del JSON no guardado en NVS; se reintentara");
+                ++fallos_nvs;
+            }
         }
     }
 
+    /* Si algun apunte fallo en NVS, se bloquea toda exportacion hasta que un
+     * import posterior termine sin fallos; si no, el JSON de la tarjeta se
+     * reconstruiria desde la NVS y perderia justo los que fallaron. */
+    if (fallos_nvs > 0) {
+        s_import_fallido = true;
+        s_sucio = false;   /* anula avisos que hayan dejado los apuntes parciales */
+    } else {
+        s_import_fallido = false;
+    }
     cJSON_Delete(j);
     xSemaphoreGive(s_fich_mtx);
 
     if (nuevas != NULL) *nuevas = total;
+    /* Si alguno no llego a la NVS, NO se reexporta: el JSON de la tarjeta es la
+     * unica copia de ese apunte y reescribirlo desde la NVS lo borraria. El
+     * llamador recibe false y lo reintenta en el siguiente arranque o recarga.
+     * Tampoco se apunta como "ultima recogida": no fue una recogida completa. */
+    if (fallos_nvs > 0) {
+        ESP_LOGW(TAG, "%d apunte(s) del JSON no se guardaron en NVS: no reexporto "
+                      "%s para no borrarlos de la tarjeta (se reintentara)",
+                 fallos_nvs, HIST_RUTA);
+        return false;
+    }
     /* Como fue ESTA recogida, para la linea de Ajustes -> Autocaravana. Va aqui
      * (y no dentro de los dos return de arriba) para que la recogida con
      * apuntes y la que no traia nada dejen el mismo rastro. Las lapidas no
@@ -897,7 +974,7 @@ bool historicos_sd_importar(int *nuevas)
      * ella. Si el fichero traia justo lo que esta placa ya sabia (lo normal en
      * cada arranque, porque el JSON lleva sus propias lapidas), no se toca: leer
      * la tarjeta no puede reescribirla sin motivo. */
-    if (total > 0 || novedades_borrados > 0) {
+    if (total > 0 || novedades_borrados > 0 || estaba_fallido) {
         ESP_LOGW(TAG, "importado de la tarjeta: %d apuntes nuevos, %d lapidas nuevas "
                       "o aplicadas", total, novedades_borrados);
         /* Se reescribe el fichero completo (lo de esta placa + lo importado):

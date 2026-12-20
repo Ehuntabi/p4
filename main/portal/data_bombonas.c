@@ -70,6 +70,18 @@ static int leer_compras(bombona_compra_t *out, int max)
             bombona_compra_t c;
             if (bombona_csv_fila(linea, &cab, &c)) out[n++] = c;
         }
+        /* Tope de 64 compras (I10, auditoria 20-dic-2026): si hay mas, decirlo
+         * en el log; antes se cortaba en silencio. */
+        bool truncado = false;
+        if (n >= max) {
+            while (fgets(linea, sizeof linea, f)) {
+                bombona_compra_t c;
+                if (bombona_csv_fila(linea, &cab, &c)) { truncado = true; break; }
+            }
+            if (truncado)
+                ESP_LOGW(TAG, "hay mas de %d compras en %s: el CSV se corta ahi",
+                         max, CSV_BOMBONAS);
+        }
         /* Una lectura cortada por error de SD no es "estas son todas las
          * compras": se devuelve -1 y el endpoint contesta 500 (#11 de la
          * auditoria SD del 12-dic-2026). */

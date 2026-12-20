@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
+#include <errno.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -55,7 +56,12 @@ typedef struct {
 static EXT_RAM_BSS_ATTR vlog_entry_t s_buf[MAX_ENTRIES];
 static int               s_count;        /* muestras pendientes de volcar */
 static int               s_since_flush;
+static uint32_t          s_descartadas;  /* buffer lleno: muestra mas vieja tirada */
 static SemaphoreHandle_t s_mutex;
+/* Serializa los volcados: vlog_flush_task y ne185_vlog_flush() (soltar
+ * tarjeta, reinicio, viaje) pueden coincidir; sin esto los dos descuentan el
+ * mismo bloque y s_count puede quedar negativo (auditoria SD 20-dic-2026). */
+static SemaphoreHandle_t s_flush_mutex;
 static esp_timer_handle_t s_timer;
 static bool              s_ready;
 
@@ -103,9 +109,10 @@ static bool mismo_dia(const char *a, const char *b)
     return !ts_con_fecha(a) || strncmp(a, b, 10) == 0;
 }
 
-/* Vuelca a la SD. Devuelve sin escribir (conservando las muestras) si la SD no
- * esta montada o si el bus lo tiene ocupado la camara. */
-static bool flush_to_sd(void)
+/* Vuelca a la SD con el mutex de volcado ya tomado. Devuelve sin escribir
+ * (conservando las muestras) si la SD no esta montada o si el bus lo tiene
+ * ocupado la camara. */
+static bool flush_to_sd_locked(void)
 {
     if (!s_ready) return false;
     if (!datalogger_sd_montada()) return false;
@@ -129,7 +136,16 @@ static bool flush_to_sd(void)
      * El stat() de need_header TAMBIEN toca la SD: va DESPUES del cerrojo. */
     if (!camera_sd_bus_lock(200)) return false;
 
-    bool need_header = (stat(path, &st) != 0);
+    /* Solo ENOENT o fichero vacio implican cabecera; un EIO no debe meter una
+     * cabecera en medio del CSV (auditoria SD del 20-dic-2026, I5). */
+    errno = 0;
+    const bool existe = (stat(path, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        camera_sd_bus_unlock();
+        ESP_LOGW(TAG, "stat %s fallo (%s): no vuelco ahora", path, strerror(errno));
+        return false;
+    }
+    bool need_header = (!existe || st.st_size == 0);
     FILE *f = fopen(path, "a");
     if (!f) {
         camera_sd_bus_unlock();
@@ -197,6 +213,7 @@ static bool flush_to_sd(void)
     if (written > 0) {
         if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
             int rest = s_count - written;
+            if (rest < 0) rest = 0;   /* defensivo: nunca dejar el indice negativo */
             if (rest > 0) memmove(s_buf, &s_buf[written], rest * sizeof(vlog_entry_t));
             s_count = rest;
             xSemaphoreGive(s_mutex);
@@ -210,6 +227,17 @@ static bool flush_to_sd(void)
                 ESP_LOGD(TAG, "%d muestras -> %s", written, path);
     }
     return true;   /* no queda nada pendiente */
+}
+
+/* Un solo volcado a la vez. Si otro ya esta volcando no se espera aqui: las
+ * muestras quedan en el anillo y el siguiente intento las recoge. */
+static bool flush_to_sd(void)
+{
+    if (!s_ready || !s_flush_mutex) return false;
+    if (xSemaphoreTake(s_flush_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return false;
+    const bool ok = flush_to_sd_locked();
+    xSemaphoreGive(s_flush_mutex);
+    return ok;
 }
 /* flush_to_sd() hace I/O de SD real. sample_timer_cb corre en la tarea
  * COMPARTIDA de esp_timer (junto con heap log, GPS, RTC, modo noche...);
@@ -234,6 +262,7 @@ static void vlog_flush_task(void *arg)
 static void sample_timer_cb(void *arg)
 {
     (void)arg;
+    if (sd_quiesciendo()) return;   /* "Soltar tarjeta" en curso (C5 residual) */
 
     ne185_data_t ne;
     ne185_get(&ne);
@@ -241,6 +270,10 @@ static void sample_timer_cb(void *arg)
     dashboard_state_snapshot(&snap);
 
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (sd_quiesciendo()) {   /* se solto entre la comprobacion y el mutex */
+            xSemaphoreGive(s_mutex);
+            return;
+        }
         if (s_count < MAX_ENTRIES) {
             vlog_entry_t *e = &s_buf[s_count++];
             get_timestamp(e->timestamp, sizeof e->timestamp);
@@ -251,6 +284,11 @@ static void sample_timer_cb(void *arg)
             e->shunt_fresh = snap.bat_has && snap.bat_fresh;
         } else {
             /* Buffer lleno (SD ausente mucho rato): descartar la mas vieja. */
+            if (s_descartadas == 0 || (s_descartadas % 64) == 0)
+                ESP_LOGW(TAG, "buffer NE185 lleno: descarto la muestra mas antigua "
+                              "(%lu descartadas; SD sin volcar)",
+                         (unsigned long)(s_descartadas + 1));
+            s_descartadas++;
             memmove(s_buf, &s_buf[1], (MAX_ENTRIES - 1) * sizeof(vlog_entry_t));
             vlog_entry_t *e = &s_buf[MAX_ENTRIES - 1];
             get_timestamp(e->timestamp, sizeof e->timestamp);
@@ -290,6 +328,13 @@ esp_err_t ne185_vlog_init(void)
     s_mutex = xSemaphoreCreateMutex();
     if (!s_mutex) {
         ESP_LOGE(TAG, "sin memoria para el mutex");
+        return ESP_ERR_NO_MEM;
+    }
+    s_flush_mutex = xSemaphoreCreateMutex();
+    if (!s_flush_mutex) {
+        vSemaphoreDelete(s_mutex);
+        s_mutex = NULL;
+        ESP_LOGE(TAG, "sin memoria para el mutex de volcado");
         return ESP_ERR_NO_MEM;
     }
 

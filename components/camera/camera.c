@@ -996,9 +996,9 @@ bool camera_encode_rgb565_jpeg(const uint16_t *rgb, int w, int h, int quality,
  * a SD durante el streaming NO era viable (DMA camara+C6 sobre SDMMC compartido,
  * timeouts 0x107; entonces la SD iba a 20 MHz, la mitad que el enlace del C6, y
  * sin corte de corriente a la tarjeta). Hoy la SD vuelve a SDMMC en el slot 0 a
- * 4 bits y 40 MHz -- el mismo divisor de reloj que el C6, ver la cabecera de
- * components/datalogger/datalogger.c -- y se mantienen el cerrojo de bus y el
- * volcado diferido, que es lo que funciona. */
+ * 4 bits y 40 MHz (IDF 5.5.6 tiene divisores por slot: no toca el reloj del C6)
+ * y se mantienen el cerrojo de bus y el volcado diferido, que es lo que
+ * funciona. */
 #define VIG_RING 8    /* 8 capturas basta para "quien entro"; ahorra ~0.5MB PSRAM */
 typedef struct { uint8_t *buf; size_t len; time_t ts; time_t session; uint32_t id; } vig_slot_t;
 static vig_slot_t       s_vig[VIG_RING];
@@ -1395,6 +1395,7 @@ int64_t camera_sd_bus_held_us(void)
  * puedan desuscribirla del Task Watchdog de ESP-IDF mientras dura, igual que
  * watchdog_suspend_ex() ya hace con el watchdog SW propio del proyecto. */
 static TaskHandle_t s_cam_stream_task = NULL;
+static TaskHandle_t s_vig_drain_task = NULL;
 
 /* El dueno segun FreeRTOS, no el global s_sd_bus_dueno: el global puede quedarse
  * apuntando a otra tarea y entonces nadie suelta el mutex (ver el comentario de
@@ -1421,6 +1422,7 @@ bool camera_sd_bus_lock_wait(uint32_t total_timeout_ms)
  * incrementa/decrementa cualquier tarea (httpd pesado, LVGL, la galeria) y las
  * lee el cierre de tarjeta desde otra. */
 static _Atomic int s_sd_lectores = 0;
+static _Atomic bool s_sd_quiesce = false;
 
 void sd_reader_abrir(void) { s_sd_lectores++; }
 
@@ -1434,9 +1436,59 @@ void sd_reader_cerrar(void)
 
 int sd_reader_cuantos(void) { return atomic_load(&s_sd_lectores); }
 
+void sd_quiesce(bool on) { atomic_store(&s_sd_quiesce, on); }
+bool sd_quiesciendo(void) { return atomic_load(&s_sd_quiesce); }
+
+/* ¿Tiene ESTA tarea el cerrojo del bus? Sin cerrojo creado no hay nada que
+ * poseer y camera_sd_bus_lock() permite siempre; se devuelve false para que los
+ * helpers hagan su par lock/unlock (que son no-op en ese caso). */
+bool camera_sd_bus_tengo(void)
+{
+    if (!s_sd_bus) return false;
+    return xSemaphoreGetMutexHolder(s_sd_bus) == xTaskGetCurrentTaskHandle();
+}
+
+/* Directorios: cuentan como lectores (C6) y opendir/closedir van SIEMPRE bajo
+ * el cerrojo del bus, sin pedirlo dos veces si quien llama ya lo tiene. */
+DIR *sd_opendir(const char *path)
+{
+    sd_reader_abrir();
+    const bool held = camera_sd_bus_tengo();
+    if (!held && !camera_sd_bus_lock(3000)) {
+        sd_reader_cerrar();
+        errno = EBUSY;
+        return NULL;
+    }
+    DIR *d = opendir(path);
+    const int e = errno;
+    if (!held) camera_sd_bus_unlock();
+    if (!d) {
+        sd_reader_cerrar();
+        errno = e;
+    }
+    return d;
+}
+
+int sd_closedir(DIR *d)
+{
+    if (!d) return 0;
+    const bool held = camera_sd_bus_tengo();
+    const bool got = held || camera_sd_bus_lock(3000);
+    if (!got) ESP_LOGW(TAG, "sd_closedir sin cerrojo SD tras 3s: cierro igual");
+    const int r = closedir(d);
+    if (got && !held) camera_sd_bus_unlock();
+    sd_reader_cerrar();
+    return r;
+}
+
 TaskHandle_t camera_stream_task_handle(void)
 {
     return s_cam_stream_task;
+}
+
+TaskHandle_t camera_vig_drain_task_handle(void)
+{
+    return s_vig_drain_task;
 }
 
 /* ── Drenador anillo PSRAM -> SD ("sin prisas") ──────────────────────────────
@@ -1541,6 +1593,13 @@ static bool vig_write_jpeg_sd(uint32_t id, time_t ts, time_t session,
     p += strftime(path + p, sizeof(path) - p, "%Y%m%d_%H%M%S", &tmv);
     snprintf(path + p, sizeof(path) - p, "_%03lu.jpg", (unsigned long)(id % 1000));
 
+    /* I9 (auditoria 20-dic-2026): escribir a .tmp y publicar con rename al
+     * final. Un corte a mitad deja el .tmp, no un JPEG final truncado que la
+     * galeria o vig_sd_send puedan servir como bueno. */
+    char tmp[160];
+    const int tlen = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (tlen < 0 || tlen >= (int)sizeof tmp) return false;
+
     /* Crear carpeta base + subcarpeta de sesion, y abrir, todo bajo el bus
      * (I/O de metadatos). */
     if (!camera_sd_bus_lock(2000)) return false;
@@ -1550,9 +1609,9 @@ static bool vig_write_jpeg_sd(uint32_t id, time_t ts, time_t session,
     /* REGISTRARSE ANTES DE ABRIR (arbitraje 13-nov): el hueco entre abrir y
      * registrarse tambien era un sitio por donde entraba el desmontaje. */
     sd_reader_abrir();
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     camera_sd_bus_unlock();
-    if (fd < 0) { sd_reader_cerrar(); ESP_LOGW(TAG, "vig: no abre SD (%s)", path); return false; }
+    if (fd < 0) { sd_reader_cerrar(); ESP_LOGW(TAG, "vig: no abre SD (%s)", tmp); return false; }
 
     /* Escribir en trozos pequenos SOLTANDO el bus entre cada uno: la camara (GDMA)
      * recupera su ventana y no se bloquean interrupciones >300ms -> sin INT WDT. Con
@@ -1574,18 +1633,32 @@ static bool vig_write_jpeg_sd(uint32_t id, time_t ts, time_t session,
      * tarea drain (no un worker httpd), un bus SD atascado de verdad dejaba el fd sin
      * cerrar para siempre en vez de solo tarde. */
     bool got_lock = camera_sd_bus_lock_wait(5000);
-    if (!got_lock) ESP_LOGW(TAG, "vig: close sin cerrojo SD tras 5s de espera (%s)", path);
+    if (!got_lock) ESP_LOGW(TAG, "vig: close sin cerrojo SD tras 5s de espera (%s)", tmp);
     if (close(fd) != 0) ok = false;   /* el flush/f_sync real a la SD ocurre en close() */
     if (got_lock) camera_sd_bus_unlock();
+    if (ok) {
+        /* Publicar solo con el fichero cerrado y entero (rename atomico). */
+        got_lock = camera_sd_bus_lock_wait(5000);
+        if (!got_lock) {
+            ESP_LOGW(TAG, "vig: rename sin cerrojo SD tras 5s de espera (%s)", path);
+            ok = false;
+        } else {
+            if (rename(tmp, path) != 0) {
+                ESP_LOGW(TAG, "vig: rename %s -> %s fallo: %s", tmp, path, strerror(errno));
+                ok = false;
+            }
+            camera_sd_bus_unlock();
+        }
+    }
     if (!ok) {
         got_lock = camera_sd_bus_lock_wait(5000);
-        if (!got_lock) ESP_LOGW(TAG, "vig: unlink sin cerrojo SD tras 5s de espera (%s)", path);
-        unlink(path);
+        if (!got_lock) ESP_LOGW(TAG, "vig: unlink sin cerrojo SD tras 5s de espera (%s)", tmp);
+        unlink(tmp);
         if (got_lock) camera_sd_bus_unlock();
     }
 
     if (ok) ESP_LOGI(TAG, "vig: guardada en SD %s (%u B, troceada)", path, (unsigned)len);
-    else    ESP_LOGW(TAG, "vig: fallo guardando en SD (%s)", path);
+    else    ESP_LOGW(TAG, "vig: fallo guardando en SD (%s)", tmp);
 
     /* Miniatura, mismo esquema de carpetas bajo VIG_SD_THUMB_DIR -- ver
      * vig_make_thumbnail(). No fatal si falla: la foto grande ya esta
@@ -1603,12 +1676,15 @@ static bool vig_write_jpeg_sd(uint32_t id, time_t ts, time_t session,
             localtime_r(&ts, &tmv);
             tp += strftime(tpath + tp, sizeof(tpath) - tp, "%Y%m%d_%H%M%S", &tmv);
             snprintf(tpath + tp, sizeof(tpath) - tp, "_%03lu.jpg", (unsigned long)(id % 1000));
+            char ttmp[160];
+            const int ttlen = snprintf(ttmp, sizeof ttmp, "%s.tmp", tpath);
+            if (ttlen < 0 || ttlen >= (int)sizeof ttmp) ttmp[0] = '\0';
 
-            if (camera_sd_bus_lock(2000)) {
+            if (ttmp[0] && camera_sd_bus_lock(2000)) {
                 struct stat stx2;
                 if (stat(VIG_SD_THUMB_DIR, &stx2) != 0) mkdir(VIG_SD_THUMB_DIR, 0777);
                 if (stat(tsess_dir, &stx2) != 0) mkdir(tsess_dir, 0777);
-                int tfd = open(tpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                int tfd = open(ttmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
                 camera_sd_bus_unlock();
                 if (tfd >= 0) {
                     /* Miniatura pequena (unos KB): un solo write, sin trocear
@@ -1620,16 +1696,25 @@ static bool vig_write_jpeg_sd(uint32_t id, time_t ts, time_t session,
                         camera_sd_bus_unlock();
                     }
                     bool tgot_lock = camera_sd_bus_lock_wait(5000);
-                    close(tfd);
+                    if (close(tfd) != 0) twr_ok = false;
                     if (tgot_lock) camera_sd_bus_unlock();
+                    if (twr_ok) {
+                        bool tg = camera_sd_bus_lock_wait(5000);
+                        if (!tg) {
+                            twr_ok = false;
+                        } else {
+                            if (rename(ttmp, tpath) != 0) twr_ok = false;
+                            camera_sd_bus_unlock();
+                        }
+                    }
                     if (!twr_ok) {
                         ESP_LOGW(TAG, "vig: fallo guardando miniatura (%s)", tpath);
                         bool ugot_lock = camera_sd_bus_lock_wait(5000);
-                        unlink(tpath);
+                        unlink(ttmp);
                         if (ugot_lock) camera_sd_bus_unlock();
                     }
                 } else {
-                    ESP_LOGW(TAG, "vig: no abre SD para miniatura (%s)", tpath);
+                    ESP_LOGW(TAG, "vig: no abre SD para miniatura (%s)", ttmp);
                 }
             }
             free(thumb);
@@ -1664,7 +1749,7 @@ static bool vig_write_jpeg_sd(uint32_t id, time_t ts, time_t session,
 static void vig_migrate_legacy_flat_files(void)
 {
     if (!camera_sd_bus_lock(3000)) return;
-    DIR *d = opendir(VIG_SD_DIR);
+    DIR *d = sd_opendir(VIG_SD_DIR);
     camera_sd_bus_unlock();
     if (!d) return;
 
@@ -1707,7 +1792,7 @@ static void vig_migrate_legacy_flat_files(void)
     {
         bool got_lock = camera_sd_bus_lock_wait(5000);
         if (!got_lock) ESP_LOGW(TAG, "vig: closedir sin cerrojo SD tras 5s de espera");
-        closedir(d);
+        sd_closedir(d);
         if (got_lock) camera_sd_bus_unlock();
     }
     if (moved > 0) ESP_LOGI(TAG, "vig: migradas %d fotos sueltas a carpetas por dia", moved);
@@ -2393,7 +2478,7 @@ static esp_err_t camera_init_intento(void)
 
     /* Drenador del anillo de vigilancia -> SD (baja prioridad, "sin prisas").
      * Idle si no hay capturas pendientes; con SD no montada reintenta. */
-    xTaskCreate(vig_sd_drain_task, "vig_drain", 6144, NULL, 2, NULL);
+    xTaskCreate(vig_sd_drain_task, "vig_drain", 6144, NULL, 2, &s_vig_drain_task);
 
     /* Marca "camara util": lo consulta el modo ausente antes de armarse, para
      * no prometer vigilancia con una camara que no arranco (main.c aisla el

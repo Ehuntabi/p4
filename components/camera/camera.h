@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include <dirent.h>
 #include "driver/i2c_master.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -118,12 +119,37 @@ void sd_reader_abrir(void);
 void sd_reader_cerrar(void);
 int  sd_reader_cuantos(void);
 
+/* ── Directorios de SD que cuentan como lectores (auditoria SD 20-dic-2026) ──
+ *
+ * Un DIR* abierto tambien es un lector de la tarjeta: el cierre de tarjeta
+ * desmontaba entre dos readdir() del mismo barrido porque solo se contaban
+ * los FILE* de los .tar/JPEG. Estas funciones envuelven opendir()/closedir():
+ * registran el DIR como lector (asi datalogger_close_sd() no desmonta en
+ * medio) y toman el cerrojo del bus solo si quien llama no lo tiene ya, para
+ * que opendir/closedir de metadatos no se hagan fuera del cerrojo. El cerrojo
+ * NO es recursivo: el helper comprueba primero quien lo posee. */
+DIR *sd_opendir(const char *path);
+int  sd_closedir(DIR *d);
+bool camera_sd_bus_tengo(void);
+
+/* ── Pausa de muestreo al soltar la tarjeta (C5 residual, 20-dic-2026) ───────
+ *
+ * "Soltar tarjeta" volcaba cada modulo y luego desmontaba; entre el volcado de
+ * battery_history/ne185/solar y el desmontaje podian entrar muestras nuevas
+ * que ya no se escribian. trip_manager para primero el muestreo con
+ * sd_quiesce(true), vuelca, y si el desmontaje falla lo reanuda. Los
+ * productores consultan sd_quiesciendo() y no acumulan mientras tanto. */
+void sd_quiesce(bool on);
+bool sd_quiesciendo(void);
+
 /* Handle de la tarea de streaming (NULL si la camara no arranco). Para que
  * operaciones que se sabe que bloquean mucho rato (p.ej. el borrado/escritura
  * de flash de una OTA) puedan desuscribirla temporalmente del Task Watchdog
  * de ESP-IDF con esp_task_wdt_delete()/esp_task_wdt_add(), evitando un reset
  * espureo mientras dura. */
 TaskHandle_t camera_stream_task_handle(void);
+/* Handle de la tarea que vuelca las capturas de vigilancia a la SD (stack_watch). */
+TaskHandle_t camera_vig_drain_task_handle(void);
 
 /* Codifica el ultimo frame a JPEG por HW (recorte 960x528: el valor real esta en
  * JPEG_H, camera.c -- el 544 de antes era del thumbnail). THREAD-SAFE (mutex del

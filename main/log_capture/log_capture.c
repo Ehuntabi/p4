@@ -6,6 +6,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <time.h>
+#include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -197,6 +198,7 @@ typedef struct {
 } save_request_t;
 
 static QueueHandle_t s_save_queue = NULL;
+static TaskHandle_t s_save_task = NULL;
 static const char *SAVE_TAG = "log_save";
 
 static void ensure_log_daydir(const char *daydir);
@@ -358,10 +360,14 @@ esp_err_t log_capture_save_to_file(const char *path)
     if (!s_save_queue) {
         s_save_queue = xQueueCreate(2, sizeof(save_request_t));
         if (!s_save_queue) return ESP_ERR_NO_MEM;
+        /* 6144 como dl_flush_task/ne185_vlog_flush: aqui hay stat/mkdir, NVS,
+         * fopen, hasta 500 fprintf y fclose. Con 4096 el patron ya se quedo
+         * corto en las otras tareas de SD (auditoria del 20-dic-2026). */
         BaseType_t r = xTaskCreatePinnedToCore(log_save_task, "log_save",
-                                               4096, NULL, 3, NULL,
+                                               6144, NULL, 3, &s_save_task,
                                                tskNO_AFFINITY);
         if (r != pdPASS) {
+            s_save_task = NULL;
             vQueueDelete(s_save_queue);
             s_save_queue = NULL;
             return ESP_ERR_NO_MEM;
@@ -452,25 +458,58 @@ static void rotate_files(const char *prefix, int keep)
     /* Sin cerrojo no se toca la SD: la rotacion puede esperar a la proxima vuelta,
      * pisar el GDMA de la camara no. 2026-07-26. */
     if (!camera_sd_bus_lock(3000)) return;
-    DIR *dtop = opendir(LOG_SD_DIR);
+    DIR *dtop = sd_opendir(LOG_SD_DIR);
     if (!dtop) { camera_sd_bus_unlock(); return; }
 
     typedef struct { char rel[80]; time_t mtime; } entry_t;
     const int MAX_ENTRIES = 128;
     entry_t *entries = malloc(sizeof(entry_t) * MAX_ENTRIES);
-    if (!entries) { closedir(dtop); camera_sd_bus_unlock(); return; }
+    if (!entries) { sd_closedir(dtop); camera_sd_bus_unlock(); return; }
 
     size_t prefix_len = strlen(prefix);
     int n = 0;
     struct dirent *dday;
-    while ((dday = readdir(dtop)) != NULL && n < MAX_ENTRIES) {
+    bool scan_ok = true;
+    for (;;) {
+        if (n >= MAX_ENTRIES) break;
+        errno = 0;
+        dday = readdir(dtop);
+        if (!dday) {
+            if (errno != 0) {
+                ESP_LOGW(SAVE_TAG, "rotacion: readdir de %s fallo: %s",
+                         LOG_SD_DIR, strerror(errno));
+                scan_ok = false;
+            }
+            break;
+        }
         if (dday->d_name[0] == '.') continue;
         char daydir[64];
         snprintf(daydir, sizeof(daydir), "%s/%s", LOG_SD_DIR, dday->d_name);
-        DIR *dsub = opendir(daydir);
-        if (!dsub) continue;   /* no es una carpeta de dia (o vacia/inaccesible) */
+        DIR *dsub = sd_opendir(daydir);
+        if (!dsub) {
+            /* Un fichero suelto en logs (ENOTDIR) o algo que desaparecio entre
+             * readdir y opendir (ENOENT) se ignora; un EIO/otro fallo de SD deja
+             * el listado incompleto y NO se rota con el (I10). */
+            if (errno != ENOENT && errno != ENOTDIR) {
+                ESP_LOGW(SAVE_TAG, "rotacion: opendir de %s fallo: %s",
+                         daydir, strerror(errno));
+                scan_ok = false;
+            }
+            continue;
+        }
         struct dirent *de;
-        while ((de = readdir(dsub)) != NULL && n < MAX_ENTRIES) {
+        for (;;) {
+            if (n >= MAX_ENTRIES) break;
+            errno = 0;
+            de = readdir(dsub);
+            if (!de) {
+                if (errno != 0) {
+                    ESP_LOGW(SAVE_TAG, "rotacion: readdir de %s fallo: %s",
+                             daydir, strerror(errno));
+                    scan_ok = false;
+                }
+                break;
+            }
             if (strncmp(de->d_name, prefix, prefix_len) != 0) continue;
             size_t l = strlen(de->d_name);
             if (l < 5 || strcmp(de->d_name + l - 4, ".txt") != 0) continue;
@@ -482,11 +521,17 @@ static void rotate_files(const char *prefix, int keep)
             entries[n].mtime = st.st_mtime;
             n++;
         }
-        closedir(dsub);
+        sd_closedir(dsub);
     }
-    closedir(dtop);
+    sd_closedir(dtop);
     camera_sd_bus_unlock();
 
+    /* Con un listado incompleto NO se rota: se podrian borrar logs que no se
+     * llegaron a contar (I10). Se reintenta en la proxima vuelta. */
+    if (!scan_ok) {
+        free(entries);
+        return;
+    }
     if (n > keep) {
         /* Bubble sort por mtime ascendente (mas viejo primero) */
         for (int i = 0; i < n - 1; i++) {
@@ -511,16 +556,24 @@ static void rotate_files(const char *prefix, int keep)
         /* Carpetas de dia que se hayan quedado vacias: fuera (rmdir falla
          * en silencio si aun les queda algo dentro). */
         if (camera_sd_bus_lock(3000)) {
-            DIR *dtop2 = opendir(LOG_SD_DIR);
+            DIR *dtop2 = sd_opendir(LOG_SD_DIR);
             if (dtop2) {
                 struct dirent *dday2;
-                while ((dday2 = readdir(dtop2)) != NULL) {
+                for (;;) {
+                    errno = 0;
+                    dday2 = readdir(dtop2);
+                    if (!dday2) {
+                        if (errno != 0)
+                            ESP_LOGW(SAVE_TAG, "rotacion: readdir de %s fallo: %s",
+                                     LOG_SD_DIR, strerror(errno));
+                        break;
+                    }
                     if (dday2->d_name[0] == '.') continue;
                     char daydir[64];
                     snprintf(daydir, sizeof(daydir), "%s/%s", LOG_SD_DIR, dday2->d_name);
                     rmdir(daydir);
                 }
-                closedir(dtop2);
+                sd_closedir(dtop2);
             }
             camera_sd_bus_unlock();
         }
@@ -536,7 +589,7 @@ void log_capture_migrate_legacy_flat_files(void)
 {
     static const char *MTAG = "logmigrate";
     if (!camera_sd_bus_lock(3000)) return;
-    DIR *d = opendir("/sdcard");
+    DIR *d = sd_opendir("/sdcard");
     camera_sd_bus_unlock();
     if (!d) return;
 
@@ -546,9 +599,15 @@ void log_capture_migrate_legacy_flat_files(void)
     int moved = 0;
     for (;;) {
         if (!camera_sd_bus_lock(1000)) break;
+        errno = 0;
         struct dirent *de = readdir(d);
+        const int re = errno;
         camera_sd_bus_unlock();
-        if (!de) break;
+        if (!de) {
+            if (re != 0)
+                ESP_LOGW(MTAG, "readdir de /sdcard fallo: %s", strerror(re));
+            break;
+        }
 
         const char *n = de->d_name;
         if (strncmp(n, "log_", 4) != 0 && strncmp(n, "crash_", 6) != 0) continue;
@@ -583,7 +642,7 @@ void log_capture_migrate_legacy_flat_files(void)
      * auditando el 09-sep-2026. */
     bool got_lock = camera_sd_bus_lock_wait(5000);
     if (!got_lock) ESP_LOGW(MTAG, "closedir sin cerrojo SD tras 5s de espera");
-    closedir(d);
+    sd_closedir(d);
     if (got_lock) camera_sd_bus_unlock();
     if (moved > 0) ESP_LOGI(MTAG, "migrados %d logs/crash sueltos a carpetas por dia", moved);
 }
@@ -658,6 +717,23 @@ esp_err_t log_capture_autosave_now(int keep)
         rotate_files("log_", keep);
     }
     return err;
+}
+
+TaskHandle_t log_capture_save_task_handle(void)
+{
+    return s_save_task;
+}
+
+bool log_capture_esperar_guardado(uint32_t timeout_ms)
+{
+    if (!s_save_busy) return true;
+    const TickType_t inicio = xTaskGetTickCount();
+    const TickType_t espera = pdMS_TO_TICKS(timeout_ms);
+    while (s_save_busy) {
+        if (xTaskGetTickCount() - inicio >= espera) return false;
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    return true;
 }
 
 /* ── Coredump (panic/TWDT/INT_WDT) -> /sdcard/crash_*.txt ──────────────────

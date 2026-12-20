@@ -156,16 +156,26 @@ static int gallery_scan_en(int folder, const char *subdir,
      * LVGL hasta 3 s): se toma solo alrededor de cada operacion y se suelta
      * entre entradas, igual que gallery_read_file entre trozos. */
     if (!camera_sd_bus_lock(2000)) return -2;
-    DIR *d = opendir(dir);
+    DIR *d = sd_opendir(dir);
     const int e_open = errno;
     camera_sd_bus_unlock();
     if (!d) return (e_open == ENOENT) ? 0 : -1;
 
     bool cortado_por_bus = false;
+    bool error_lectura = false;
     while (n < max) {
         if (!camera_sd_bus_lock(1000)) { cortado_por_bus = true; break; }
+        errno = 0;
         struct dirent *e = readdir(d);
-        if (e == NULL) { camera_sd_bus_unlock(); break; }
+        const int re = errno;
+        if (e == NULL) {
+            camera_sd_bus_unlock();
+            if (re != 0) {
+                error_lectura = true;
+                ESP_LOGW(TAG, "readdir de %s fallo: %s", dir, strerror(re));
+            }
+            break;
+        }
         const char *nombre = e->d_name;
         bool match;
         if (subdirs) {
@@ -193,9 +203,10 @@ static int gallery_scan_en(int folder, const char *subdir,
      * acotado el 09-sep-2026. */
     bool got_lock = camera_sd_bus_lock_wait(5000);
     if (!got_lock) ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s de espera");
-    closedir(d);
+    const int cr = sd_closedir(d);
     if (got_lock) camera_sd_bus_unlock();
     if (cortado_por_bus) return -2;   /* tarjeta ocupada a mitad: no es "vacio" */
+    if (cr != 0 || error_lectura) return -1;
     if (n > 1) qsort(out, n, GAL_NAME_LEN, subdirs ? cmp_names_desc : cmp_names);
     return n;
 }
@@ -564,13 +575,20 @@ static void gallery_delete_task(void *arg)
     dir[sizeof(dir) - 1] = '\0';
 
     if (camera_sd_bus_lock(2000)) {
-        DIR *d = opendir(dir);
+        DIR *d = sd_opendir(dir);
         camera_sd_bus_unlock();
         if (d) {
             while (1) {
                 if (!camera_sd_bus_lock(1000)) break;
+                errno = 0;
                 struct dirent *e = readdir(d);
-                if (!e) { camera_sd_bus_unlock(); break; }
+                const int re = errno;
+                if (!e) {
+                    camera_sd_bus_unlock();
+                    if (re != 0)
+                        ESP_LOGW(TAG, "readdir de %s fallo: %s", dir, strerror(re));
+                    break;
+                }
                 char name[GAL_NAME_LEN];
                 strncpy(name, e->d_name, sizeof(name) - 1);
                 name[sizeof(name) - 1] = '\0';
@@ -585,7 +603,7 @@ static void gallery_delete_task(void *arg)
             }
             bool got_lock = camera_sd_bus_lock_wait(5000);
             if (!got_lock) ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s de espera");
-            closedir(d);
+            sd_closedir(d);
             if (got_lock) camera_sd_bus_unlock();
         }
         if (camera_sd_bus_lock(2000)) { rmdir(dir); camera_sd_bus_unlock(); }

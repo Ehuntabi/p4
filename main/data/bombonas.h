@@ -52,6 +52,13 @@ bool bombonas_cambio(void);
  * aqui (ademas, la tarjeta que trae el JSON ya tiene su propio diario). */
 bool bombonas_cambio_poner(uint32_t epoch);
 
+/* Como bombonas_cambio_poner(), pero para el importador de historicos_sd.c:
+ * si el cambio entraba en el anillo y la NVS no lo pudo guardar, deja
+ * *fallo_nvs = true y devuelve false. Asi el importador no lo confunde con
+ * "ya estaba / demasiado viejo" y no reexporta el JSON borrandolo de la
+ * tarjeta. */
+bool bombonas_cambio_importar(uint32_t epoch, bool *fallo_nvs);
+
 /* Copia el registro. Thread-safe. */
 void bombonas_get(bombonas_t *out);
 
@@ -98,7 +105,7 @@ void bombonas_compras_copia(bombonas_compras_t *out);
 /* ¿Esta esa compra en la NVS? Solo la copia en RAM (ver repostajes_tiene). */
 bool bombonas_compra_tiene(uint32_t epoch);
 
-void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
+bool bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
                              const char *moneda);
 
 /* Devuelve el historico de compras de la NVS. Si es la primera vez, importa

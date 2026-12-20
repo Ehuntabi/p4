@@ -160,23 +160,36 @@ bool bombonas_cambio(void)
     if (camera_sd_bus_lock(1000)) {
         struct stat st;
         mkdir(CSV_DIR, 0777);
-        bool nuevo = !(stat(CSV_CAMBIOS, &st) == 0 && st.st_size > 0);
-        FILE *f = fopen(CSV_CAMBIOS, "a");
-        if (f) {
-            if (nuevo) fprintf(f, "fecha_hora,dias_de_la_anterior\n");
-            struct tm tm_l;
-            localtime_r(&ahora, &tm_l);
-            char cuando[20];
-            strftime(cuando, sizeof(cuando), "%Y-%m-%d %H:%M:%S", &tm_l);
-            /* La duracion que se apunta es la de la bombona que ACABA de
-             * terminar, no la de la que se pone: esa aun no ha durado nada. */
-            if (s.n >= 2) {
-                double d = (double)(s.cambios[s.n - 1] - s.cambios[s.n - 2]) / 86400.0;
-                fprintf(f, "%s,%.1f\n", cuando, d);
+        errno = 0;
+        const bool existe = (stat(CSV_CAMBIOS, &st) == 0);
+        if (!existe && errno != ENOENT) {
+            ESP_LOGW(TAG, "stat %s fallo (%s): no copio el cambio a la tarjeta",
+                     CSV_CAMBIOS, strerror(errno));
+        } else {
+            bool nuevo = (!existe || st.st_size == 0);
+            FILE *f = fopen(CSV_CAMBIOS, "a");
+            if (f) {
+                bool ok = true;
+                if (nuevo && fprintf(f, "fecha_hora,dias_de_la_anterior\n") < 0) ok = false;
+                struct tm tm_l;
+                localtime_r(&ahora, &tm_l);
+                char cuando[20];
+                strftime(cuando, sizeof(cuando), "%Y-%m-%d %H:%M:%S", &tm_l);
+                /* La duracion que se apunta es la de la bombona que ACABA de
+                 * terminar, no la de la que se pone: esa aun no ha durado nada. */
+                if (s.n >= 2) {
+                    double d = (double)(s.cambios[s.n - 1] - s.cambios[s.n - 2]) / 86400.0;
+                    if (fprintf(f, "%s,%.1f\n", cuando, d) < 0) ok = false;
+                } else {
+                    if (fprintf(f, "%s,\n", cuando) < 0) ok = false;
+                }
+                if (fflush(f) != 0) ok = false;
+                if (fclose(f) != 0) ok = false;
+                if (!ok) ESP_LOGW(TAG, "la copia del cambio en %s quedo incompleta",
+                                  CSV_CAMBIOS);
             } else {
-                fprintf(f, "%s,\n", cuando);
+                ESP_LOGW(TAG, "no puedo abrir %s para copiar el cambio", CSV_CAMBIOS);
             }
-            fclose(f);
         }
         camera_sd_bus_unlock();
     }
@@ -212,7 +225,7 @@ bool bombonas_cambio(void)
  * esta lleno, se va el mas antiguo. La diferencia es que aqui la fecha no es
  * "ahora", asi que el apunte entra EN SU SITIO (el anillo va del mas viejo al
  * mas nuevo) en vez de al final. */
-bool bombonas_cambio_poner(uint32_t epoch)
+static bool cambio_poner_impl(uint32_t epoch, bool *fallo_nvs)
 {
     if (!hora_buena((time_t)epoch)) return false;   /* sin fecha no ordena nada */
     /* Borrado a mano: no vuelve. Esta es la unica puerta por la que entra un
@@ -253,6 +266,11 @@ bool bombonas_cambio_poner(uint32_t epoch)
             if (guardar_nvs_locked(&s_nuevo) == ESP_OK) {
                 s = s_nuevo;
                 puesto = true;
+            } else if (fallo_nvs) {
+                /* Entraba en el anillo y ha sido la NVS la que no lo acepto:
+                 * el importador no debe darlo por visto ni reexportar el JSON
+                 * sin el (I1, auditoria 20-dic-2026). */
+                *fallo_nvs = true;
             }
         }
     }
@@ -264,6 +282,17 @@ bool bombonas_cambio_poner(uint32_t epoch)
         historicos_sd_pedir_exportar();
     }
     return puesto;
+}
+
+bool bombonas_cambio_poner(uint32_t epoch)
+{
+    return cambio_poner_impl(epoch, NULL);
+}
+
+bool bombonas_cambio_importar(uint32_t epoch, bool *fallo_nvs)
+{
+    if (fallo_nvs) *fallo_nvs = false;
+    return cambio_poner_impl(epoch, fallo_nvs);
 }
 
 /* Declaradas aqui porque se usan antes de definirse (estan junto a las lecturas
@@ -451,24 +480,24 @@ static bool compra_igual(const bombona_compra_t *a, const bombona_compra_t *b)
     return d < 0.005f;
 }
 
-/* Pone una compra en s_compras (con el cerrojo tomado). Devuelve false si ya
- * estaba (no duplica) o si no cabe por ser mas vieja que la ultima guardada. */
-static bool compra_nvs_poner(const bombona_compra_t *c)
+/* Pone una compra en 'l' (con el cerrojo tomado). Devuelve false si ya estaba
+ * (no duplica) o si no cabe por ser mas vieja que la ultima guardada. */
+static bool compra_nvs_poner(compras_nvs_t *l, const bombona_compra_t *c)
 {
-    for (int i = 0; i < s_compras.n; i++) {
-        if (compra_igual(&s_compras.v[i], c)) return false;
+    for (int i = 0; i < l->n; i++) {
+        if (compra_igual(&l->v[i], c)) return false;
     }
     int pos;
-    if (s_compras.n < BOMBONAS_COMPRAS_MAX)        pos = s_compras.n++;
-    else if (c->epoch > s_compras.v[BOMBONAS_COMPRAS_MAX - 1].epoch)
+    if (l->n < BOMBONAS_COMPRAS_MAX)        pos = l->n++;
+    else if (c->epoch > l->v[BOMBONAS_COMPRAS_MAX - 1].epoch)
         pos = BOMBONAS_COMPRAS_MAX - 1;
     else return false;
 
-    s_compras.v[pos] = *c;
-    while (pos > 0 && s_compras.v[pos].epoch > s_compras.v[pos - 1].epoch) {
-        bombona_compra_t t = s_compras.v[pos];
-        s_compras.v[pos]     = s_compras.v[pos - 1];
-        s_compras.v[pos - 1] = t;
+    l->v[pos] = *c;
+    while (pos > 0 && l->v[pos].epoch > l->v[pos - 1].epoch) {
+        bombona_compra_t t = l->v[pos];
+        l->v[pos]     = l->v[pos - 1];
+        l->v[pos - 1] = t;
         pos--;
     }
     return true;
@@ -504,8 +533,13 @@ static void csv_quitar_fila_de(const char *ruta, uint32_t epoch)
         if (!quitada && strncmp(linea, fecha, strlen(fecha)) == 0) { quitada = true; continue; }
         fputs(linea, out);
     }
-    fclose(in);
-    bool ok = (fflush(out) == 0) && (fclose(out) == 0);
+    /* No publicar el prefijo leido si la lectura se corto (auditoria SD del
+     * 20-dic-2026, I2). */
+    bool lectura_ok = !ferror(in);
+    if (fclose(in) != 0) lectura_ok = false;
+    bool ok = lectura_ok && (fflush(out) == 0);
+    if (fclose(out) != 0) ok = false;
+    if (!lectura_ok) ESP_LOGE(TAG, "error leyendo %s; no publico el borrado", ruta);
     bool publicada = false;
     if (ok && quitada) {
         const fs_pub_resultado_t pub = fs_publicar_tmp(tmp, ruta);
@@ -572,16 +606,16 @@ bool bombonas_compra_tiene(uint32_t epoch)
     return esta;
 }
 
-void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
+bool bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
                              const char *moneda)
 {
     /* Sin fecha buena no se apunta: una compra sin dia estropearia el orden y
      * no se podria enseñar. El apunte de la tarjeta ya se guardo igualmente. */
-    if (epoch < 1000000000u) return;
+    if (epoch < 1000000000u) return true;
     /* Lapida: mismo motivo que en repostajes_apuntar(). El portal entra por
      * esta puerta sin pasar por los CSV, y un reintento suyo no puede resucitar
      * una compra que se borro a mano. */
-    if (historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA, epoch)) return;
+    if (historicos_borrados_esta(HIST_LAPIDA_BOMBONA_COMPRA, epoch)) return true;
     if (cuantas < 1 || cuantas > 99) cuantas = 1;
     if (!(precio >= 0.0f) || precio > 100000.0f) precio = 0.0f;
     if (!s_mtx) bombonas_init();
@@ -602,18 +636,32 @@ void bombonas_compra_apuntar(uint32_t epoch, unsigned cuantas, float precio,
     }
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    bool nueva = compra_nvs_poner(&c);
+    /* Copia y solo se adopta si la NVS acepta el blob (auditoria SD del
+     * 20-dic-2026, I1). */
+    compras_nvs_t nuevo = s_compras;
+    const bool nueva = compra_nvs_poner(&nuevo, &c);
+    bool guardado_ok = true;
     int en_nvs = s_compras.n;
-    if (nueva) (void)guardar_compras_locked(&s_compras);
+    if (nueva) {
+        guardado_ok = (guardar_compras_locked(&nuevo) == ESP_OK);
+        if (guardado_ok) {
+            s_compras = nuevo;
+            en_nvs = s_compras.n;
+        } else {
+            ESP_LOGE(TAG, "no se ha podido guardar la compra nueva en NVS; "
+                          "no se adopta en RAM");
+        }
+    }
     xSemaphoreGive(s_mtx);
 
-    if (nueva) {
+    if (nueva && guardado_ok) {
         ESP_LOGI(TAG, "compra de bombona guardada en NVS: %u uds, %.2f %s (%d en total)",
                  cuantas, (double)precio, c.moneda, en_nvs);
         /* Copia en la tarjeta (bandera + tarea "hist_sd"): es lo que permite
          * llevarse el historico a otra placa cambiando la SD. */
         historicos_sd_pedir_exportar();
     }
+    return guardado_ok;
 }
 
 /* Lee la tarjeta UNA vez, para pasar a la NVS las compras que solo estaban en
@@ -633,7 +681,7 @@ static bool importar_compras_de_la_sd(bombonas_compras_t *tmp)
 
     bool ok = compras_de_csv(CSV_RUTA, tmp);
 
-    DIR *d = opendir(VIAJES_DIR);
+    DIR *d = sd_opendir(VIAJES_DIR);
     if (!d) {
         /* "no hay viajes" (ENOENT) no es un error; que la tarjeta no deje ni
          * abrir el directorio, si: con la marca puesta no se reintentaria. */
@@ -674,7 +722,7 @@ static bool importar_compras_de_la_sd(bombonas_compras_t *tmp)
                 if (!compras_de_csv(ruta, tmp)) ok = false;
             }
         }
-        closedir(d);
+        sd_closedir(d);
     }
 
     sd_reader_cerrar();
@@ -694,28 +742,37 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
      * tarjeta, asi que su apunte no entro nunca. Mientras no haya nada que
      * borrar, volver a leer es inofensivo (los duplicados los filtra
      * compra_nvs_poner); en cuanto haya compras, no se toca. */
+    bool sd_ok = true;
+    bool guardado_ok = true;
     if (s_compras.n == 0) {
         int nuevas = 0;
-        (void)bombonas_compras_reimportar(&nuevas);
+        if (!bombonas_compras_reimportar(&nuevas)) sd_ok = false;
     }
 
-    bool sd_ok = true;
     if (!s_compras_importadas) {
         /* Primera vez tras actualizar (o la NVS se quedo a medias): volcar a la
          * NVS lo que ya hubiera en los CSV. A partir de ahi la fuente es la NVS
          * y la pantalla funciona aunque la tarjeta falle o se cambie. */
         bombonas_compras_t tmp;
         memset(&tmp, 0, sizeof tmp);
-        sd_ok = importar_compras_de_la_sd(&tmp);
+        if (!importar_compras_de_la_sd(&tmp)) sd_ok = false;
 
         xSemaphoreTake(s_mtx, portMAX_DELAY);
+        /* Copia y solo se adopta si la NVS la acepta (auditoria SD del
+         * 20-dic-2026, I1). */
+        compras_nvs_t nuevo = s_compras;
         bool nuevas = false;
         for (int i = 0; i < tmp.n; i++) {
-            if (compra_nvs_poner(&tmp.v[i])) nuevas = true;
+            if (compra_nvs_poner(&nuevo, &tmp.v[i])) nuevas = true;
+        }
+        if (nuevas) {
+            guardado_ok = (guardar_compras_locked(&nuevo) == ESP_OK);
+            if (guardado_ok) s_compras = nuevo;
+            else ESP_LOGW(TAG, "no se ha podido guardar la importacion de compras "
+                               "en NVS; no se adopta y se reintentara");
         }
         int en_nvs = s_compras.n;
-        if (nuevas) (void)guardar_compras_locked(&s_compras);
-        if (sd_ok) {
+        if (sd_ok && guardado_ok) {
             nvs_handle_t h;
             if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
                 if (nvs_set_u8(h, NVS_KEY_IMPORT, 1) == ESP_OK) nvs_commit(h);
@@ -725,9 +782,13 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
         }
         xSemaphoreGive(s_mtx);
 
-        if (sd_ok) {
+        if (sd_ok && guardado_ok) {
             ESP_LOGI(TAG, "compras importadas de la tarjeta a la NVS: %d leidas, "
                      "%d en la NVS", tmp.n, en_nvs);
+        } else if (!guardado_ok) {
+            ESP_LOGW(TAG, "importacion de compras NO marcada: la NVS no la pudo "
+                     "guardar (%d leidas, %d en la NVS); se reintenta al abrir "
+                     "el historico", tmp.n, en_nvs);
         } else {
             /* Lo leido ya esta en la NVS, pero la marca NO se pone: la proxima
              * apertura del historico vuelve a intentarlo (los duplicados los
@@ -745,7 +806,8 @@ void bombonas_compras_cargar(bombonas_compras_t *out)
         memcpy(out->v, s_compras.v, sizeof(bombona_compra_t) * (size_t)out->n);
     }
     xSemaphoreGive(s_mtx);
-    out->sd_ok = sd_ok;   /* false: no se pudo hacer la importacion inicial */
+    /* false: no se pudo leer la tarjeta o guardar la importacion en NVS. */
+    out->sd_ok = sd_ok && guardado_ok;
 }
 
 bool bombonas_compra_borrar(uint32_t epoch)
@@ -799,14 +861,21 @@ bool bombonas_compras_reimportar(int *nuevas)
     }
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
+    compras_nvs_t nuevo = s_compras;
     int anadidas = 0;
     for (int i = 0; i < tmp.n; i++) {
-        if (compra_nvs_poner(&tmp.v[i])) anadidas++;
+        if (compra_nvs_poner(&nuevo, &tmp.v[i])) anadidas++;
     }
-    if (anadidas) (void)guardar_compras_locked(&s_compras);
+    bool guardado_ok = true;
+    if (anadidas) {
+        guardado_ok = (guardar_compras_locked(&nuevo) == ESP_OK);
+        if (guardado_ok) s_compras = nuevo;
+        else ESP_LOGW(TAG, "reimportar: la NVS no ha podido guardar las compras nuevas");
+    }
     xSemaphoreGive(s_mtx);
 
     if (nuevas) *nuevas = anadidas;
+    if (!guardado_ok) return false;
     ESP_LOGI(TAG, "reimportar compras: %d leidas de la tarjeta, %d nuevas en la NVS",
              tmp.n, anadidas);
     return true;

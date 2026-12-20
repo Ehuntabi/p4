@@ -22,6 +22,9 @@ extern "C" {
  * que persiste. Llamar una vez despues de nvs_flash_init() y antes de la UI. */
 void sd_diag_init(void);
 
+/* Handle de la tarea interna de guardado (para stack_watch). */
+TaskHandle_t sd_diag_task_handle(void);
+
 /* Observar el estado que pinta el icono SD. Llamar periodicamente (timer de
  * 1 s). Detecta la entrada/salida del triangulo rojo sin escribir en NVS en
  * cada llamada: solo en transiciones y con la causa nueva. */

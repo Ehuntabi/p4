@@ -100,7 +100,7 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
      * cuando caducaba, y eso pisa el GDMA de la camara: es la receta del
      * "DMA timeout 0x107" y la SD pillada. 2026-07-26. */
     if (!camera_sd_bus_lock(3000)) return false;
-    DIR *dp = opendir(src_dir);
+    DIR *dp = sd_opendir(src_dir);
     /* errno SE GUARDA AQUI MISMO (tanda 2 de la auditoria del 18-oct-2026):
      * soltar el cerrojo puede llamar a funciones que lo pisen, y entonces el
      * "no existe" de abajo seria el error de otra cosa. */
@@ -260,7 +260,7 @@ static bool tar_stream_dir(httpd_req_t *req, const char *src_dir,
      * quedado sin proteger -- auditado el 08-sep-2026. */
     bool got_lock = camera_sd_bus_lock_wait(5000);
     if (!got_lock) ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s de espera");
-    closedir(dp);
+    sd_closedir(dp);
     if (got_lock) camera_sd_bus_unlock();
     return ok;
 }
@@ -292,7 +292,7 @@ static esp_err_t tar_preflight_dirs(httpd_req_t *req,
     bool sin_montar = !datalogger_sd_montada();
     for (int i = 0; i < n && !mal; i++) {
         errno = 0;
-        DIR *dp = opendir(dirs[i]);
+        DIR *dp = sd_opendir(dirs[i]);
         int e = errno;
         if (!dp) {
             /* Carpeta ausente con la tarjeta montada NO es un fallo: aporta
@@ -307,7 +307,7 @@ static esp_err_t tar_preflight_dirs(httpd_req_t *req,
         errno = 0;
         struct dirent *de = readdir(dp);
         int e2 = errno;
-        closedir(dp);
+        sd_closedir(dp);
         if (!de && e2 != 0) {
             mal = dirs[i];
             mal_errno = e2;
@@ -439,7 +439,7 @@ static esp_err_t handle_tar_dir_of_subdirs(httpd_req_t *req, const char *root_di
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SD ocupada");
         return ESP_FAIL;
     }
-    DIR *dp = opendir(root_dir);
+    DIR *dp = sd_opendir(root_dir);
     int e_abrir = errno;        /* antes de soltar el cerrojo, que puede pisarlo */
     camera_sd_bus_unlock();
     /* MISMA REGLA QUE EN tar_stream_dir(): "no esta" no es "no se pudo abrir".
@@ -484,7 +484,7 @@ static esp_err_t handle_tar_dir_of_subdirs(httpd_req_t *req, const char *root_di
             }
             bool got_lock = camera_sd_bus_lock_wait(5000);
             if (!got_lock) ESP_LOGW(TAG, "closedir sin cerrojo SD tras 5s de espera");
-            closedir(dp);
+            sd_closedir(dp);
             if (got_lock) camera_sd_bus_unlock();
         }
     }
@@ -726,19 +726,43 @@ typedef struct {
 
 /* Las 'max' capturas mas recientes de 'dir', de mas nueva a mas vieja.
  * readdir/stat tocan la tarjeta: el llamante tiene que llevar el cerrojo. */
-static int capturas_recientes(const char *dir, captura_t *out, int max)
+static int capturas_recientes(const char *dir, captura_t *out, int max, bool *error)
 {
-    DIR *d = opendir(dir);
-    if (!d) return 0;
+    DIR *d = sd_opendir(dir);
+    if (!d) {
+        /* ENOENT = todavia no hay capturas; otro error de SD SI es un fallo que
+         * no debe acabar en un .tar valido sin ellas (D1). */
+        if (errno != ENOENT && error) *error = true;
+        return 0;
+    }
     int n = 0;
     struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
+    for (;;) {
+        errno = 0;
+        de = readdir(d);
+        if (!de) {
+            if (errno != 0 && error) *error = true;
+            break;
+        }
         if (de->d_name[0] == '.') continue;
         if (strlen(de->d_name) >= CAPTURAS_NOMBRE_MAX) continue;
+        /* Los .tmp/.bak no viajan (I9/D1): un .tmp es una captura en curso y un
+         * .bak un resto de publicar; no deben ocupar una de las 24 plazas ni
+         * colarse como captura buena. */
+        {
+            const size_t nlen = strlen(de->d_name);
+            if ((nlen > 4 && strcmp(de->d_name + nlen - 4, ".tmp") == 0) ||
+                (nlen > 4 && strcmp(de->d_name + nlen - 4, ".bak") == 0))
+                continue;
+        }
         char ruta[400];
         snprintf(ruta, sizeof ruta, "%s/%s", dir, de->d_name);
         struct stat st;
-        if (stat(ruta, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) continue;
+        if (stat(ruta, &st) != 0) {
+            if (errno != ENOENT && error) *error = true;
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0) continue;
         /* insercion ordenada de mas nueva a mas vieja, con tope 'max' */
         int pos = 0;
         while (pos < n && out[pos].mtime >= st.st_mtime) pos++;
@@ -749,7 +773,7 @@ static int capturas_recientes(const char *dir, captura_t *out, int max)
         out[pos].mtime = st.st_mtime;
         if (n < max) n++;
     }
-    closedir(d);
+    if (sd_closedir(d) != 0 && error) *error = true;
     return n;
 }
 
@@ -778,8 +802,17 @@ static esp_err_t handle_tar_capturas(httpd_req_t *req)
         httpd_resp_sendstr(req, "La tarjeta esta ocupada. Prueba otra vez en unos segundos.");
         return ESP_OK;
     }
-    const int n = capturas_recientes("/sdcard/screenshots", caps, CAPTURAS_NUEVAS);
+    bool list_err = false;
+    const int n = capturas_recientes("/sdcard/screenshots", caps, CAPTURAS_NUEVAS,
+                                     &list_err);
     camera_sd_bus_unlock();
+    if (list_err) {
+        free(buf);
+        free(caps);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            "no he podido leer la tarjeta completa");
+        return ESP_FAIL;
+    }
     ESP_LOGI(TAG, "capturas.tar: %d capturas (las mas recientes, tope %d)", n, CAPTURAS_NUEVAS);
 
     httpd_resp_set_type(req, "application/x-tar");
@@ -795,15 +828,35 @@ static esp_err_t handle_tar_capturas(httpd_req_t *req)
          * tar_stream_dir: anunciar bytes que luego no llegan desalinea el .tar). */
         if (!camera_sd_bus_lock(3000)) { ok = false; break; }
         struct stat st;
+        FILE *f = NULL;
+        bool omitir = false, fallo = false;
+        errno = 0;
         int sr = stat(ruta, &st);
-        FILE *f = (sr == 0 && st.st_size > 0) ? fopen(ruta, "rb") : NULL;
-        /* EL LECTOR SE REGISTRA DENTRO DEL CERROJO, ANTES DEL FOPEN (A13-N1,
-         * auditoria del 29-nov-2026; mismo patrón que tar_stream_dir, que este
-         * camino no habia aplicado): "Soltar tarjeta" en el hueco desmontaba
-         * con el fichero abierto y el .tar salia truncado. */
-        if (f) sd_reader_abrir();
+        int se = errno;
+        if (sr != 0) {
+            /* D1: solo ENOENT (captura rotada entre el listado y aqui) se puede
+             * omitir; un EIO u otro fallo aborta el .tar SIN bloque de cierre
+             * en vez de entregar uno valido al que le falta la captura. */
+            if (se == ENOENT) omitir = true;
+            else fallo = true;
+        } else if (!S_ISREG(st.st_mode) || st.st_size <= 0) {
+            fallo = true;
+        } else {
+            errno = 0;
+            f = fopen(ruta, "rb");
+            if (!f) {
+                if (errno == ENOENT) omitir = true;
+                else fallo = true;
+            } else {
+                /* EL LECTOR SE REGISTRA DENTRO DEL CERROJO, ANTES DEL FOPEN
+                 * (A13-N1, auditoria del 29-nov-2026; mismo patrón que
+                 * tar_stream_dir, que este camino no habia aplicado). */
+                sd_reader_abrir();
+            }
+        }
         camera_sd_bus_unlock();
-        if (!f) continue;
+        if (fallo) { ok = false; break; }
+        if (omitir) continue;
 
         tar_build_header(hdr, caps[i].nombre, st.st_size, st.st_mtime);
         if (httpd_resp_send_chunk(req, (const char *)hdr, TAR_BLOCK) != ESP_OK) ok = false;

@@ -158,7 +158,7 @@ static bool importar_de_la_sd(repostajes_t *tmp)
 
     bool ok = leer_fichero(CSV_RUTA, tmp);
 
-    DIR *d = opendir(VIAJES_DIR);
+    DIR *d = sd_opendir(VIAJES_DIR);
     if (!d) {
         /* "no hay viajes" (ENOENT) no es un error; un fallo de tarjeta SI. */
         if (errno != ENOENT) {
@@ -194,7 +194,7 @@ static bool importar_de_la_sd(repostajes_t *tmp)
             }
             if (S_ISREG(st.st_mode) && !leer_fichero(ruta, tmp)) ok = false;
         }
-        closedir(d);
+        sd_closedir(d);
     }
 
     sd_reader_cerrar();
@@ -251,15 +251,15 @@ void repostajes_init(void)
     if (s.n) ESP_LOGI(TAG, "repostajes guardados en la NVS: %d", (int)s.n);
 }
 
-void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
+bool repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
                         float importe, const char *moneda)
 {
-    if (!hora_buena(epoch)) return;            /* sin fecha no ordena nada */
+    if (!hora_buena(epoch)) return true;       /* sin fecha no ordena nada */
     /* Lapida PRIMERO: esta es la puerta comun del apunte, y el portal
      * (config_server_viaje.c) entra por aqui sin pasar por los CSV. Si el
      * repostaje se borro a mano, un reintento del satelite no puede devolverlo
      * a la NVS aunque su id ya no este en el anillo de dedupe. */
-    if (historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE, epoch)) return;
+    if (historicos_borrados_esta(HIST_LAPIDA_REPOSTAJE, epoch)) return true;
     if (!s_mtx) repostajes_init();
 
     repostaje_t r;
@@ -277,15 +277,29 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
         }
         r.moneda[k] = 0;
     }
-    if (!(r.litros > 0.0f || r.importe > 0.0f || r.km > 0u)) return;
+    if (!(r.litros > 0.0f || r.importe > 0.0f || r.km > 0u)) return true;
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    bool nuevo = poner_en(&s, r);
+    /* Copia y solo se adopta si la NVS acepta el blob (auditoria SD del
+     * 20-dic-2026): antes se mutaba s y se ignoraba el error; la pantalla
+     * creia el apunte guardado y desaparecia al reiniciar. */
+    repostajes_t nuevo = s;
+    const bool nuevo_flag = poner_en(&nuevo, r);
+    bool guardado_ok = true;
     int en_nvs = s.n;
-    if (nuevo) (void)guardar_locked(&s);
+    if (nuevo_flag) {
+        guardado_ok = (guardar_locked(&nuevo) == ESP_OK);
+        if (guardado_ok) {
+            s = nuevo;
+            en_nvs = s.n;
+        } else {
+            ESP_LOGE(TAG, "no se ha podido guardar el repostaje nuevo en NVS; "
+                          "no se adopta en RAM");
+        }
+    }
     xSemaphoreGive(s_mtx);
 
-    if (nuevo) {
+    if (nuevo_flag && guardado_ok) {
         ESP_LOGI(TAG, "repostaje guardado en NVS: %lu km, %.2f L, %.2f %s (%d en total)",
                  (unsigned long)r.km, (double)r.litros, (double)r.importe,
                  r.moneda, en_nvs);
@@ -293,6 +307,7 @@ void repostajes_apuntar(uint32_t epoch, uint32_t km, float litros,
          * llevarse el historico a otra placa cambiando la SD. */
         historicos_sd_pedir_exportar();
     }
+    return guardado_ok;
 }
 
 /* Quita del CSV del vehiculo la fila de ese repostaje, si esta. Se reescribe en
@@ -322,8 +337,13 @@ static void csv_quitar_fila(uint32_t epoch)
         }
         fputs(linea, out);
     }
-    fclose(in);
-    bool ok = (fflush(out) == 0) && (fclose(out) == 0);
+    /* Un error de lectura a mitad publicaba el prefijo como CSV completo y
+     * perdia las filas restantes (auditoria SD del 20-dic-2026, I2). */
+    bool lectura_ok = !ferror(in);
+    if (fclose(in) != 0) lectura_ok = false;
+    bool ok = lectura_ok && (fflush(out) == 0);
+    if (fclose(out) != 0) ok = false;
+    if (!lectura_ok) ESP_LOGE(TAG, "error leyendo %s; no publico el borrado", CSV_RUTA);
     if (ok && quitada) {
         /* OJO: rename() NO pisa el destino en FatFs. Sin fs_publicar_tmp() el
          * CSV se quedaba con la fila y no habia ni un aviso (11-dic-2026). */
@@ -414,19 +434,29 @@ void repostajes_cargar(repostajes_t *out)
     if (s.n == 0) s_importadas = false;
 
     bool sd_ok = true;
+    bool guardado_ok = true;
     if (!s_importadas) {
         repostajes_t tmp;
         memset(&tmp, 0, sizeof tmp);
         sd_ok = importar_de_la_sd(&tmp);
 
         xSemaphoreTake(s_mtx, portMAX_DELAY);
+        /* Copia y solo se adopta si la NVS la acepta (auditoria SD del
+         * 20-dic-2026): antes se mutaba s y se ignoraba el error de
+         * guardar_locked(). */
+        repostajes_t nuevo = s;
         bool nuevas = false;
         for (int i = 0; i < tmp.n; i++) {
-            if (poner_en(&s, tmp.v[i])) nuevas = true;
+            if (poner_en(&nuevo, tmp.v[i])) nuevas = true;
+        }
+        if (nuevas) {
+            guardado_ok = (guardar_locked(&nuevo) == ESP_OK);
+            if (guardado_ok) s = nuevo;
+            else ESP_LOGW(TAG, "no se ha podido guardar la importacion de repostajes "
+                               "en NVS; no se adopta y se reintentara");
         }
         int en_nvs = s.n;
-        if (nuevas) (void)guardar_locked(&s);
-        if (sd_ok) {
+        if (sd_ok && guardado_ok) {
             /* Se marca tambien si no habia nada: si no, cada apertura de la
              * pantalla volveria a recorrer los viajes de la tarjeta. */
             nvs_handle_t h;
@@ -438,8 +468,11 @@ void repostajes_cargar(repostajes_t *out)
         }
         xSemaphoreGive(s_mtx);
 
-        if (sd_ok) ESP_LOGI(TAG, "repostajes importados de la tarjeta: %d leidos, %d en la NVS",
+        if (sd_ok && guardado_ok) ESP_LOGI(TAG, "repostajes importados de la tarjeta: %d leidos, %d en la NVS",
                             tmp.n, en_nvs);
+        else if (!guardado_ok) ESP_LOGW(TAG, "importacion de repostajes NO marcada: "
+                                           "la NVS no la pudo guardar (%d leidos, %d en la NVS); se reintenta",
+                                           tmp.n, en_nvs);
         else ESP_LOGW(TAG, "importacion de repostajes NO marcada: la tarjeta no se ha "
                            "podido leer entera (%d leidos, %d en la NVS); se reintenta",
                       tmp.n, en_nvs);
@@ -449,5 +482,7 @@ void repostajes_cargar(repostajes_t *out)
     out->n = s.n;
     if (s.n > 0) memcpy(out->v, s.v, sizeof(repostaje_t) * (size_t)s.n);
     xSemaphoreGive(s_mtx);
-    out->sd_ok = sd_ok;   /* false: no se pudo hacer la importacion inicial */
+    /* false: no se pudo hacer la importacion inicial (lectura de SD o guardado
+     * en NVS); la UI debe avisar de que el historico puede estar incompleto. */
+    out->sd_ok = sd_ok && guardado_ok;
 }

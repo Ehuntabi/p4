@@ -169,6 +169,10 @@ bool gastos_sumar_tipo(gastos_t *g, const char *tipo, FILE *f)
     char *cab[MAX_COLS];
     int nc = trocear(linea, cab, MAX_COLS);
     if (nc < 2) return false;
+    /* La primera columna es siempre la fecha (csv_por_tipo la pone ahi). Una
+     * cabecera ajena -- "foo,bar" -- no es una hoja valida aunque tenga 2
+     * columnas: debe devolver false, no pasar como "sin filas". */
+    if (strcmp(cab[0], "fecha_hora") != 0) return false;
 
     const int c_moneda = columna(cab, nc, "moneda");
     const int c_importe = columna(cab, nc, "importe");
@@ -195,7 +199,6 @@ bool gastos_sumar_tipo(gastos_t *g, const char *tipo, FILE *f)
     if (!es_repo && !es_peaje && !es_pern && !es_agua && !es_bomb && !es_mant && !es_itv)
         return false;
 
-    bool filas = false;
     while (fgets(linea, sizeof(linea), f)) {
         limpia_salto(linea);
         if (!linea[0]) continue;
@@ -204,7 +207,6 @@ bool gastos_sumar_tipo(gastos_t *g, const char *tipo, FILE *f)
         if (nf < 2) continue;
         gasto_mes_t *m = gastos_mes(g, campos[0]);
         if (!m) continue;                  /* fecha rara: no se inventa el mes */
-        filas = true;
         if (c_moneda >= 0 && c_moneda < nf) apunta_moneda(g, campos[c_moneda]);
 
         if (es_repo) {
@@ -259,7 +261,10 @@ bool gastos_sumar_tipo(gastos_t *g, const char *tipo, FILE *f)
             m->n_areas++;
         }
     }
-    return filas;
+    /* La cabecera era valida: una hoja sin filas (p. ej. peajes.csv de un viaje
+     * sin peajes) no es un error. Solo se devuelve false si el fichero estaba
+     * vacio, no tenia la cabecera esperada o el tipo no es conocido. */
+    return true;
 }
 
 void gastos_sumar_km(gastos_t *g, const char *mes, FILE *f)

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <errno.h>
 #include "esp_log.h"
 #include "esp_attr.h"   /* EXT_RAM_BSS_ATTR */
 #include "esp_timer.h"
@@ -119,7 +120,16 @@ static bool anadir_csv(const solar_day_t *d)
     if (!s_sd_ok) return false;
     if (!camera_sd_bus_lock(200)) return false;
     struct stat st;
-    bool cabecera = (stat(CSV_SD, &st) != 0);
+    /* Solo ENOENT o fichero vacio implican cabecera (I5, auditoria SD del
+     * 20-dic-2026): un EIO no debe meter una cabecera en medio del CSV. */
+    errno = 0;
+    const bool existe = (stat(CSV_SD, &st) == 0);
+    if (!existe && errno != ENOENT) {
+        camera_sd_bus_unlock();
+        ESP_LOGW(TAG, "stat %s fallo (%s): no escribo ahora", CSV_SD, strerror(errno));
+        return false;
+    }
+    bool cabecera = (!existe || st.st_size == 0);
     FILE *f = fopen(CSV_SD, "a");
     if (!f) {
         camera_sd_bus_unlock();
@@ -327,6 +337,9 @@ void solar_daily_on_pv(int32_t watts)
     const int64_t ahora = esp_timer_get_time();
 
     LOCK();
+    /* Mientras "Soltar tarjeta" volca y desmonta no se acumula produccion
+     * nueva: se quedaria en s_hoy sin volcar (C5 residual, auditoria 20-dic). */
+    if (sd_quiesciendo()) { UNLOCK(); return; }
     /* Dias cerrados que no se pudieron escribir en su momento (bus SD ocupado):
      * el MPPT sigue emitiendo tambien de noche, asi que el reintento entra a los
      * pocos segundos. A9-05: ahora es la cola entera, en orden. */
@@ -359,6 +372,7 @@ void solar_daily_on_battery(int32_t milli_amps, int32_t centi_volts)
     const int64_t ahora = esp_timer_get_time();
 
     LOCK();
+    if (sd_quiesciendo()) { UNLOCK(); return; }
     check_day_rollover_locked();
     if (s_last_bat_us > 0) {
         const double dt_s = (double)(ahora - s_last_bat_us) / 1e6;
@@ -413,15 +427,18 @@ float solar_daily_avg_consumo(int dias)
     return media;
 }
 
-void solar_daily_flush(void)
+bool solar_daily_flush(void)
 {
-    if (!s_mtx) return;
+    if (!s_mtx) return false;
     LOCK();
     guardar_hoy_nvs();
     /* A9-05 (auditoria del 29-nov-2026): antes este flush solo guardaba NVS,
      * asi que "Soltar tarjeta" (trip_manager.c) decia "Todo guardado" con dias
      * cerrados aun sin escribir en el CSV. Ahora tambien se intenta vaciar la
-     * cola de pendientes contra la SD. */
-    if (s_pend_n > 0) reintentar_pend_locked();
+     * cola de pendientes contra la SD y se devuelve si quedo vacia
+     * (auditoria SD del 20-dic-2026, C5). */
+    bool ok = true;
+    if (s_pend_n > 0) ok = reintentar_pend_locked();
     UNLOCK();
+    return ok;
 }
