@@ -4,6 +4,7 @@
 #include "ne185/ne185.h"   /* camper: luces/bomba/tanques/230V para /api/state */
 #include "frigo.h"         /* congelador: temp/ventilador para /api/state */
 #include "gas_frigo.h"     /* gas estimado del frigo para /api/state */
+#include "senso4s_estado.h" /* nivel de bombona Senso4s para /api/state */
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_timer.h"
@@ -323,9 +324,9 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
         trip.ah_charged,
         trip.ah_discharged);
 
-    /* Añadir camper (NE185) y frigo, que el Overview lee por dentro y la app
-     * necesita por HTTP. Se insertan dentro del objeto raiz: retroceder sobre el
-     * '}' final y volver a cerrarlo tras los dos objetos nuevos. */
+    /* Añadir camper (NE185), frigo, gas y Senso4s, que el Overview lee por
+     * dentro y la app necesita por HTTP. Se insertan dentro del objeto raiz:
+     * retroceder sobre el '}' final y volver a cerrarlo tras los objetos. */
     if (n > 0 && (size_t)n < maxlen && buf[n - 1] == '}') {
         int base = n - 1;   /* por si este segundo append no cupiera */
         ne185_data_t cd; ne185_get(&cd);
@@ -335,6 +336,11 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
         char gas_ext[16];
         if (g.hay_ext) snprintf(gas_ext, sizeof gas_ext, "%.1f", (double)g.ext_media);
         else           snprintf(gas_ext, sizeof gas_ext, "null");
+        senso4s_estado_t s4;
+        senso4s_estado_get(&s4);
+        char s4_level[12];
+        if (s4.seen && s4.level_pct >= 0) snprintf(s4_level, sizeof s4_level, "%d", s4.level_pct);
+        else                              snprintf(s4_level, sizeof s4_level, "null");
         /* 'ayer_has' (ARB-A2-N2, auditoria del 07-dic-2026): 'ayer_g' solo
          * significa algo si hay un dia de AYER en el historico. Con has=true y
          * sin ese dia (primer dia del estimador, P4 apagada todo el dia
@@ -349,7 +355,11 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
             "\"fan_pct\":%u,\"mode\":%u,\"t_min\":%u,\"t_max\":%u,"
             "\"termo\":%d}"
             ",\"gas\":{\"has\":%s,\"ayer_has\":%s,\"hoy_g\":%.0f,\"ayer_g\":%.0f,\"semana_g\":%.0f,"
-            "\"hoy_h\":%.2f,\"ext_media\":%s}}",
+            "\"hoy_h\":%.2f,\"ext_media\":%s},"
+            "\"senso4s\":{\"seen\":%s,\"has\":%s,\"age_s\":%u,"
+            "\"mac\":\"%s\",\"plus\":%s,\"level_pct\":%s,"
+            "\"battery_pct\":%u,\"usage_mode\":%u,\"anomalies\":%u,"
+            "\"error_code\":%u}}",
             cd.light_in ? "true" : "false", cd.light_out ? "true" : "false",
             cd.pump ? "true" : "false", cd.shore ? "true" : "false",
             (unsigned)cd.s1, (unsigned)cd.r1, cd.battery1_v, cd.fresh ? "true" : "false",
@@ -359,7 +369,11 @@ size_t dashboard_state_to_json(char *buf, size_t maxlen)
             (int)(frigo_termo_get() <= FRIGO_TERMO_MAX ? frigo_termo_get() : -1),
             g.hay_datos ? "true" : "false", g.hay_ayer ? "true" : "false",
             (double)g.hoy_g, (double)g.ayer_g, (double)g.semana_g,
-            (double)g.hoy_h, gas_ext);
+            (double)g.hoy_h, gas_ext,
+            s4.seen ? "true" : "false", s4.fresh ? "true" : "false",
+            (unsigned)s4.age_s, s4.mac, s4.plus ? "true" : "false", s4_level,
+            (unsigned)s4.battery_pct, (unsigned)s4.usage_mode,
+            (unsigned)s4.anomalies, (unsigned)s4.error_code);
         /* snprintf devuelve lo que HABRIA escrito sin el limite: si no cupo,
          * "added" puede superar el hueco real y n quedaria por encima de
          * maxlen -- el chequeo final de abajo lo detectaria y tirar TODO el

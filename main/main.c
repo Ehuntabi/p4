@@ -49,6 +49,7 @@
 #include "data/historicos_sd.h"   /* historicos portables en la SD (10-dic-2026) */
 #include "data/historicos_borrados.h"   /* lapidas: lo borrado a mano no vuelve */
 #include "data/gas_frigo.h"
+#include "data/senso4s_estado.h"
 #include "data/termo_media.h"
 #include "data/solar_daily.h"
 #include "ui/settings/settings_panel.h"
@@ -892,6 +893,7 @@ static void init_sd_rtc_frigo(void)
     /* Crear el mutex de dashboard_state antes de arrancar httpd/BLE/sim,
      * que son los que acceden al estado concurrentemente. */
     dashboard_state_init();
+    senso4s_estado_init();
 }
 
 /* Wi-Fi AP + portal HTTP + publisher UDP hacia el mini. */
@@ -1102,6 +1104,17 @@ static void init_telemetry(void)
     ne185_vlog_init();
 }
 
+/* Anuncio Senso4s (nivel de bombona): se parsea y se guarda el ultimo estado
+ * valido. Corre en la tarea NimBLE; no toca LVGL. */
+static void senso4s_ble_cb(uint16_t company_id, const uint8_t *data,
+                           size_t len, const uint8_t addr[6])
+{
+    senso4s_adv_t adv;
+    if (senso4s_parse_adv(company_id, data, len, addr, &adv)) {
+        senso4s_estado_aplicar(&adv);
+    }
+}
+
 /* Audio (codec ES8311 + beep de prueba) + BLE Victron. */
 static void init_audio_ble(void)
 {
@@ -1127,6 +1140,10 @@ static void init_audio_ble(void)
     perf_start();
 
     victron_ble_register_callback(ui_on_panel_data);
+
+    /* Senso4s (nivel de bombona): anuncios sin cifrar en el mismo escaneo. Se
+     * parsean y guardan aqui; la UI/el portal los leen del estado. */
+    victron_ble_register_extra_adv_cb(senso4s_ble_cb);
 
     /* EL ARRANQUE DEL BLE VA EN SU PROPIA TAREA (09-dic-2026). victron_ble_init()
      * habla con la radio por RPC para encender el controlador BT del C6, y ese

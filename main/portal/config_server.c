@@ -935,7 +935,7 @@ static esp_err_t handle_api_frigo_termo(httpd_req_t *req)
 static esp_err_t handle_api_state(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
-    char buf[1536];   /* ampliado: camper + frigo + gas */
+    char buf[2048];   /* ampliado: camper + frigo + gas + senso4s */
     size_t n = dashboard_state_to_json(buf, sizeof(buf));
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -998,6 +998,11 @@ static const char DASHBOARD_HTML[] =
         "<div class='sub'>Ayer: <span id='ga'>--</span> g &nbsp; 7 dias: <span id='gs'>--</span> g</div>"
         "<div class='sub'>Exterior: <span id='ge'>--</span> °C</div>"
       "</div>"
+      "<div class='card gas'><h2>Bombona (Senso4s)</h2>"
+        "<div><span id='s4l' class='v'>--</span><span class='u'>%</span></div>"
+        "<div class='sub'>Bateria: <span id='s4b'>--</span>% &nbsp; Modo: <span id='s4m'>--</span></div>"
+        "<div id='s4e' class='alarm'></div>"
+      "</div>"
       "<div class='card en'><h2>Energia del viaje</h2>"
         "<div class='sub'>Activo: <span id='th'>--</span>h <span id='tm'>--</span>m</div>"
         "<div class='sub'>Cargado: <span id='tc'>--</span> kWh (<span id='tca'>--</span> Ah)</div>"
@@ -1037,6 +1042,21 @@ static const char DASHBOARD_HTML[] =
     "    document.getElementById('ga').textContent=(ok&&j.gas.ayer_has)?fmt(j.gas.ayer_g,0):'--';"
     "    document.getElementById('gs').textContent=ok?fmt(j.gas.semana_g,0):'--';"
     "    document.getElementById('ge').textContent=(ok&&j.gas.ext_media!==null)?fmt(j.gas.ext_media,1):'--';"
+    "  }"
+    "  if(j.senso4s){"
+    "    const s=j.senso4s; const modos={1:'BBQ',2:'Camping',3:'Caravana',4:'Calefaccion',5:'Hogar'};"
+    "    document.getElementById('s4l').textContent=s.seen?fmt(s.level_pct,0):'--';"
+    "    document.getElementById('s4b').textContent=s.seen?fmt(s.battery_pct,0):'--';"
+    "    document.getElementById('s4m').textContent=s.seen?(modos[s.usage_mode]||'--'):'--';"
+    "    let av='';"
+    "    if(s.seen&&!s.has) av='Sin senal';"
+    "    if(s.error_code===252) av='Error de configuracion';"
+    "    else if(s.error_code===254) av='Bateria del sensor agotada';"
+    "    else if(s.error_code===255) av='Sin calibrar';"
+    "    let al=[]; if(s.anomalies&1) al.push('temperatura');"
+    "    if(s.anomalies&2) al.push('inclinacion'); if(s.anomalies&4) al.push('movimiento');"
+    "    if(al.length) av=(av?av+' - ':'')+'Aviso: '+al.join(', ');"
+    "    document.getElementById('s4e').textContent=av;"
     "  }"
     "  if(j.trip){"
     "    document.getElementById('th').textContent=j.trip.hours;"

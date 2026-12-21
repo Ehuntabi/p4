@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include "victron_records.h"
 
 #ifdef __cplusplus
@@ -42,6 +43,15 @@ bool victron_ble_escaneando(void);
 
 // Register a callback to receive decoded Victron BLE data
 void victron_ble_register_callback(victron_data_cb_t cb);
+
+/* Anuncios que NO son Victron pero comparten el escaneo (hoy: Senso4s, company
+ * ID 0x09CC/0x0059). [data] son los bytes DESPUES del company ID y [addr] la
+ * direccion del anunciante tal como la entrega NimBLE. Se llama en la tarea
+ * NimBLE: el callback debe ser corto y no tocar LVGL. */
+typedef void (*victron_ble_extra_adv_cb_t)(uint16_t company_id,
+                                           const uint8_t *data, size_t len,
+                                           const uint8_t addr[6]);
+void victron_ble_register_extra_adv_cb(victron_ble_extra_adv_cb_t cb);
 
 // Reload device configuration from storage (call after updating device settings)
 void victron_ble_reload_device_config(void);

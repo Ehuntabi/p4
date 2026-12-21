@@ -114,6 +114,11 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
 - Records soportados: 0x01 Solar Charger, 0x02 Battery Monitor, 0x03 Inverter, 0x04 DC/DC Converter, 0x05 Smart Lithium, 0x09 SBP, 0x0A Lynx Smart BMS, 0x0B Multi RS, 0x0C VE.Bus, 0x0D DC Energy Meter, 0x0F Orion XS.
 - Detección automática del tipo y vista correspondiente.
 
+#### BLE Senso4s (nivel de la bombona de gas)
+- Se escucha el anuncio **sin cifrar** del Senso4s Basic/Plus en el mismo escaneo BLE (company ID 0x09CC; se acepta el antiguo 0x0059 con comprobación estructural). No hace falta clave ni emparejarse.
+- La P4 lee **nivel de gas %**, **batería %**, **modo de uso**, **alertas Plus** (temperatura, inclinación, movimiento) y los estados de **sin calibrar / error de configuración / pilas agotadas**. Lo publica en `/api/state` bajo `senso4s` (con `seen`, `has` de frescura <60 s, `age_s`, `mac`, `level_pct`, `battery_pct`, `usage_mode`, `anomalies`, `error_code`).
+- El título de la tarjeta **Bombonas** (Ajustes → Autocaravana) enseña el nivel cuando hay lectura fresca, y el **portal** tiene una tarjeta `Bombona (Senso4s)`. Solo se lee el anuncio: la P4 no abre conexión GATT ni configura/calibra el sensor (eso es de la app oficial).
+
 #### Cámara y modo vigilancia (autocaravana)
 - Sensor **OmniVision OV02C10** por MIPI-CSI (2 lanes, RAW10 1928x1092, ~37 fps), driver propio portado del kernel Linux; **ISP por hardware** del ESP32-P4 (revelado del RAW con perfil IPA, no bypass) y **JPEG por hardware**. Comparte el bus I²C (SDA=7/SCL=8) con touch/RTC; sin pines dedicados.
 - **Solo captura si alguien necesita la imagen**: vigilancia encendida, o el auto-brillo pidiendo la luz ambiente (`camera_set_luma_wanted`). En reposo no hace DQBUF, los buffers del driver se llenan y **el GDMA se para solo por contrapresión** — que es justo lo que deja libre la SD. Nunca streaming continuo.
@@ -323,7 +328,7 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 - **Display** (cyan): combined **Brightness + Screensaver** card; single-line **Night mode** card (switch + start/end + night brightness, auto-applied within the time window by RTC); **Splash screen** (camper logo or none).
 - **SD card** (blue): screenshot carousel and SD image viewer.
 - **Sound & alerts** (red): volume, mute switch, SoC and freezer temperature thresholds.
-- **Motorhome** (pink): groups everything vehicle-specific — **Fridge options** (DS18B20 sensors, PWM fan based on T_Fins with a 10 %/s ramp, thresholds and solar-surplus usage), **Victron Keys** (MAC + AES key per device, up to 8), **Away mode**, **Bombonas** (gas-bottle *change* button, how long each one lasts and its change/purchase history), **Repostajes** (history with date, km, price per litre, litres and total) and **Auto switch-on** of the interior light + pump at wake. **Fridge gas** has no page of its own: it is shown in the **Temperaturas** header, in `/api/state` (`gas`) and on the portal card (see below).
+- **Motorhome** (pink): groups everything vehicle-specific — **Fridge options** (DS18B20 sensors, PWM fan based on T_Fins with a 10 %/s ramp, thresholds and solar-surplus usage), **Victron Keys** (MAC + AES key per device, up to 8), **Away mode**, **Bombonas** (gas-bottle *change* button, how long each one lasts and its change/purchase history; its title also shows the Senso4s gas level), **Repostajes** (history with date, km, price per litre, litres and total) and **Auto switch-on** of the interior light + pump at wake. **Fridge gas** has no page of its own: it is shown in the **Temperaturas** header, in `/api/state` (`gas`) and on the portal card (see below).
 - **About** (gray): uptime, free RAM, AP IP, chip, IDF version, **Configuration backup** (export/import to `/sdcard/config_backup.json`), **Last reset** + WDT/panic reset counter, Reboot button.
 
 #### Bottom bar
@@ -340,6 +345,12 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 - Up to 8 devices by MAC + AES key (NVS).
 - Records: 0x01 Solar Charger, 0x02 Battery Monitor, 0x03 Inverter, 0x04 DC/DC Converter, 0x05 Smart Lithium, 0x09 SBP, 0x0A Lynx Smart BMS, 0x0B Multi RS, 0x0C VE.Bus, 0x0D DC Energy Meter, 0x0F Orion XS.
 - Automatic device-type detection and matching view.
+
+
+#### Senso4s BLE (gas-bottle level)
+- Listens to the **unencrypted** Senso4s Basic/Plus advertisement in the same BLE scan (company ID 0x09CC; legacy 0x0059 accepted with a structural check). No key or pairing required.
+- The P4 reads **gas level %**, **battery %**, **usage mode**, **Plus alerts** (temperature, incline, motion) and **not calibrated / setup error / batteries empty** states. It is published in `/api/state` under `senso4s` (`seen`, `has` freshness <60 s, `age_s`, `mac`, `level_pct`, `battery_pct`, `usage_mode`, `anomalies`, `error_code`).
+- The **Bombonas** card title (Settings → Motorhome) shows the level when fresh, and the **portal** has a `Bombona (Senso4s)` card. Only the advertisement is read: the P4 does not open a GATT connection or configure/calibrate the sensor.
 
 #### Camera & surveillance mode (camper)
 - **OmniVision OV02C10** sensor over MIPI-CSI (2 lanes, RAW10 1928x1092, ~37 fps), custom driver ported from the Linux kernel; **hardware ISP** on the ESP32-P4 (RAW development with an IPA profile, not bypassed) and **hardware JPEG**. Shares the I²C bus (SDA=7/SCL=8) with touch/RTC; no dedicated pins.

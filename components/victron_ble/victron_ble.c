@@ -88,6 +88,12 @@ typedef struct __attribute__((packed)) {
 static victron_data_cb_t data_cb = NULL;
 void victron_ble_register_callback(victron_data_cb_t cb) { data_cb = cb; }
 
+static victron_ble_extra_adv_cb_t extra_adv_cb = NULL;
+void victron_ble_register_extra_adv_cb(victron_ble_extra_adv_cb_t cb)
+{
+    extra_adv_cb = cb;
+}
+
 static void ble_host_task(void *param);
 static int ble_gap_event_handler(struct ble_gap_event *event, void *arg);
 static void ble_app_on_sync(void);
@@ -324,6 +330,7 @@ static struct ble_npl_callout s_scan_callout;
  * enteros (uint32_t alineado), no hace falta mas que volatile. */
 static volatile uint32_t      s_adv_total;
 static volatile uint32_t      s_adv_victron;
+static volatile uint32_t      s_adv_senso4s;
 
 /* Latido de recepcion: mientras el total siga a 0 sale una linea por minuto
  * diciendolo; en cuanto llega el primer anuncio se calla (el [STATS] de cada
@@ -955,6 +962,17 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
     bool mac_known  = find_device_config_by_mac(event->disc.addr.val, NULL);
 
     if (is_victron) s_adv_victron++;
+    /* Senso4s (nivel de bombona, sin cifrar) viaja en el mismo escaneo. Se
+     * pasa al callback de main/data/senso4s_estado.c; no se descarta aqui
+     * aunque no sea Victron. */
+    if ((early_vid == 0x09CC || early_vid == 0x0059) && fields.mfg_data_len >= 2) {
+        s_adv_senso4s++;
+        if (extra_adv_cb) {
+            extra_adv_cb(early_vid, fields.mfg_data + 2,
+                         (size_t)(fields.mfg_data_len - 2),
+                         event->disc.addr.val);
+        }
+    }
 
     /* Log cada adv Victron con info enriquecida (addr_type, rssi, product_id
      * si lo podemos leer). Es 16Hz max para Victron en zona pero con 3
@@ -984,9 +1002,10 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *arg)
     if ((s_adv_total % 200) == 0) {
         uint32_t total = s_adv_total;
         uint32_t victron = s_adv_victron;
-        ESP_LOGI(TAG, "[STATS] adv total=%lu, victron=%lu (%.1f%%)",
+        ESP_LOGI(TAG, "[STATS] adv total=%lu, victron=%lu (%.1f%%), senso4s=%lu",
                  (unsigned long)total, (unsigned long)victron,
-                 total ? 100.0 * victron / total : 0.0);
+                 total ? 100.0 * victron / total : 0.0,
+                 (unsigned long)s_adv_senso4s);
     }
 
     if (fields.mfg_data_len < offsetof(victronManufacturerData, victronEncryptedData) + 1)

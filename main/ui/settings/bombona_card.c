@@ -16,6 +16,7 @@
 #include "ui/widgets/ui_card.h"   /* paleta compartida (UI_COLOR_CARD) */
 #include "fonts/fonts_es.h"
 #include "data/bombonas.h"
+#include "data/senso4s_estado.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +28,7 @@
 #include "esp_log.h"
 
 static lv_obj_t *s_lbl;
+static lv_obj_t *s_titulo;
 static volatile bool s_cambio_en_curso = false;
 
 /* La tarjeta comparte fila con la de Repostajes (06-dic-2026), asi que la
@@ -46,6 +48,27 @@ void bombona_label_refresh(void)
                  "Todavía no hay ningún cambio.\n"
                  "Pulsa el botón al cambiarla.");
         lv_label_set_text(s_lbl, buf);
+        /* Sin cambios manuales tambien hay que refrescar el titulo del
+         * Senso4s: el return de antes lo dejaba congelado en "Bombonas". */
+        if (s_titulo) {
+            senso4s_estado_t s4;
+            senso4s_estado_get(&s4);
+            char titulo[48];
+            lv_color_t color = UI_COLOR_ORANGE;
+            if (!s4.seen) snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas");
+            else if (!s4.fresh) {
+                snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas --");
+                color = UI_COLOR_TEXT_DIM;
+            } else if (s4.level_pct >= 0) {
+                snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas %d%%", s4.level_pct);
+            } else {
+                snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas --");
+                color = UI_COLOR_YELLOW;
+            }
+            const char *prev = lv_label_get_text(s_titulo);
+            if (!prev || strcmp(prev, titulo) != 0) lv_label_set_text(s_titulo, titulo);
+            lv_obj_set_style_text_color(s_titulo, color, 0);
+        }
         return;
     }
 
@@ -77,6 +100,31 @@ void bombona_label_refresh(void)
      * ves de reojo; el texto hay que leerlo. */
     lv_obj_set_style_text_color(s_lbl,
         bombonas_pasada() ? UI_COLOR_YELLOW : UI_COLOR_TEXT_DIM, 0);
+
+    /* El nivel de gas del Senso4s va en el titulo, sin quitarle sitio a las
+     * dos lineas del registro manual ni cambiar el alto de la tarjeta. Si no
+     * hay lectura fresca, se dice "--" (nunca se inventa un porcentaje). */
+    if (s_titulo) {
+        senso4s_estado_t s4;
+        senso4s_estado_get(&s4);
+        char titulo[48];
+        lv_color_t color = UI_COLOR_ORANGE;
+        if (!s4.seen) {
+            snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas");
+        } else if (!s4.fresh) {
+            snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas --");
+            color = UI_COLOR_TEXT_DIM;
+        } else if (s4.level_pct >= 0) {
+            snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas %d%%",
+                     s4.level_pct);
+        } else {
+            snprintf(titulo, sizeof titulo, LV_SYMBOL_CHARGE "  Bombonas --");
+            color = UI_COLOR_YELLOW;
+        }
+        const char *prev = lv_label_get_text(s_titulo);
+        if (!prev || strcmp(prev, titulo) != 0) lv_label_set_text(s_titulo, titulo);
+        lv_obj_set_style_text_color(s_titulo, color, 0);
+    }
 }
 
 /* El resultado se pinta en la tarea de LVGL (el callback original hacia I/O de
@@ -168,6 +216,7 @@ lv_obj_t *create_bombona_card(lv_obj_t *cont)
     lv_obj_set_style_text_font(title, &lv_font_montserrat_24_es, 0);
     lv_obj_set_style_text_color(title, UI_COLOR_ORANGE, 0);
     lv_label_set_text(title, LV_SYMBOL_CHARGE "  Bombonas");
+    s_titulo = title;
 
     lv_obj_t *btns = lv_obj_create(card);
     lv_obj_remove_style_all(btns);

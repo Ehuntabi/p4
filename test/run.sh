@@ -67,6 +67,9 @@ gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_repostaje_csv test/test_reposta
 echo "=== test de la suma de gastos por mes (CSV de los viajes) ==="
 gcc -std=gnu11 -Wall -Wextra -Imain -o /tmp/test_gastos test/test_gastos.c main/data/gastos_logica.c -lm
 /tmp/test_gastos
+echo "=== test del parser de anuncios Senso4s (BLE del nivel de bombona) ==="
+gcc -std=gnu11 -Wall -Wextra -Werror -Imain -o /tmp/test_senso4s test/test_senso4s.c main/data/senso4s.c
+/tmp/test_senso4s
 echo "=== test de la validacion del firmware de las pantallas (OTA) ==="
 bash test/test_pantalla_fw.sh
 echo "=== test de la actividad del portal (quien cuenta como cliente) ==="

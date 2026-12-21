@@ -114,6 +114,17 @@ else
 fi
 
 echo
+echo "== 6) Senso4s: campos que lee la app en /api/state =="
+DS="$RAIZ/main/data/dashboard_state.c"
+for campo in senso4s seen has age_s mac plus level_pct battery_pct usage_mode anomalies error_code; do
+    if grep -qF "\\\"$campo\\\":" "$DS"; then
+        printf '  [ok]   %s\n' "$campo"
+    else
+        printf '  [MAL]  falta el campo %s del Senso4s en /api/state\n' "$campo"; fallos=$((fallos + 1))
+    fi
+done
+
+echo
 if [ "$fallos" -eq 0 ]; then
     echo "CONTRATO OK: la P4 habla con la app como la app espera."
 else
