@@ -1,7 +1,9 @@
 #include "view_overview.h"
 #include "ui/widgets/ui_modal.h"
 #include "ui/widgets/ui_card.h"
+#include "ui/widgets/ui_bombona_icon.h"
 #include "data/energy_today.h"
+#include "data/senso4s_estado.h"
 #include "fonts/fonts_es.h"
 #include "icons/icons.h"
 #include "ui.h"
@@ -101,6 +103,7 @@ typedef struct {
     lv_obj_t *btn_lin;
     lv_obj_t *btn_lout;
     lv_obj_t *btn_pump;
+    lv_obj_t *icon_bombona;      /* nivel de gas Senso4s, a la derecha de Luz EXT */
     bool      grey_aligned;      /* one-shot: ancho 230V + base alineada a limpias */
     lv_timer_t *camper_tick_timer; /* refresco periodico widgets camper */
     lv_timer_t *fan_rotate_timer;  /* animacion rotacion ventilador */
@@ -1330,8 +1333,21 @@ static lv_obj_t *ov_crea_region_inferior(ui_overview_view_t *ov)
                                        CAMPER_ICON_BULB);
     ov->btn_pump = camper_make_button(top_group, NULL, 'p', UI_COLOR_CYAN,
                                        CAMPER_ICON_TAP);
-    ov->btn_lout = camper_make_button(btn_col, "EXT", 'o', UI_COLOR_YELLOW,
+    /* Luz EXT e indicador de la bombona en la misma fila: la bombona va a la
+     * DERECHA del boton, en el hueco que quedaba debajo de Bomba. */
+    lv_obj_t *bottom_group = lv_obj_create(btn_col);
+    lv_obj_remove_style_all(bottom_group);
+    lv_obj_set_size(bottom_group, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(bottom_group, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(bottom_group, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bottom_group, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_gap(bottom_group, 12, 0);
+    lv_obj_clear_flag(bottom_group, LV_OBJ_FLAG_SCROLLABLE);
+
+    ov->btn_lout = camper_make_button(bottom_group, "EXT", 'o', UI_COLOR_YELLOW,
                                        CAMPER_ICON_BULB);
+    ov->icon_bombona = ui_bombona_icon_create(bottom_group);
     return bottom_region;
 }
 
@@ -1935,6 +1951,14 @@ static void overview_render(ui_overview_view_t *ov)
         UPDATE_CAMPER_BTN(ov->btn_lout, cd.fresh && cd.light_out, UI_COLOR_YELLOW);
         UPDATE_CAMPER_BTN(ov->btn_pump, cd.fresh && cd.pump,      UI_COLOR_CYAN);
         #undef UPDATE_CAMPER_BTN
+
+        /* Nivel de la bombona (Senso4s) en el icono junto a Luz EXT. */
+        if (ov->icon_bombona) {
+            senso4s_estado_t s4;
+            senso4s_estado_get(&s4);
+            ui_bombona_icon_set(ov->icon_bombona, s4.level_pct, s4.fresh,
+                                s4.seen, s4.error_code != 0 || s4.anomalies != 0);
+        }
     }
 
     /* ── Frigo: T_Congelador y % ventilador ─────────────────── */
