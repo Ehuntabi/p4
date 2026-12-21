@@ -115,7 +115,7 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
 - Detección automática del tipo y vista correspondiente.
 
 #### BLE Senso4s (nivel de la bombona de gas)
-- Se escucha el anuncio **sin cifrar** del Senso4s Basic/Plus en el mismo escaneo BLE (company ID 0x09CC; se acepta el antiguo 0x0059 con comprobación estructural). No hace falta clave ni emparejarse.
+- Se escucha el anuncio **sin cifrar** del Senso4s Basic/Plus en el mismo escaneo BLE (company ID 0x09CC; se acepta el antiguo 0x0059 con comprobación estructural). El escaneo es **activo** porque el manufacturer data del Senso4s viaja en la respuesta a SCAN_REQ (el anuncio principal solo trae el service UUID 0x7081). No hace falta clave ni emparejarse.
 - La P4 lee **nivel de gas %**, **batería %**, **modo de uso**, **alertas Plus** (temperatura, inclinación, movimiento) y los estados de **sin calibrar / error de configuración / pilas agotadas**. Lo publica en `/api/state` bajo `senso4s` (con `seen`, `has` de frescura <60 s, `age_s`, `mac`, `level_pct`, `battery_pct`, `usage_mode`, `anomalies`, `error_code`).
 - El título de la tarjeta **Bombonas** (Ajustes → Autocaravana) enseña el nivel cuando hay lectura fresca, y el **portal** tiene una tarjeta `Bombona (Senso4s)`. Solo se lee el anuncio: la P4 no abre conexión GATT ni configura/calibra el sensor (eso es de la app oficial).
 
@@ -348,7 +348,7 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 
 
 #### Senso4s BLE (gas-bottle level)
-- Listens to the **unencrypted** Senso4s Basic/Plus advertisement in the same BLE scan (company ID 0x09CC; legacy 0x0059 accepted with a structural check). No key or pairing required.
+- Listens to the **unencrypted** Senso4s Basic/Plus advertisement in the same BLE scan (company ID 0x09CC; legacy 0x0059 accepted with a structural check). The scan is **active** because the Senso4s manufacturer data comes in the SCAN_RSP (the main advertisement only carries service UUID 0x7081). No key or pairing required.
 - The P4 reads **gas level %**, **battery %**, **usage mode**, **Plus alerts** (temperature, incline, motion) and **not calibrated / setup error / batteries empty** states. It is published in `/api/state` under `senso4s` (`seen`, `has` freshness <60 s, `age_s`, `mac`, `level_pct`, `battery_pct`, `usage_mode`, `anomalies`, `error_code`).
 - The **Bombonas** card title (Settings → Motorhome) shows the level when fresh, and the **portal** has a `Bombona (Senso4s)` card. Only the advertisement is read: the P4 does not open a GATT connection or configure/calibrate the sensor.
 

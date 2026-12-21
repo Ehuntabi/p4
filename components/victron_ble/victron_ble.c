@@ -362,7 +362,12 @@ static void scan_aplicar(struct ble_npl_event *ev)
     if (atomic_load(&s_scan_querido) && !atomic_load(&s_scan_activo)) {
         struct ble_gap_disc_params disc_params = {
             .itvl = 0x0060, .window = 0x0030,
-            .passive = 1, .filter_policy = 0, .limited = 0
+            /* SCAN ACTIVO (passive=0): imprescindible para el Senso4s. Su
+             * anuncio principal solo trae el service UUID 0x7081; el
+             * manufacturer data (company ID 0x09CC + los 12 bytes de nivel)
+             * viene en la respuesta a SCAN_REQ, que un escaner pasivo nunca
+             * pide. Con passive=1 el Senso4s se oia pero no se podia leer. */
+            .passive = 0, .filter_policy = 0, .limited = 0
         };
         int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, BLE_HS_FOREVER,
                               &disc_params, ble_gap_event_handler, NULL);
