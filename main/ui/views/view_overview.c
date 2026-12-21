@@ -103,7 +103,9 @@ typedef struct {
     lv_obj_t *btn_lin;
     lv_obj_t *btn_lout;
     lv_obj_t *btn_pump;
+    lv_obj_t *camper_card;       /* marco de la tarjeta camper (para centrar el icono) */
     lv_obj_t *icon_bombona;      /* nivel de gas Senso4s, a la derecha de Luz EXT */
+    bool      icon_bombona_puesto; /* ya centrado tras el primer layout */
     bool      grey_aligned;      /* one-shot: ancho 230V + base alineada a limpias */
     lv_timer_t *camper_tick_timer; /* refresco periodico widgets camper */
     lv_timer_t *fan_rotate_timer;  /* animacion rotacion ventilador */
@@ -1127,6 +1129,7 @@ static lv_obj_t *ov_crea_region_inferior(ui_overview_view_t *ov)
      *   2) Indicadores: Aguas grises arriba + pill 230V debajo.
      *   3) Botones: [Luz INT + Bomba] arriba, Luz EXT debajo. ────────── */
     lv_obj_t *camper_card = lv_obj_create(bottom_region);
+    ov->camper_card = camper_card;
     lv_obj_remove_style_all(camper_card);
     lv_obj_set_flex_grow(camper_card, 1);
     lv_obj_set_height(camper_card, lv_pct(100));
@@ -1333,21 +1336,15 @@ static lv_obj_t *ov_crea_region_inferior(ui_overview_view_t *ov)
                                        CAMPER_ICON_BULB);
     ov->btn_pump = camper_make_button(top_group, NULL, 'p', UI_COLOR_CYAN,
                                        CAMPER_ICON_TAP);
-    /* Luz EXT e indicador de la bombona en la misma fila: la bombona va a la
-     * DERECHA del boton, en el hueco que quedaba debajo de Bomba. */
-    lv_obj_t *bottom_group = lv_obj_create(btn_col);
-    lv_obj_remove_style_all(bottom_group);
-    lv_obj_set_size(bottom_group, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_layout(bottom_group, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(bottom_group, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(bottom_group, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_gap(bottom_group, 12, 0);
-    lv_obj_clear_flag(bottom_group, LV_OBJ_FLAG_SCROLLABLE);
-
-    ov->btn_lout = camper_make_button(bottom_group, "EXT", 'o', UI_COLOR_YELLOW,
+    ov->btn_lout = camper_make_button(btn_col, "EXT", 'o', UI_COLOR_YELLOW,
                                        CAMPER_ICON_BULB);
-    ov->icon_bombona = ui_bombona_icon_create(bottom_group);
+    /* Icono de la bombona: hijo de la tarjeta camper (no del flex de botones)
+     * para poder centrarlo EXACTAMENTE entre el final del boton Luz EXT y el
+     * final del marco de la tarjeta; se coloca en cuanto hay layout. */
+    ov->icon_bombona = ui_bombona_icon_create(camper_card);
+    lv_obj_add_flag(ov->icon_bombona, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_clear_flag(ov->icon_bombona, LV_OBJ_FLAG_CLICKABLE);
+    ov->icon_bombona_puesto = false;
     return bottom_region;
 }
 
@@ -1758,6 +1755,24 @@ static void overview_update(ui_device_view_t *view, const victron_data_t *data)
     overview_render(ov);
 }
 
+/* Centra el icono de la bombona en el hueco entre el borde derecho del boton
+ * Luz EXT y el final del marco de la tarjeta camper. Se llama desde el render
+ * (ya con layout) una sola vez: la pantalla es fija y no cambia de geometria. */
+static void ov_colocar_icono_bombona(ui_overview_view_t *ov)
+{
+    if (!ov || ov->icon_bombona_puesto || !ov->icon_bombona ||
+        !ov->btn_lout || !ov->camper_card) return;
+    lv_area_t btn, card;
+    lv_obj_get_coords(ov->btn_lout, &btn);
+    lv_obj_get_coords(ov->camper_card, &card);
+    if (card.x2 <= btn.x2 || lv_obj_get_width(ov->icon_bombona) <= 0) return;
+    int ancho = lv_obj_get_width(ov->icon_bombona);
+    int dx = (card.x2 - btn.x2 - ancho) / 2;
+    if (dx < 0) dx = 0;
+    lv_obj_align_to(ov->icon_bombona, ov->btn_lout, LV_ALIGN_OUT_RIGHT_MID, dx, 0);
+    ov->icon_bombona_puesto = true;
+}
+
 static void overview_render(ui_overview_view_t *ov)
 {
     if (!ov) return;
@@ -1952,8 +1967,9 @@ static void overview_render(ui_overview_view_t *ov)
         UPDATE_CAMPER_BTN(ov->btn_pump, cd.fresh && cd.pump,      UI_COLOR_CYAN);
         #undef UPDATE_CAMPER_BTN
 
-        /* Nivel de la bombona (Senso4s) en el icono junto a Luz EXT. */
+        /* Nivel de la bombona (Senso4s) en el icono a la derecha de Luz EXT. */
         if (ov->icon_bombona) {
+            ov_colocar_icono_bombona(ov);
             senso4s_estado_t s4;
             senso4s_estado_get(&s4);
             ui_bombona_icon_set(ov->icon_bombona, s4.level_pct, s4.fresh,
