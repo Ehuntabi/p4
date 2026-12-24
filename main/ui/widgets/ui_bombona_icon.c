@@ -2,7 +2,9 @@
 #include "ui_bombona_icon.h"
 #include "ui_style.h"
 
-#define BOMBONA_W 56
+/* 56 px de bombona + 12 px del LED de recepcion a la derecha. */
+#define BOMBONA_W 68
+#define BOMBONA_BX (-6)   /* centra la bombona en los 56 px de la izquierda */
 #define BOMBONA_H 76
 #define BOMBONA_BODY_H 56
 #define BOMBONA_FILL_MAX_H 48
@@ -33,7 +35,7 @@ lv_obj_t *ui_bombona_icon_create(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
     lv_obj_clear_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(cap, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(cap, LV_ALIGN_TOP_MID, 0, 4);
+    lv_obj_align(cap, LV_ALIGN_TOP_MID, BOMBONA_BX, 4);
 
     lv_obj_t *neck = lv_obj_create(root);
     lv_obj_remove_style_all(neck);
@@ -42,7 +44,7 @@ lv_obj_t *ui_bombona_icon_create(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(neck, LV_OPA_COVER, 0);
     lv_obj_clear_flag(neck, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(neck, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(neck, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_align(neck, LV_ALIGN_TOP_MID, BOMBONA_BX, 12);
 
     lv_obj_t *body = lv_obj_create(root);
     lv_obj_remove_style_all(body);
@@ -56,7 +58,7 @@ lv_obj_t *ui_bombona_icon_create(lv_obj_t *parent)
     lv_obj_set_style_clip_corner(body, true, 0);
     lv_obj_clear_flag(body, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(body, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_align(body, LV_ALIGN_BOTTOM_MID, BOMBONA_BX, 0);
 
     lv_obj_t *fill = lv_obj_create(body);
     lv_obj_remove_style_all(fill);
@@ -67,6 +69,22 @@ lv_obj_t *ui_bombona_icon_create(lv_obj_t *parent)
     lv_obj_clear_flag(fill, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_clear_flag(fill, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(fill, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    /* LED pequeno de recepcion del Senso4s, a la derecha del cuerpo. Verde
+     * con halo cuando el ultimo anuncio es fresco; gris como los LEDs de los
+     * botones camper cuando no llega nada. */
+    lv_obj_t *dot = lv_obj_create(root);
+    lv_obj_remove_style_all(dot);
+    lv_obj_set_size(dot, 8, 8);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(dot, UI_COLOR_CARD_BORDER, 0);
+    lv_obj_set_style_shadow_color(dot, UI_COLOR_GREEN, 0);
+    lv_obj_set_style_shadow_ofs_x(dot, 0, 0);
+    lv_obj_set_style_shadow_ofs_y(dot, 0, 0);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(dot, LV_ALIGN_RIGHT_MID, -4, 10);
 
     lv_obj_set_user_data(root, NULL);
     ui_bombona_icon_set(root, -1, false, false, false);
@@ -84,8 +102,9 @@ void ui_bombona_icon_set(lv_obj_t *icon, int level_pct, bool fresh,
     lv_obj_t *cap = lv_obj_get_child(icon, 0);
     lv_obj_t *neck = lv_obj_get_child(icon, 1);
     lv_obj_t *body = lv_obj_get_child(icon, 2);
+    lv_obj_t *dot = lv_obj_get_child(icon, 3);
     lv_obj_t *fill = body ? lv_obj_get_child(body, 0) : NULL;
-    if (!cap || !neck || !body || !fill) return;
+    if (!cap || !neck || !body || !dot || !fill) return;
 
     const bool hay_nivel = seen && fresh && level_pct >= 0 && level_pct <= 100;
     lv_color_t color = UI_COLOR_TEXT_DIM;
@@ -98,6 +117,20 @@ void ui_bombona_icon_set(lv_obj_t *icon, int level_pct, bool fresh,
     lv_obj_set_style_bg_color(cap, color, 0);
     lv_obj_set_style_bg_color(neck, color, 0);
     lv_obj_set_style_border_color(body, color, 0);
+
+    /* LED de recepcion: encendido solo si el anuncio es fresco. */
+    const lv_color_t dot_bg = fresh ? UI_COLOR_GREEN : UI_COLOR_CARD_BORDER;
+    if (lv_obj_get_style_bg_color(dot, 0).full != dot_bg.full)
+        lv_obj_set_style_bg_color(dot, dot_bg, 0);
+    const lv_coord_t sh = fresh ? 8 : 0;
+    if (lv_obj_get_style_shadow_width(dot, 0) != sh)
+        lv_obj_set_style_shadow_width(dot, sh, 0);
+    const lv_opa_t sh_opa = fresh ? LV_OPA_80 : LV_OPA_TRANSP;
+    if (lv_obj_get_style_shadow_opa(dot, 0) != sh_opa)
+        lv_obj_set_style_shadow_opa(dot, sh_opa, 0);
+    const lv_coord_t sp = fresh ? 2 : 0;
+    if (lv_obj_get_style_shadow_spread(dot, 0) != sp)
+        lv_obj_set_style_shadow_spread(dot, sp, 0);
 
     if (hay_nivel && level_pct > 0) {
         int h = (level_pct * BOMBONA_FILL_MAX_H + 99) / 100;
