@@ -185,8 +185,22 @@ echo "[ok] tag $TAG creado sobre $(git rev-parse --short HEAD)"
 if [ ! -f "$IDF_EXPORT" ]; then
   echo "ERROR: no encuentro ESP-IDF en $IDF_EXPORT"; exit 1
 fi
+# Si el Python del sistema no coincide con el del venv de IDF, export.sh no
+# encuentra el entorno (el sistema paso a 3.14 y el venv es 3.12). Se elige el
+# unico venv idf5.5_py*_env si no viene ya en el entorno.
+if [ -z "${IDF_PYTHON_ENV_PATH:-}" ]; then
+  for cand in "$HOME/.espressif/python_env/idf5.5_py"*_env; do
+    if [ -x "$cand/bin/python" ]; then
+      export IDF_PYTHON_ENV_PATH="$cand"
+    fi
+  done
+fi
 # shellcheck disable=SC1090
-. "$IDF_EXPORT" >/dev/null 2>&1
+if ! . "$IDF_EXPORT" >/dev/null 2>&1; then
+  echo "ERROR: no pude cargar el entorno de ESP-IDF ($IDF_EXPORT)." >&2
+  echo "       Si el venv existe, exporta IDF_PYTHON_ENV_PATH y reintenta." >&2
+  exit 1
+fi
 
 # ── 2b) parches al IDF (idempotente) ────────────────────────────────────────
 # La logica vive en scripts/aplicar_parche_idf.sh, compartida con build_p4.sh y
