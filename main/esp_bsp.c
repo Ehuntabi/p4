@@ -478,6 +478,14 @@ static esp_err_t bsp_touch_new(void)
      * display (init_display_ui), antes de llamar a bsp_display_start_with_
      * config(), con su mismo esp_restart si falla. Aqui solo se usa el handle. */
 
+    /* El driver GT911 solo hace la seleccion de direccion I2C (INT bajo
+     * durante el reset -> 0x5D) si recibe driver_data. Antes no se pasaba, asi
+     * que usaba la direccion por defecto sin pulsar RST/INT: tras un reinicio
+     * por WDT el chip podia quedar en 0x14 y el tactil no arrancaba hasta
+     * apagar y encender. Con esto se le da siempre un reset limpio. */
+    static esp_lcd_touch_io_gt911_config_t s_gt911_cfg = {
+        .dev_addr = ESP_LCD_TOUCH_IO_I2C_GT911_ADDRESS,
+    };
     const esp_lcd_touch_config_t tp_cfg = {
         .x_max        = BSP_LCD_H_RES,
         .y_max        = BSP_LCD_V_RES,
@@ -485,17 +493,35 @@ static esp_err_t bsp_touch_new(void)
         .int_gpio_num = BSP_LCD_TOUCH_INT,
         .levels = { .reset = 0, .interrupt = 0 },
         .flags  = { .swap_xy = 0, .mirror_x = 0, .mirror_y = 0 },
+        .driver_data = &s_gt911_cfg,
     };
-    const esp_lcd_panel_io_i2c_config_t tp_io_cfg =
+    esp_lcd_panel_io_i2c_config_t tp_io_cfg =
         ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
+    /* Sin plazo finito (0 = esperar siempre), un SDA atascado en el bus tras
+     * un reinicio deja colgada la tarea main y salta el Task WDT a los 10 s.
+     * 100 ms es de sobra para una lectura de 3 bytes a 100 kHz. */
+    tp_io_cfg.transaction_timeout_ms = 100;
 
-    ESP_RETURN_ON_ERROR(
-        esp_lcd_new_panel_io_i2c(s_i2c_handle, &tp_io_cfg, &s_tp_io),
-        TAG, "touch IO i2c");
-    ESP_RETURN_ON_ERROR(
-        esp_lcd_touch_new_i2c_gt911(s_tp_io, &tp_cfg, &s_touch),
-        TAG, "gt911 init");
-    return ESP_OK;
+    for (int intento = 0; intento < 3; intento++) {
+        if (intento > 0) {
+            ESP_LOGW(TAG, "touch: reintento %d; reseteo el bus I2C", intento + 1);
+            i2c_master_bus_reset(s_i2c_handle);
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        esp_err_t err = esp_lcd_new_panel_io_i2c(s_i2c_handle, &tp_io_cfg, &s_tp_io);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "touch IO i2c: %s", esp_err_to_name(err));
+            s_tp_io = NULL;
+            continue;
+        }
+        s_touch = NULL;
+        err = esp_lcd_touch_new_i2c_gt911(s_tp_io, &tp_cfg, &s_touch);
+        if (err == ESP_OK) return ESP_OK;
+        ESP_LOGW(TAG, "gt911 init: %s (intento %d)", esp_err_to_name(err), intento + 1);
+        esp_lcd_panel_io_del(s_tp_io);
+        s_tp_io = NULL;
+    }
+    return ESP_FAIL;
 }
 
 /* ════════════════════════════════════════════════════════════════════════════

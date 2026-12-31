@@ -1175,6 +1175,10 @@ static void screensaver_timer_cb(lv_timer_t *timer)
      * nocturno esta activo). El toque la enciende a brillo normal via
      * screensaver_wake y, tras el timeout, vuelve aqui a apagarse. */
     if (night_active_now(ui)) {
+        /* Con una alarma activa no se apaga de noche: la pantalla tiene que
+         * enseñarla (el aviso visual de alarma vive encima). Sin esto, tras
+         * despertar por la alarma volvia a negro al cumplirse el timeout. */
+        if (ui_overview_alarm_active()) return;
         /* active=true ANTES de bajar el brillo: night_mode_timer_cb (esp_timer,
          * otro core) lee 'active' sin mutex; si lo viera false en la ventana
          * entre ambas sentencias, reencenderia la pantalla toda la noche. */

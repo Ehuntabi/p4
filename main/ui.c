@@ -1298,13 +1298,17 @@ static bool           s_modo_guardado     = false;
 void ui_alarm_interrupt_screensaver(void)
 {
     ui_state_t *ui = &g_ui;
-    /* Solo si el salvapantallas esta rotando: sacamos al usuario de la
-     * rotacion y mostramos Live + Overview, donde la alarma parpadea. */
-    if (ui->screensaver.mode != UI_SCREENSAVER_MODE_ROTATE) return;
+    /* La alarma tiene que VERSE (lo que se calla es el pitido), este la
+     * pantalla rotando, atenuada o apagada por la noche. Antes solo se
+     * interrumpia el modo rotar: si el salvapantallas estaba apagando por la
+     * franja nocturna, sonaba el pitido con la pantalla negra. */
     if (!ui->screensaver.active) return;
+    const bool rotando =
+        (ui->screensaver.mode == UI_SCREENSAVER_MODE_ROTATE);
     /* Reutiliza el wake: sale del salvapantallas, para la rotacion, restaura
-     * brillo y vuelve a la pestaña Live. */
+     * brillo y vuelve a la pestaña Live si estaba rotando. */
     ui_settings_panel_on_user_activity(ui);
+    if (!rotando) return;
     /* Guardar la vista elegida (una sola vez por alarma: si llega otra alarma
      * con la primera puesta, el modo guardado sigue siendo el del usuario, no
      * el OVERVIEW de la interrupcion anterior). */
