@@ -222,7 +222,7 @@ Páginas con cards de borde de color, dropdown scrollable cuando hay overflow, s
 
 ### Compilación
 
-Requisitos: **ESP-IDF v5.5.6 exactamente**, target esp32p4 (es la que usan el CI, `release.sh` y los `.bin` publicados; el número que manda es `IDF_VERSION.txt`).
+Requisitos: **ESP-IDF v5.5.7 exactamente**, target esp32p4 (es la que usan el CI, `release.sh` y los `.bin` publicados; el número que manda es `IDF_VERSION.txt`).
 
 ```bash
 git clone https://github.com/Ehuntabi/p4
@@ -433,7 +433,7 @@ Pages with role-coloured cards, scrollbar visible on overflow, separators betwee
 
 ### Build
 
-Requirements: **ESP-IDF v5.5.6 exactly**, target esp32p4 (the one used by CI, `release.sh` and the published `.bin`s; the number that rules is `IDF_VERSION.txt`).
+Requirements: **ESP-IDF v5.5.7 exactly**, target esp32p4 (the one used by CI, `release.sh` and the published `.bin`s; the number that rules is `IDF_VERSION.txt`).
 
 ```bash
 git clone https://github.com/Ehuntabi/p4

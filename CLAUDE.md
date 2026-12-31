@@ -39,9 +39,15 @@ dos** antes de publicar.
   es el de fabrica de la serie M9; los M8 venian a 9600. Solo se escucha NMEA
 
 ## Stack
-- ESP-IDF v5.5.6 (la que usan el CI y release.sh)
+- ESP-IDF v5.5.7 (la que usan el CI y release.sh)
 - LVGL para la UI
 - Workspace: ~/joint/p4
+- **Bootloader con log en WARN, no INFO.** Al subir a 5.5.7 el bootloader de
+  la variante B crecia a 0x6160 y no cabia en la particion de 0x6000 (el maximo
+  de la tabla de particiones); con WARN baja a 0x5820 y quedan 2016 B libres.
+  La variante A tambien lo lleva en WARN para tener margen. No subirlo a INFO
+  sin compilar las dos y medir el tamano. Esto solo afecta al log del
+  bootloader; los errores y avisos siguen saliendo.
 
 ## Forks de drivers vendorizados
 
@@ -246,8 +252,8 @@ volver a investigarlos:
 
 ## CI
 - `.github/workflows/build.yml` (2026-08-14): compila con `idf.py build`
-  en cada push/PR via `espressif/esp-idf-ci-action@v1` (docker
-  `espressif/idf:v5.5.5`, target `esp32p4`). Solo pilla errores de
+  en cada push/PR via `espressif/esp-idf-ci-action@v1` con
+  `esp_idf_version: v5.5.7`, target `esp32p4`. Solo pilla errores de
   COMPILACION, no sustituye probar en la placa.
 - Job `mini_proto_sync` (07-sep-2026): compara byte a byte
   `main/net/mini_proto.h` contra la copia de `Ehuntabi/cabina5` (protocolo UDP

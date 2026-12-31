@@ -13,6 +13,14 @@ y las tres se llaman desde `release.sh`, `scripts/verificar_todo.sh`,
 - `patches/esp_hosted/*.patch` — al componente **esp_hosted**
   (`scripts/aplicar_parche_esp_hosted.sh`), por el mismo motivo.
 
+**Estado con ESP-IDF v5.5.7 (31-dic-2026):** los dos parches de `patches/*.patch`
+son no-op (5.5.7 ya trae el arreglo del memcpy con NULL y el del JPEG) y los de
+`esp_video`/`esp_hosted` siguen siendo necesarios. v5.5.7 suma el aviso
+AR2026-009 de arranque de ESP32-P4 (caché L1 sucia), el arreglo de propagación
+de error de escritura multi-bloque del SDMMC y el aviso de que el auto-stop
+CMD12 del SDMMC en P4 v3.2 sigue abierto (issue #19361). El bootloader de la
+variante B no cabe con log en INFO: bajó a WARN (ver `CLAUDE.md`).
+
 ## `esp_hosted/0001-buffers-de-paquete-en-psram.patch`
 
 **Qué hace:** `eh_host_port_dma_alloc()` pasa a pedir los buffers grandes

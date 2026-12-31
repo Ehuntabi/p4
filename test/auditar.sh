@@ -2324,6 +2324,30 @@ else
     mal "quedan comentarios obsoletos del divisor de reloj compartido con el C6"
 fi
 
+echo "=== 49. Actualizacion a ESP-IDF 5.5.7 y auditoria del 31-dic-2026 ==="
+# La actualizacion a 5.5.7 arregla el aviso AR2026-009 de arranque de P4 y la
+# propagacion de error de escritura SDMMC. En la variante B el bootloader de
+# 5.5.7 crecia a 0x6160 y no cabia en 0x6000; con el log en WARN baja a 0x5820
+# (2016 B libres). No subirlo a INFO sin volver a medir.
+if grep -q '^CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y$' sdkconfig.rev3_v2 \
+   && grep -q '^CONFIG_BOOTLOADER_LOG_LEVEL=2$' sdkconfig.rev3_v2; then
+    ok "bootloader B en WARN para que el IDF 5.5.7 quepa en la particion de 0x6000"
+else
+    mal "bootloader B vuelve a INFO: el binario de 5.5.7 probablemente ya no quepa"
+fi
+if grep -q 'driver_data = &s_gt911_cfg' main/esp_bsp.c \
+   && grep -q 'transaction_timeout_ms = 100' main/esp_bsp.c \
+   && grep -q 'intento < 3' main/esp_bsp.c; then
+    ok "GT911: seleccion de direccion, timeout finito y 3 intentos siguen puestos"
+else
+    mal "GT911: se ha perdido la seleccion de direccion, el timeout o los reintentos de v6.7"
+fi
+if grep -q 'xTaskCreate(cfg_lifecycle_task, "cfg_life", 8192' main/portal/config_server_ap.c; then
+    ok "cfg_life tiene 8192 B de pila: la escalera AP puede volcar todos los CSV"
+else
+    mal "cfg_life vuelve a 4096 B y puede desbordar la pila al volcar en la escalera AP"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

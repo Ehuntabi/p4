@@ -34,13 +34,13 @@ REPO="Ehuntabi/p4"
 # viejo (el arbol build/ arrastraba objetos de 5.4 y no se recompilaba el
 # componente). Detectado el 22-sep-2026 al ver que el About de la placa decia
 # 5.4.4.
-# A12-02 (auditoria del 29-nov-2026): el CI compila con 5.5.6, asi que ESTE
-# script tiene que usar el MISMO 5.5.6 de aqui abajo. El esp-idf-5.5 que sigue
+# A12-02 (auditoria del 29-nov-2026): el CI compila con 5.5.7, asi que ESTE
+# script tiene que usar el MISMO 5.5.7 de aqui abajo. El esp-idf-5.5 que sigue
 # instalado es un 5.5.5 real: con el default viejo, el proximo release sin
 # IDF_EXPORT bajaba de IDF en silencio.
 # Ademas de corregir la ruta, mas abajo se COMPRUEBA la version dentro del .bin
 # antes de publicar: si no coincide, aborta.
-IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
+IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.7/export.sh}"
 APP_BIN="build/joint_spl_145_control.bin"
 # Variante para la placa nueva: P4 rev>=3.0 (v3.2) + panel V2. Se compila en
 # otro arbol porque el sdkconfig es mutuamente excluyente con el de la antigua.
@@ -454,7 +454,7 @@ else
       echo "- Placa antigua (P4 rev<3.0 + panel original): app y full sin sufijo."
       echo "- Placa nueva (P4 rev3.2 + panel V2): app y full con sufijo -rev3v2."
       echo "Firmware completo: SOLO para una placa virgen (borra los ajustes guardados)."
-      echo "Para actualizar: \`idf.py flash\` por cable, o el app-bin por Wi-Fi en /ota."
+      echo "Para una placa usada: \`scripts/grabar.sh <puerto> [--antigua|--rev3v2]\` (graba el asset publicado) o el app-bin por Wi-Fi en /ota."
     } > "$NOTAS_TMP"
     NOTAS=(--notes-file "$NOTAS_TMP")
   fi

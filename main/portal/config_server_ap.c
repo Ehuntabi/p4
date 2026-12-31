@@ -369,8 +369,12 @@ static void cfg_lifecycle_ensure(void)
     if (s_job_q) return;
     s_job_q = xQueueCreate(4, sizeof(cfg_job_t));
     if (!s_job_q) { ESP_LOGE(TAG, "sin memoria para la cola de ciclo de vida"); return; }
-    /* Prioridad 3, la misma que el httpd: no debe preemptar a LVGL (prio 4). */
-    if (xTaskCreate(cfg_lifecycle_task, "cfg_life", 4096, NULL, 3, NULL) != pdPASS) {
+    /* Prioridad 3, la misma que el httpd: no debe preemptar a LVGL (prio 4).
+     * Pila de 8192 B, no 4096: la escalera AP/DHCP puede llamar aqui a
+     * ui_flush_all_before_restart(), que hace fopen/fprintf/fsync de varios
+     * CSV; las propias rutas documentan que no caben en 4096 (auditoria del
+     * 31-dic-2026). El coste son 4 KB de RAM interna. */
+    if (xTaskCreate(cfg_lifecycle_task, "cfg_life", 8192, NULL, 3, NULL) != pdPASS) {
         ESP_LOGE(TAG, "no pude crear la tarea de ciclo de vida del portal");
         vQueueDelete(s_job_q);
         s_job_q = NULL;

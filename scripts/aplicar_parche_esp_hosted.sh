@@ -64,7 +64,7 @@ fi
 if [ ! -f "$FICHERO" ]; then
     if [ -z "${IDF_PATH:-}" ] || ! command -v idf.py >/dev/null 2>&1; then
         echo "ERROR: falta managed_components/espressif__esp_hosted y no tengo IDF_PATH/idf.py" >&2
-        echo "       para bajarlo. Fuentea \$HOME/.espressif/esp-idf-5.5.6/export.sh." >&2
+        echo "       para bajarlo. Fuentea \$HOME/.espressif/esp-idf-5.5.7/export.sh." >&2
         exit 1
     fi
     LOG="$(mktemp)"

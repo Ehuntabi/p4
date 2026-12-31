@@ -82,10 +82,10 @@ set -euo pipefail
 AQUI="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$AQUI/.." && pwd)"
 REPO_GH="Ehuntabi/p4"
-# A12-02, auditoria del 29-nov-2026: 5.5.6 es el unico punto de verdad. El
+# A12-02, auditoria del 29-nov-2026, actualizado el 31-dic-2026: 5.5.7 es el unico punto de verdad. El
 # default viejo (~/.espressif/esp-idf-5.5) es un 5.5.5 real: sin IDF_EXPORT se
 # grababa firmware compilado con un IDF distinto del publicado.
-IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
+IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.7/export.sh}"
 # Dos revisiones de hardware, dos binarios. Por defecto la antigua; --rev3v2
 # elige la P4 rev>=3.0 + panel V2. El chip del puerto se comprueba antes de
 # grabar y un cruce de variante se rechaza.

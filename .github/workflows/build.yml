@@ -23,13 +23,14 @@ jobs:
         with:
           fetch-depth: 0   # sin los tags, la version embebida sale "v?"
 
-      # Desde el 29-nov-2026 (A12-01) el CI compila con v5.5.6, el MISMO IDF con
-      # el que release.sh publica los .bin: antes el CI certificaba un firmware
-      # 5.5.5 distinto del publicado (5.5.6). En 5.5.6 el arreglo oficial del
-      # memcpy con NULL ya esta dentro y el parche es no-op, pero se sigue
-      # aplicando IGUAL (el script es el mismo que usa el build local): si algun
-      # dia se vuelve a un IDF viejo, el CI se pondria en rojo en vez de
-      # publicar algo distinto. Auditorias del 23-sep-2026 y 29-nov-2026.
+      # Desde v6.8 (31-dic-2026) el CI compila con v5.5.7, el MISMO IDF con el
+      # que release.sh publica los .bin. Antes (A12-01, 29-nov-2026) fue 5.5.6;
+      # el cambio a 5.5.7 trae el aviso AR2026-009 de arranque de P4 y el
+      # arreglo de propagacion de error de escritura SDMMC. El parche oficial
+      # del memcpy con NULL y el del JPEG ya estan dentro y son no-op, pero se
+      # siguen aplicando IGUAL (el script es el mismo que usa el build local):
+      # si algun dia se vuelve a un IDF viejo, el CI se pondria en rojo en vez
+      # de publicar algo distinto. Auditorias del 23-sep-2026 y 29-nov-2026.
       #
       # 2c (01-dic-2026): el parche de esp_video para la camara en P4 v1.x. El
       # script baja las dependencias con `idf.py reconfigure` si el componente
@@ -42,7 +43,7 @@ jobs:
       - name: esp-idf build (con los parches de patches/, esp_video y esp_hosted)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
         with:
-          esp_idf_version: v5.5.6
+          esp_idf_version: v5.5.7
           target: esp32p4
           path: '.'
           command: |
@@ -65,7 +66,7 @@ jobs:
           # (components/json/cJSON -> DaveGamble/cJSON). Un clon disperso del IDF
           # deja ahi el enlace del submodulo, no el codigo, y `git sparse-checkout
           # set` aborta con "is not a directory" (exit 128, visto en el run
-          # 38957404979). Se clona su repositorio a la version que el IDF 5.5.6
+          # 38957404979). Se clona su repositorio a la version que el IDF 5.5.7
           # fija (1.7.19, ver .gitmodules del IDF) directamente donde el test lo
           # busca.
           mkdir -p /tmp/idf/components/json

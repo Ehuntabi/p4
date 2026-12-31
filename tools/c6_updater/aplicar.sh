@@ -42,7 +42,7 @@ REPO="${REPO:-$HOME/joint/p4}"
 TAG="${TAG:-v5.64}"
 ARBOL="${ARBOL:-$HOME/joint/.scratch/c6_carrier}"
 PUERTO="${PUERTO:-}"
-IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.6/export.sh}"
+IDF_EXPORT="${IDF_EXPORT:-$HOME/.espressif/esp-idf-5.5.7/export.sh}"
 # Opcional: ruta relativa al arbol del sdkconfig que se quiere compilar. Para la
 # placa nueva (P4 rev3.x + panel V2) pasar CONFIG_REL=sdkconfig.rev3_v2 y un
 # ARBOL aparte; sin esto se usa el sdkconfig por defecto (placa antigua).

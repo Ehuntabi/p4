@@ -65,7 +65,7 @@ fi
 if [ ! -f "$COMP/src/device/esp_video_csi_format.c" ]; then
     if [ -z "${IDF_PATH:-}" ] || ! command -v idf.py >/dev/null 2>&1; then
         echo "ERROR: falta managed_components/espressif__esp_video y no tengo IDF_PATH/idf.py" >&2
-        echo "       para bajarlo. Fuentea \$HOME/.espressif/esp-idf-5.5.6/export.sh." >&2
+        echo "       para bajarlo. Fuentea \$HOME/.espressif/esp-idf-5.5.7/export.sh." >&2
         exit 1
     fi
     LOG="$(mktemp)"
