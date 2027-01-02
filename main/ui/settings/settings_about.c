@@ -409,7 +409,7 @@ void create_about_settings_page(ui_state_t *ui, lv_obj_t *page)
     lv_obj_t *lbl_autor = lv_label_create(card3);
     lv_obj_set_style_text_font(lbl_autor, &lv_font_montserrat_20_es, 0);
     lv_obj_set_style_text_color(lbl_autor, UI_COLOR_TEXT_DIM, 0);
-    lv_label_set_text(lbl_autor, "Ehuntabi 2026");
+    lv_label_set_text(lbl_autor, "Ehuntabi 2027");
 
     lv_obj_t *lbl_gh = lv_label_create(card3);
     lv_obj_set_style_text_font(lbl_gh, &lv_font_montserrat_20_es, 0);
