@@ -477,6 +477,13 @@ BYID="$(by_id_de "$PUERTO")"
 # ── 8) compilar y grabar ───────────────────────────────────────────────────
 if [ "$RAPIDO" = "0" ]; then
     echo "[..] compilando variante $VARIANTE ($BUILD_DIR)"
+    # Mismos parches que release.sh, el CI y verificar_todo.sh. Sin esto el
+    # binario de banco local puede no ser el que se publica (esp_hosted sin los
+    # buffers en PSRAM, esp_video sin el arreglo de CSI de la P4 v1.x, etc.).
+    # Los scripts son idempotentes y descargan el componente si aun no existe.
+    bash "$REPO/scripts/aplicar_parche_idf.sh"
+    bash "$REPO/scripts/aplicar_parche_esp_video.sh"
+    bash "$REPO/scripts/aplicar_parche_esp_hosted.sh"
     if [ -n "$SDKCONFIG_REL" ]; then
         idf.py -B "$BUILD_DIR" -D SDKCONFIG="$REPO/$SDKCONFIG_REL" build
     else
