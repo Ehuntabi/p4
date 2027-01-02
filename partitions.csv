@@ -14,8 +14,11 @@
 # cambia la web, hay que grabar por cable.
 #
 # coredump: volcado automatico de ESP-IDF al crashear (panic/TWDT/INT_WDT), ANTES
-# del reset. main/log_capture/log_capture.c lo exporta a /sdcard/crash_*.txt en el
-# siguiente arranque (motivo, tarea, PC, registros RISC-V) y lo borra de la particion.
+# del reset. main/log_capture/log_capture.c lo exporta al siguiente arranque:
+# resumen a /sdcard/logs/<dia>/crash_*.txt (motivo, tarea, PC, registros RISC-V)
+# y ELF completo a /sdcard/coredump/crash_full.bin; despues borra la particion.
+# La carpeta coredump/ no la sirve ningun .tar del portal (el ELF lleva la RAM
+# capturada y puede incluir credenciales).
 #
 # 64 KB NO CABIA UN VOLCADO COMPLETO (A1-N2 de la auditoria del 07-dic-2026): con
 # el volcado por tareas (CONFIG_ESP_COREDUMP_CAPTURE_DRAM sin poner, 64 tareas como

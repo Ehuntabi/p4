@@ -30,8 +30,14 @@ void perf_envuelve_flush(void *disp);
 /* Arranca las medidas: los contadores de SD/LVGL, el resumen al log cada 10
  * min (CPU global por contadores de ralenti, heap, SD y LVGL) y el envoltorio
  * del flush. NO arranca ninguna muestra periodica de tareas: uxTaskGetSystemState
- * solo se llama desde GET /api/perf (era la causa del destello de la pantalla). */
+ * solo se llama desde GET /api/perf y UNA vez al final del arranque (v6.9). */
 void perf_start(void);
+
+/* Vuelca al log el minimo historico de pila de TODAS las tareas existentes
+ * ahora. Se llama UNA vez al final de app_main (v6.9) para medir main, cfg_life,
+ * NimBLE, camara, etc. No es periodico: uxTaskGetSystemState para el
+ * planificador unos ms y ya se comprobo que hacerlo cada 10 s destella. */
+void perf_log_pilas(const char *cuando);
 
 /* Construye el JSON de /api/perf en 'out'. Devuelve los bytes escritos. */
 size_t perf_json(char *out, size_t n);

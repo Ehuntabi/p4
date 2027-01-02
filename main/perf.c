@@ -319,6 +319,23 @@ void perf_log(void)
              (unsigned)s_flush_n);
 }
 
+void perf_log_pilas(const char *cuando)
+{
+    static TaskStatus_t st[PERF_MAX_TAREAS];
+    uint32_t n = uxTaskGetSystemState(st, PERF_MAX_TAREAS, NULL);
+    if (n == 0) {
+        ESP_LOGW(TAG, "pilas: no caben todas las tareas en %u", (unsigned)PERF_MAX_TAREAS);
+        return;
+    }
+    ESP_LOGI(TAG, "pilas minimas (%s):", cuando ? cuando : "ahora");
+    for (uint32_t i = 0; i < n && i < PERF_MAX_TAREAS; i++) {
+        if (!st[i].pcTaskName) continue;
+        ESP_LOGI(TAG, "  %-18s %5u B libres",
+                 st[i].pcTaskName,
+                 (unsigned)(st[i].usStackHighWaterMark * sizeof(StackType_t)));
+    }
+}
+
 /* ── 6. Arranque ─────────────────────────────────────────────────────────── */
 static void perf_tick(void *arg)
 {

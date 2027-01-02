@@ -3,6 +3,7 @@
 #include <time.h>
 
 #include "esp_log.h"
+#include "esp_attr.h"       /* RTC_NOINIT_ATTR: etapa de arranque entre resets */
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -70,6 +71,15 @@ static volatile int64_t s_suspend_hasta_us = 0;
 static esp_reset_reason_t s_reason_code = ESP_RST_UNKNOWN;   /* motivo crudo */
 static uint8_t s_forced_code = 0;                             /* que lo forzo (o 0) */
 static uint32_t s_arranque_epoch = 0;                         /* ultimo arranque util */
+
+/* Etapa de arranque (v6.9). En RTC_NOINIT para que sobreviva a WDT/panic y a
+ * esp_restart; el magic distingue la basura del power-on. La etapa previa se
+ * lee en watchdog_etapa_inicio() y se registra en watchdog_init(). */
+#define WD_ETAPA_MAGIC 0x45544150u
+RTC_NOINIT_ATTR static uint32_t s_etapa_magic;
+RTC_NOINIT_ATTR static uint8_t  s_etapa_actual;
+static uint8_t s_etapa_previa = WD_ETAPA_NONE;
+static bool    s_etapa_iniciada = false;
 
 /* Configuración del monitor */
 #define WD_MONITOR_PERIOD_MS   3000   /* cadencia de chequeo */
@@ -187,9 +197,15 @@ static void wd_increment_counter_nvs(void)
     uint32_t v = 0;
     nvs_get_u32(h, KEY_COUNT, &v);
     v++;
-    nvs_set_u32(h, KEY_COUNT, v);
-    esp_err_t err = nvs_commit(h);
-    if (err != ESP_OK) ESP_LOGW(TAG, "contador de resets no persistio: %s", esp_err_to_name(err));
+    esp_err_t e_set = nvs_set_u32(h, KEY_COUNT, v);
+    esp_err_t e_commit = nvs_commit(h);
+    if (e_set != ESP_OK) {
+        ESP_LOGW(TAG, "contador de resets no persistio (set): %s",
+                 esp_err_to_name(e_set));
+    } else if (e_commit != ESP_OK) {
+        ESP_LOGW(TAG, "contador de resets no persistio (commit): %s",
+                 esp_err_to_name(e_commit));
+    }
     nvs_close(h);
     s_reset_count = v;
 }
@@ -210,9 +226,15 @@ static void wd_set_forced_reason_nvs(uint8_t code)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u8(h, KEY_FORCED, code);
-    esp_err_t err = nvs_commit(h);
-    if (err != ESP_OK) ESP_LOGW(TAG, "motivo de reset forzado no persistio: %s", esp_err_to_name(err));
+    esp_err_t e_set = nvs_set_u8(h, KEY_FORCED, code);
+    esp_err_t e_commit = nvs_commit(h);
+    if (e_set != ESP_OK) {
+        ESP_LOGW(TAG, "motivo de reset forzado no persistio (set): %s",
+                 esp_err_to_name(e_set));
+    } else if (e_commit != ESP_OK) {
+        ESP_LOGW(TAG, "motivo de reset forzado no persistio (commit): %s",
+                 esp_err_to_name(e_commit));
+    }
     nvs_close(h);
 }
 
@@ -266,7 +288,14 @@ static uint8_t wd_take_forced_reason_nvs(void)
     uint8_t code = 0;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_get_u8(h, KEY_FORCED, &code);
-        if (code != 0) { nvs_set_u8(h, KEY_FORCED, 0); nvs_commit(h); }
+        if (code != 0) {
+            esp_err_t e = nvs_set_u8(h, KEY_FORCED, 0);
+            esp_err_t c = nvs_commit(h);
+            if (e != ESP_OK || c != ESP_OK) {
+                ESP_LOGW(TAG, "no se pudo borrar el motivo forzado (%s / %s)",
+                         esp_err_to_name(e), esp_err_to_name(c));
+            }
+        }
         nvs_close(h);
     }
     return code;
@@ -439,6 +468,47 @@ static uint8_t wd_load_arranque_reason_nvs(void)
     return v;
 }
 
+static const char *wd_etapa_nombre(uint8_t etapa)
+{
+    switch (etapa) {
+        case WD_ETAPA_NONE:        return "sin etapa previa";
+        case WD_ETAPA_DIAG:        return "diagnostico";
+        case WD_ETAPA_NVS_WDT:     return "NVS/watchdog";
+        case WD_ETAPA_DISPLAY:     return "display/tactil";
+        case WD_ETAPA_LVGL:        return "lock LVGL/flush DSI";
+        case WD_ETAPA_SD_RTC_FRIGO:return "SD/RTC/frigo";
+        case WD_ETAPA_NETWORK:     return "red/C6/AP";
+        case WD_ETAPA_TELEMETRY:   return "telemetria/historicos";
+        case WD_ETAPA_AUDIO_BLE:   return "audio/BLE";
+        case WD_ETAPA_TIMERS:      return "timers/splash";
+        case WD_ETAPA_CAMERA:      return "camara/solar";
+        case WD_ETAPA_RUNNING:     return "en marcha";
+        default:                   return "desconocida";
+    }
+}
+
+/* Lee la etapa del arranque anterior y deja la actual a cero. Se llama al
+ * principio de app_main, antes de cualquier marca y antes de NVS; por eso usa
+ * solo RTC. La etapa de este arranque se va actualizando con
+ * watchdog_etapa_marca() antes de cada fase. */
+void watchdog_etapa_inicio(void)
+{
+    if (s_etapa_magic != WD_ETAPA_MAGIC) {
+        s_etapa_previa = WD_ETAPA_NONE;   /* power-on o RTC nuevo: no hay dato */
+        s_etapa_magic = WD_ETAPA_MAGIC;
+    } else {
+        s_etapa_previa = s_etapa_actual;
+    }
+    s_etapa_actual = WD_ETAPA_NONE;
+    s_etapa_iniciada = true;
+}
+
+void watchdog_etapa_marca(wd_etapa_arranque_t etapa)
+{
+    if (!s_etapa_iniciada) watchdog_etapa_inicio();
+    s_etapa_actual = (uint8_t)etapa;
+}
+
 esp_err_t watchdog_init(void)
 {
     esp_reset_reason_t r = esp_reset_reason();
@@ -486,9 +556,16 @@ esp_err_t watchdog_init(void)
     /* La ultima fecha apuntada (de un arranque que no fue de reprogramar) */
     s_arranque_epoch = wd_load_arranque_nvs();
     s_arranque_reason_code = wd_load_arranque_reason_nvs();
-    ESP_LOGI(TAG, "Reset reason: %s; total WDT/panic/forzados: %lu; ultimo arranque apuntado: %lu",
-             s_reason_str, (unsigned long)s_reset_count,
+    ESP_LOGI(TAG, "Reset reason: %s; motivo crudo=%d; forced=%u; total WDT/panic/forzados: %lu; ultimo arranque apuntado: %lu",
+             s_reason_str, (int)r, (unsigned)forced, (unsigned long)s_reset_count,
              (unsigned long)s_arranque_epoch);
+    if (s_etapa_previa != WD_ETAPA_NONE && s_etapa_previa != WD_ETAPA_RUNNING) {
+        ESP_LOGW(TAG, "etapa de arranque previa: %s (%u) — se quedo ahi antes del reset",
+                 wd_etapa_nombre(s_etapa_previa), (unsigned)s_etapa_previa);
+    } else {
+        ESP_LOGI(TAG, "etapa de arranque previa: %s (%u)",
+                 wd_etapa_nombre(s_etapa_previa), (unsigned)s_etapa_previa);
+    }
 
     /* Task monitor de salud de LVGL */
     BaseType_t ok = xTaskCreate(wd_monitor_task, "wd_monitor",
@@ -621,10 +698,18 @@ void watchdog_anota_arranque(void)
 void watchdog_marca_reinicio_pedido(void)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u8(h, KEY_FORCED, WD_FORCED_PEDIDO);
-    nvs_commit(h);
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "no puedo marcar el reinicio pedido: NVS no abre");
+        return;
+    }
+    esp_err_t e_set = nvs_set_u8(h, KEY_FORCED, WD_FORCED_PEDIDO);
+    esp_err_t e_commit = nvs_commit(h);
     nvs_close(h);
+    if (e_set != ESP_OK || e_commit != ESP_OK) {
+        ESP_LOGW(TAG, "el reinicio pedido no persistio (%s / %s): el arranque "
+                      "siguiente puede contarlo como averia",
+                 esp_err_to_name(e_set), esp_err_to_name(e_commit));
+    }
 }
 
 uint32_t watchdog_arranque_epoch(void) { return s_arranque_epoch; }

@@ -20,6 +20,7 @@
 #include "esp_log.h"
 #include "portal/config_server_viaje.h"   /* viaje_abierto_nombre() */
 #include "esp_core_dump.h"
+#include "esp_partition.h"   /* copia del volcado completo desde la particion */
 
 static log_capture_entry_t *s_buf = NULL;
 static size_t   s_head  = 0;        /* siguiente posicion a escribir */
@@ -762,6 +763,60 @@ static bool reset_fue_crash(esp_reset_reason_t r)
     }
 }
 
+/* Copia el volcado COMPLETO (ELF + checksum) desde la particion coredump a la
+ * SD. No va bajo /sdcard/logs a proposito: el .tar de logs lo descargaria y el
+ * volcado contiene toda la RAM capturada (puede llevar credenciales). Se saca
+ * de la SD a mano. La carpeta no la exporta ningun .tar del portal. */
+#define COREDUMP_FULL_DIR  "/sdcard/coredump"
+#define COREDUMP_FULL_PATH COREDUMP_FULL_DIR "/crash_full.bin"
+
+static esp_err_t log_capture_guardar_coredump_completo(void)
+{
+    size_t addr = 0, size = 0;
+    esp_err_t err = esp_core_dump_image_get(&addr, &size);
+    (void)addr;
+    if (err != ESP_OK) return err;
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    if (!part) return ESP_ERR_NOT_FOUND;
+    if (size == 0 || size > part->size) {
+        ESP_LOGW("coredump", "tamano de coredump invalido: %u (particion %u)",
+                 (unsigned)size, (unsigned)part->size);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!camera_sd_bus_lock(3000)) return ESP_ERR_TIMEOUT;
+    struct stat st;
+    if (stat(COREDUMP_FULL_DIR, &st) != 0) {
+        if (mkdir(COREDUMP_FULL_DIR, 0777) != 0 && errno != EEXIST) {
+            err = ESP_FAIL;
+            goto out;
+        }
+    }
+    FILE *f = fopen(COREDUMP_FULL_PATH, "wb");
+    if (!f) { err = ESP_FAIL; goto out; }
+    uint8_t *buf = heap_caps_malloc(4096, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf) { fclose(f); err = ESP_ERR_NO_MEM; goto out; }
+    for (size_t off = 0; off < size; off += 4096) {
+        size_t n = size - off;
+        if (n > 4096) n = 4096;
+        err = esp_partition_read(part, off, buf, n);
+        if (err != ESP_OK) break;
+        if (fwrite(buf, 1, n, f) != n) { err = ESP_FAIL; break; }
+    }
+    free(buf);
+    if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
+out:
+    camera_sd_bus_unlock();
+    if (err == ESP_OK) {
+        ESP_LOGW("coredump", "volcado completo -> %s (%u bytes)",
+                 COREDUMP_FULL_PATH, (unsigned)size);
+    } else {
+        ESP_LOGW("coredump", "no se pudo guardar el volcado completo (%s)",
+                 esp_err_to_name(err));
+    }
+    return err;
+}
+
 esp_err_t log_capture_export_coredump(int keep)
 {
     static const char *TAG = "coredump";
@@ -771,14 +826,14 @@ esp_err_t log_capture_export_coredump(int keep)
     if (chk != ESP_OK) {
         /* NO callar el motivo: "no habia volcado" y "el volcado no cupo" son
          * averias distintas y antes las dos se iban en silencio como
-         * NOT_FOUND. La particion es de 64 KB y el volcado completo pide
-         * bastantes mas (partitions.csv): si el reset fue un crash, aqui esta
-         * la linea que lo dice. */
+         * NOT_FOUND. La particion es de 256 KB (partitions.csv) desde la
+         * auditoria del 07-dic-2026: si el reset fue un crash, aqui esta la
+         * linea que lo dice. */
         if (chk == ESP_ERR_NOT_FOUND) {
             ESP_LOGW(TAG, "no hay particion coredump: el volcado de un crash no se guardaria");
         } else if (reset_fue_crash(rr)) {
             ESP_LOGW(TAG, "HABIA un crash (%s) pero el volcado no esta (%s): "
-                          "no cupo en la particion de 64 KB o no se pudo escribir; "
+                          "no cupo en la particion de 256 KB o no se pudo escribir; "
                           "revisa partitions.csv", rr_name, esp_err_to_name(chk));
         } else {
             ESP_LOGI(TAG, "no habia volcado pendiente (ultimo reset: %s)", rr_name);
@@ -852,7 +907,15 @@ esp_err_t log_capture_export_coredump(int keep)
         return ESP_FAIL;
     }
 
-    esp_core_dump_image_erase();   /* ya exportado de verdad: no releerlo en el proximo boot */
+    /* Copia completa antes de borrar: el resumen no lleva la pila de main. Si
+     * falla, se conserva la particion para reintentar en el siguiente boot. */
+    esp_err_t full_err = log_capture_guardar_coredump_completo();
+    if (full_err != ESP_OK) {
+        ESP_LOGW(TAG, "coredump: se conserva en flash para reintentar el volcado completo");
+        return full_err;
+    }
+
+    esp_core_dump_image_erase();   /* ya exportado (resumen y ELF completo): no releerlo */
     ESP_LOGW(TAG, "coredump exportado -> %s", path);
 
     if (keep > 0) rotate_files("crash_", keep);

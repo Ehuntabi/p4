@@ -2348,6 +2348,58 @@ else
     mal "cfg_life vuelve a 4096 B y puede desbordar la pila al volcar en la escalera AP"
 fi
 
+echo "=== 50. Observabilidad de arranque (v6.9, auditoria del 02-ene-2027) ==="
+# La etapa de arranque en RTC_NOINIT y el volcado completo del coredump son lo
+# que permite que el proximo fallo diga donde murio y deje la pila de main.
+if grep -q 'watchdog_etapa_inicio();' main/main.c \
+   && grep -q 'watchdog_etapa_marca(WD_ETAPA_DISPLAY)' main/main.c \
+   && grep -q 'watchdog_etapa_marca(WD_ETAPA_NETWORK)' main/main.c \
+   && grep -q 'watchdog_etapa_marca(WD_ETAPA_RUNNING)' main/main.c; then
+    ok "app_main marca las etapas de arranque (display, red, ...) antes de cada init"
+else
+    mal "faltan marcas de etapa de arranque en main.c: un WDT volvera a ser 'causa desconocida'"
+fi
+if grep -q 'RTC_NOINIT_ATTR' main/watchdog.c \
+   && grep -q 'WD_ETAPA_MAGIC' main/watchdog.c \
+   && grep -q 'etapa de arranque previa' main/watchdog.c; then
+    ok "la ultima etapa de arranque vive en RTC_NOINIT y se registra al arrancar"
+else
+    mal "la etapa de arranque no sobrevive al reset o no se registra"
+fi
+if grep -q 'esp_ota_get_bootloader_description' main/main.c \
+   && grep -q 'efuse_hal_blk_version' main/main.c; then
+    ok "el arranque registra bootloader real, revision de chip y blk_version"
+else
+    mal "no se puede saber que bootloader/chip tiene la placa desde el log"
+fi
+if grep -q 'log_capture_guardar_coredump_completo' main/log_capture/log_capture.c \
+   && grep -q 'COREDUMP_FULL_PATH' main/log_capture/log_capture.c; then
+    ok "el coredump completo se guarda en /sdcard/coredump antes de borrar la particion"
+else
+    mal "se sigue borrando el coredump completo sin guardar la pila de main"
+fi
+if grep -q 'watchdog_marca_reinicio_pedido();' main/portal/config_server_ap.c; then
+    ok "la escalera AP marca su reinicio como pedido (ya no es un reset silencioso)"
+else
+    mal "la escalera AP puede seguir reiniciando sin dejar motivo"
+fi
+if grep -q 'aplicar_parche_esp_hosted.sh' scripts/grabar.sh \
+   && grep -q 'aplicar_parche_esp_video.sh' scripts/grabar.sh; then
+    ok "grabar.sh aplica los parches de esp_hosted/esp_video como release.sh y el CI"
+else
+    mal "grabar.sh puede compilar un binario de banco distinto del publicado"
+fi
+if grep -q 'esp_err_t e_set = nvs_set_u32(h, KEY_COUNT, v)' main/watchdog.c; then
+    ok "el contador de resets comprueba el retorno de nvs_set_u32 (no solo el commit no-op)"
+else
+    mal "el contador de resets puede perder incrementos sin log"
+fi
+if grep -q 'perf_log_pilas' main/perf.c main/main.c; then
+    ok "el final del arranque registra el high-water de las tareas"
+else
+    mal "no se mide la pila minima de las tareas al arrancar"
+fi
+
 echo
 if [ "$fallos" -eq 0 ]; then
     echo "AUDITORIA OK"

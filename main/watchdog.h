@@ -18,6 +18,30 @@
  */
 esp_err_t watchdog_init(void);
 
+/* Etapas del arranque (v6.9, auditoria del 02-ene-2027). La ultima etapa
+ * alcanzada se guarda en memoria RTC_NOINIT: sobrevive a WDT/panic/esp_restart
+ * y el arranque siguiente la deja en el log (watchdog_init), para saber si
+ * murio en tactil, SD, red, etc. La etapa se marca ANTES de cada init_*().
+ * watchdog_etapa_inicio() debe llamarse una vez al principio de app_main,
+ * antes de cualquier marca. */
+typedef enum {
+    WD_ETAPA_NONE = 0,
+    WD_ETAPA_DIAG = 1,
+    WD_ETAPA_NVS_WDT = 2,
+    WD_ETAPA_DISPLAY = 3,
+    WD_ETAPA_LVGL = 4,
+    WD_ETAPA_SD_RTC_FRIGO = 5,
+    WD_ETAPA_NETWORK = 6,
+    WD_ETAPA_TELEMETRY = 7,
+    WD_ETAPA_AUDIO_BLE = 8,
+    WD_ETAPA_TIMERS = 9,
+    WD_ETAPA_CAMERA = 10,
+    WD_ETAPA_RUNNING = 0xFE,
+} wd_etapa_arranque_t;
+
+void watchdog_etapa_inicio(void);
+void watchdog_etapa_marca(wd_etapa_arranque_t etapa);
+
 /* Devuelve el contador de resets provocados por watchdog (TWDT/INT_WDT/panic)
  * desde el primer arranque tras último wipe. */
 uint32_t watchdog_get_reset_count(void);

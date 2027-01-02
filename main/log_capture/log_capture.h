@@ -65,9 +65,13 @@ bool log_capture_esperar_guardado(uint32_t timeout_ms);
 /* Si ESP-IDF dejo un coredump en la particion "coredump" (panic/TWDT/INT_WDT
  * de un boot anterior — ver partitions.csv), lo exporta a
  * "/sdcard/logs/<YYYYMMDD>/crash_<reason>_<YYYYMMDD_HHMMSS>.txt" (tarea, PC de
- * la excepcion, registros RISC-V, stackdump en hex) y lo BORRA de la
- * particion. Aplica rotacion FIFO dejando como max `keep` archivos
- * "crash_*.txt" en total. SD debe estar montada antes de llamar. Devuelve
+ * la excepcion, registros RISC-V, stackdump en hex), guarda el volcado
+ * COMPLETO en "/sdcard/coredump/crash_full.bin" y BORRA la particion. Aplica
+ * rotacion FIFO dejando como max `keep` archivos "crash_*.txt" en total. Si no
+ * se puede guardar el volcado completo, NO borra la particion (se reintenta en
+ * el siguiente arranque). SD debe estar montada antes de llamar. El directorio
+ * coredump/ no lo sirve ningun .tar del portal porque el ELF contiene toda la
+ * RAM capturada (puede incluir credenciales); se saca de la SD a mano. Devuelve
  * ESP_ERR_NOT_FOUND si no habia coredump pendiente (caso normal, la inmensa
  * mayoria de los arranques). */
 esp_err_t log_capture_export_coredump(int keep);

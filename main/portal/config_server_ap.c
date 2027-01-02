@@ -11,6 +11,7 @@
 #include "config_server_internal.h"
 #include "config_server_viaje.h"   /* viaje_flush_antes_de_reiniciar() */
 #include "ui/settings/restart_flush.h"   /* ui_flush_all_before_restart() */
+#include "watchdog.h"                     /* marcar el reinicio pedido de la escalera AP */
 #include "esp_log.h"
 #include "esp_idf_version.h"   /* ESP_IDF_VERSION_VAL: ver dhcp_set_captiveportal_url() */
 #include "nvs_flash.h"
@@ -643,6 +644,9 @@ static void vigila_sube_escalon(bool directo_al_ap, const char *motivo, int asoc
          * viaje, el dia de solar y el log NE185: solo se volcaba la ruta
          * (auditoria del 14-oct-2026). Se vuelca TODO lo que vive en RAM, con
          * la MISMA funcion que los reinicios a mano, para que no divergan. */
+        /* Que el arranque siguiente sepa que este reset lo pidio la escalera
+         * AP y no lo confunda con una averia (v6.9). */
+        watchdog_marca_reinicio_pedido();
         ui_flush_all_before_restart();
         esp_restart();
     } else {

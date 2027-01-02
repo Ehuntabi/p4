@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_flash.h"
 #include "esp_chip_info.h"
+#include "hal/efuse_hal.h"   /* blk_version: variantes rev1.x/rev3.x y PMU/PVT */
 #include "esp_system.h"
 #include "esp_hosted.h"   /* version del firmware de la radio (C6) */
 #include "esp_heap_caps.h"
@@ -501,7 +502,8 @@ static void log_autosave_task(void *arg)
      * en flash desde el crash. La SD ya esta montada (ver comentario arriba). */
     esp_err_t cd_err = log_capture_export_coredump(20);
     if (cd_err == ESP_OK) {
-        ESP_LOGW("LOGSAVE", "coredump de un crash anterior exportado a /sdcard/logs/<dia>/crash_*.txt");
+        ESP_LOGW("LOGSAVE", "coredump de un crash anterior exportado a /sdcard/logs/<dia>/crash_*.txt; "
+                            "volcado completo en /sdcard/coredump/crash_full.bin");
     } else if (cd_err != ESP_ERR_NOT_FOUND) {
         ESP_LOGW("LOGSAVE", "coredump export fallo: %s", esp_err_to_name(cd_err));
     }
@@ -546,17 +548,38 @@ static bool init_boot_diagnostics(void)
      * congela al compilar el componente y el 22-nov la P4 decia "14 NOV" con
      * codigo del 22 dentro (ver scripts/gen_version_header.cmake). */
     const esp_app_desc_t *app_desc = esp_app_get_description();
-    ESP_LOGW(TAG, "### FIRMWARE: %s commit %s (%s%s) ###",
+    ESP_LOGW(TAG, "### FIRMWARE: %s commit %s (%s%s); app IDF %s ###",
              app_desc->version, JB_COMMIT, JB_BUILD_STAMP,
-             JB_BUILD_DIRTY ? ", sin commitear" : "");
+             JB_BUILD_DIRTY ? ", sin commitear" : "", app_desc->idf_ver);
+
+    /* Bootloader REALMENTE instalado, no el que se compila con la app: se lee
+     * de su particion. Necesario para saber si la B arrastra un bootloader
+     * 5.5.2-5.5.4 (fallo PMP/PSRAM XIP) o si ya esta en 5.5.5+ (v6.9). */
+    esp_bootloader_desc_t bdesc;
+    esp_err_t b_err = esp_ota_get_bootloader_description(NULL, &bdesc);
+    if (b_err == ESP_OK) {
+        ESP_LOGW(TAG, "### BOOTLOADER: IDF %s; build %s ###",
+                 bdesc.idf_ver, bdesc.date_time[0] ? bdesc.date_time : "(sin fecha)");
+    } else {
+        ESP_LOGW(TAG, "### BOOTLOADER: no se pudo leer (%s) ###",
+                 esp_err_to_name(b_err));
+    }
 
     /* --- Chip info --- */
     logSection("LVGL init start");
     esp_chip_info_t chip_info;
     esp_chip_info(&chip_info);
+    uint32_t blk_version = efuse_hal_blk_version();
+#if CONFIG_ESP_ENABLE_PVT
+    const char *pvt = "PVT on";
+#else
+    const char *pvt = "PVT off";
+#endif
     ESP_LOGI(TAG,
-        "This is %s chip, %d cores, features: %s%s%s%s",
+        "This is %s chip, %d cores, rev %u.%u, blk_version %" PRIu32 ", %s, features: %s%s%s%s",
         CONFIG_IDF_TARGET, chip_info.cores,
+        (unsigned)(chip_info.revision / 100), (unsigned)(chip_info.revision % 100),
+        blk_version, pvt,
         (chip_info.features & CHIP_FEATURE_WIFI_BGN)   ? "WiFi/"    : "",
         (chip_info.features & CHIP_FEATURE_BT)         ? "BT/"      : "",
         (chip_info.features & CHIP_FEATURE_BLE)        ? "BLE/"     : "",
@@ -701,6 +724,8 @@ static void init_display_ui(void)
     bsp_display_brightness_set(80);
 
     /* --- UI --- */
+    /* Marca fina: si main se queda aqui, la etapa dira 'lock LVGL/flush DSI'. */
+    watchdog_etapa_marca(WD_ETAPA_LVGL);
     if (lvgl_port_lock(0)) {
         s_ui = ui_get_state();
         ui_init();
@@ -1305,6 +1330,12 @@ void app_main(void)
      * monitor SW -- que hace otro agente.) */
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
+    /* La etapa se guarda en RTC_NOINIT: si este arranque se cuelga, el
+     * siguiente watchdog_init() dira en que fase se quedo. Se marca ANTES de
+     * cada init_*; el reset del TWDT va despues. */
+    watchdog_etapa_inicio();
+    watchdog_etapa_marca(WD_ETAPA_DIAG);
+
     /* EL CERROJO DEL BUS SD, ANTES QUE NADA (auditoria del 27-oct-2026, B13).
      * Lo usan el datalogger, el historico de bateria, los logs, el portal entero
      * y la propia camara. Se creaba dentro de init_camera_and_solar_feed(), que
@@ -1324,22 +1355,30 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(500));
         esp_restart();
     }
+    watchdog_etapa_marca(WD_ETAPA_NVS_WDT);
     init_nvs_wifi_pass_watchdog();
     esp_task_wdt_reset();   /* A1-01: NVS + clave del AP + watchdog_init */
+    watchdog_etapa_marca(WD_ETAPA_DISPLAY);
     init_display_ui();
     esp_task_wdt_reset();   /* A1-01: panel DSI + LVGL + splash */
+    watchdog_etapa_marca(WD_ETAPA_SD_RTC_FRIGO);
     init_sd_rtc_frigo();
     esp_task_wdt_reset();   /* A1-01: SD + RTC + hora + frigo */
+    watchdog_etapa_marca(WD_ETAPA_NETWORK);
     init_network();
     esp_task_wdt_reset();   /* A1-01: radio C6 + AP + portal + UDP */
+    watchdog_etapa_marca(WD_ETAPA_TELEMETRY);
     init_telemetry();
     esp_task_wdt_reset();   /* A1-01: historicos + limpieza + alertas */
+    watchdog_etapa_marca(WD_ETAPA_AUDIO_BLE);
     init_audio_ble();
     esp_task_wdt_reset();   /* A1-01: codec + BLE Victron */
+    watchdog_etapa_marca(WD_ETAPA_TIMERS);
     init_periodic_timers();
     finish_boot_splash();
     esp_task_wdt_reset();   /* A1-01: timers + cierre del splash */
     avisar_nvs_borrada();   /* A1-06: la UI ya esta arriba; aviso si se borro la NVS */
+    watchdog_etapa_marca(WD_ETAPA_CAMERA);
     init_camera_and_solar_feed();
     esp_task_wdt_reset();   /* A1-01: camara (init + deteccion del sensor) */
 
@@ -1361,4 +1400,6 @@ void app_main(void)
 
 logSection("Setup complete");
     mark_boot_successful();
+    watchdog_etapa_marca(WD_ETAPA_RUNNING);
+    perf_log_pilas("final del arranque");
 }
